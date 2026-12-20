@@ -106,7 +106,7 @@ test("app definition owns the Xiangwan identity and memory-only registration han
 
 test("ensureAuthenticated returns after auth without waiting for the optional profile read", async () => {
   const app = createXiangwanAppDefinition();
-  app.globalData.apiBaseUrl = "https://api.weconq.cn";
+  app.globalData.apiBaseUrl = "https://api.xiangwanai.cn";
   app.runtimeReady = Promise.resolve();
   app.weconqAuth = {
     async ensureSession() {
@@ -135,7 +135,7 @@ test("WeChat login opens one immediate contact setup and registration reuses its
   });
   const app = createXiangwanAppDefinition();
   const principalId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-  app.globalData.apiBaseUrl = "https://api.weconq.cn";
+  app.globalData.apiBaseUrl = "https://api.xiangwanai.cn";
   app.runtimeReady = Promise.resolve();
   app.weconqAuth = {
     hasValidSession: () => true,
@@ -170,7 +170,7 @@ test("cancelled contact setup cannot unlock an authenticated action or leak into
     delete global.wx;
   });
   const app = createXiangwanAppDefinition();
-  app.globalData.apiBaseUrl = "https://api.weconq.cn";
+  app.globalData.apiBaseUrl = "https://api.xiangwanai.cn";
   app.runtimeReady = Promise.resolve();
   app.weconqAuth = {
     hasValidSession: () => true,
@@ -274,6 +274,10 @@ test("logout and same-principal relogin clear sensitive registration handoffs", 
     contactPhone: "+8613812345678",
   });
   app.setRegistrationDraft({ sessionId: "session", payload: { contact: { name: "王薇" } } });
+  app._registrationPreparationInputs = new Map([
+    ["session-a", { pending: { key: "original-operation" } }],
+    ["session-b", { contactName: "王薇" }],
+  ]);
   app.setRegistrationReceipt({ registration_id: "registration-a" });
   app.markRegistrationConflict("session");
 
@@ -282,6 +286,7 @@ test("logout and same-principal relogin clear sensitive registration handoffs", 
   assert.equal(app._xiangwanAuthGeneration, generationBeforeLogout + 1);
   assert.equal(app.getRegistrationContactDefaults(), null);
   assert.equal(app.getRegistrationDraft(), null);
+  assert.equal(app._registrationPreparationInputs, null);
   assert.equal(app.consumeRegistrationReceipt(), null);
   assert.equal(app.consumeRegistrationConflict("session"), false);
 
@@ -315,7 +320,7 @@ test("an in-flight profile read from a prior auth generation cannot populate a r
   const app = createXiangwanAppDefinition();
   const principalId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   app.weconqAuth = { hasValidSession: () => true };
-  app.globalData.apiBaseUrl = "https://api.weconq.cn";
+  app.globalData.apiBaseUrl = "https://api.xiangwanai.cn";
   app.globalData.principalId = principalId;
   app.getXiangwanAuthBinding();
   const refresh = app.refreshXiangwanProfile();
@@ -341,7 +346,7 @@ test("profile refresh cannot overwrite a profile mutation that finishes while it
 
   const app = createXiangwanAppDefinition();
   app.weconqAuth = { hasValidSession: () => true };
-  app.globalData.apiBaseUrl = "https://api.weconq.cn";
+  app.globalData.apiBaseUrl = "https://api.xiangwanai.cn";
   app.globalData.principalId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const refresh = app.refreshXiangwanProfile();
   app.markXiangwanProfileMutation();
@@ -369,7 +374,7 @@ test("concurrent profile refreshes share one request", async (t) => {
 
   const app = createXiangwanAppDefinition();
   app.weconqAuth = { hasValidSession: () => true };
-  app.globalData.apiBaseUrl = "https://api.weconq.cn";
+  app.globalData.apiBaseUrl = "https://api.xiangwanai.cn";
   app.globalData.principalId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const first = app.refreshXiangwanProfile();
   const second = app.refreshXiangwanProfile();
@@ -395,7 +400,7 @@ test("profile refresh cannot cross a principal switch", async (t) => {
 
   const app = createXiangwanAppDefinition();
   app.weconqAuth = { hasValidSession: () => true };
-  app.globalData.apiBaseUrl = "https://api.weconq.cn";
+  app.globalData.apiBaseUrl = "https://api.xiangwanai.cn";
   app.globalData.principalId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const oldRefresh = app.refreshXiangwanProfile();
   app.globalData.principalId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -424,7 +429,7 @@ test("profile owner binding hides the previous account after a failed switch ref
 
   const app = createXiangwanAppDefinition();
   app.weconqAuth = { hasValidSession: () => true };
-  app.globalData.apiBaseUrl = "https://api.weconq.cn";
+  app.globalData.apiBaseUrl = "https://api.xiangwanai.cn";
   app.globalData.principalId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   await app.refreshXiangwanProfile();
   assert.equal(app.getXiangwanProfile().nickname, "旧账号");
@@ -438,7 +443,7 @@ test("profile owner binding hides the previous account after a failed switch ref
 
 test("runtime discards a stored host and auth session from another environment", async (t) => {
   const storage = new Map([
-    ["xiangwan_session_v1_api_base_url", "https://api.wequer.com"],
+    ["xiangwan_session_v1_api_base_url", "https://api.weconq.cn"],
     ["xiangwan_session_v1_access_token", "stale-token"],
     ["xiangwan_session_v1_access_token_expires_at", "2099-01-01T00:00:00.000Z"],
   ]);
@@ -465,13 +470,13 @@ test("runtime discards a stored host and auth session from another environment",
 
   assert.equal(
     app.globalData.apiBaseUrl,
-    "https://api.weconq.cn",
+    "https://api.xiangwanai.cn",
     "the anonymous API host must be ready before the first page onLoad",
   );
   await runtimeReady;
 
-  assert.equal(app.globalData.apiBaseUrl, "https://api.weconq.cn");
-  assert.equal(storage.get("xiangwan_session_v1_api_base_url"), "https://api.weconq.cn");
+  assert.equal(app.globalData.apiBaseUrl, "https://api.xiangwanai.cn");
+  assert.equal(storage.get("xiangwan_session_v1_api_base_url"), "https://api.xiangwanai.cn");
   assert.equal(storage.has("xiangwan_session_v1_access_token"), false);
   assert.equal(app.globalData.accessToken, "");
 });

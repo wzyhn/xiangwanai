@@ -13,8 +13,7 @@ const (
 	maxLeaderHeadlineRunes    = 200
 	maxLeaderAvatarURLRunes   = 2048
 	// MaxSessionLeaders is the product cap on the public Session detail
-	// leader stack. The SQL pre-pass fetches one extra row so invalid or
-	// duplicate bindings cannot starve the projection.
+	// leader stack and on explicit per-Instance display assignments.
 	MaxSessionLeaders = 8
 )
 
@@ -54,16 +53,20 @@ func instanceRoleDisplayOrder(code InstanceRoleCode) int {
 	}
 }
 
-// SessionLeaderFacts is one active Instance role binding joined to its
-// trusted, published PeopleProfile and the Principal avatar ("" when the
-// account has none).
+// SessionLeaderFacts carries an explicit per-Instance display assignment,
+// or a legacy role/profile fact for callers of the separate legacy reader.
 type SessionLeaderFacts struct {
-	BindingID   uuid.UUID
-	RoleCode    InstanceRoleCode
-	DisplayName string
-	Headline    string
-	AvatarURL   string
-	GrantedAt   time.Time
+	BindingID            uuid.UUID
+	RoleCode             InstanceRoleCode
+	DisplayName          string
+	Headline             string
+	AvatarURL            string
+	GrantedAt            time.Time
+	PresentationRole     string
+	PresentationRoleName string
+	DisplayOrder         int
+	Description          string
+	Tags                 []string
 }
 
 // SessionLeader is the public projection of one Instance leader.
@@ -73,11 +76,13 @@ type SessionLeader struct {
 	DisplayName string
 	Headline    string
 	AvatarURL   string
+	Description string
+	Tags        []string
 }
 
 // ProjectSessionLeaders keeps only well-formed leader facts and orders them
-// by role display order, grant time, then binding identity, so the public
-// page is stable. Invalid elements are dropped rather than failing the read,
+// by explicit display order; legacy facts use role, grant time and binding
+// identity. Invalid elements are dropped rather than failing the read,
 // and the result is capped at MaxSessionLeaders.
 func ProjectSessionLeaders(facts []SessionLeaderFacts) []SessionLeader {
 	ordered := make([]SessionLeaderFacts, 0, len(facts))
@@ -87,7 +92,8 @@ func ProjectSessionLeaders(facts []SessionLeaderFacts) []SessionLeader {
 		fact.Headline = strings.TrimSpace(fact.Headline)
 		fact.AvatarURL = strings.TrimSpace(fact.AvatarURL)
 		if fact.BindingID == uuid.Nil ||
-			InstanceRoleLabel(fact.RoleCode) == "" ||
+			(fact.PresentationRole == "" && InstanceRoleLabel(fact.RoleCode) == "") ||
+			(fact.PresentationRole != "" && !validPresentationFact(fact)) ||
 			fact.DisplayName == "" || fact.GrantedAt.IsZero() ||
 			len([]rune(fact.DisplayName)) > maxLeaderDisplayNameRunes ||
 			len([]rune(fact.Headline)) > maxLeaderHeadlineRunes ||
@@ -101,6 +107,9 @@ func ProjectSessionLeaders(facts []SessionLeaderFacts) []SessionLeader {
 		ordered = append(ordered, fact)
 	}
 	sort.SliceStable(ordered, func(left, right int) bool {
+		if ordered[left].PresentationRole != "" && ordered[right].PresentationRole != "" && ordered[left].DisplayOrder != ordered[right].DisplayOrder {
+			return ordered[left].DisplayOrder < ordered[right].DisplayOrder
+		}
 		leftOrder := instanceRoleDisplayOrder(ordered[left].RoleCode)
 		rightOrder := instanceRoleDisplayOrder(ordered[right].RoleCode)
 		if leftOrder != rightOrder {
@@ -116,13 +125,25 @@ func ProjectSessionLeaders(facts []SessionLeaderFacts) []SessionLeader {
 		if len(leaders) == MaxSessionLeaders {
 			break
 		}
+		label := InstanceRoleLabel(fact.RoleCode)
+		if fact.PresentationRole != "" {
+			label = PresentationAssignmentLabel(fact.PresentationRole, fact.PresentationRoleName)
+		}
 		leaders = append(leaders, SessionLeader{
-			RoleCode:    fact.RoleCode,
-			RoleLabel:   InstanceRoleLabel(fact.RoleCode),
+			RoleCode:  fact.RoleCode,
+			RoleLabel: label, Description: fact.Description, Tags: append([]string{}, fact.Tags...),
 			DisplayName: fact.DisplayName,
 			Headline:    fact.Headline,
 			AvatarURL:   fact.AvatarURL,
 		})
 	}
 	return leaders
+}
+
+func validPresentationFact(fact SessionLeaderFacts) bool {
+	if fact.DisplayOrder < 1 || PresentationAssignmentLabel(fact.PresentationRole, fact.PresentationRoleName) == "" {
+		return false
+	}
+	_, err := NormalizeLeaderAssignments([]LeaderAssignment{{UserID: fact.BindingID, Role: fact.PresentationRole, Description: fact.Description, Tags: fact.Tags}})
+	return err == nil
 }

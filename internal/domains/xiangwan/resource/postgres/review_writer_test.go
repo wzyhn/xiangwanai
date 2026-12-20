@@ -266,14 +266,14 @@ func TestCanonicalReviewExtrasRequiresConfiguredHTTPSAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewExternalDomainPolicy() error = %v", err)
 	}
-	photos, links, err := canonicalReviewExtras(policy,
+	photos, links, err := canonicalReviewExtras(policy.AllowURL,
 		[]string{"https://media.example.com/photo.webp"},
 		[]resource.ReviewResourceLink{{Kind: resource.ReviewResourceLinkMaterials, Title: "资料", URL: "https://docs.feishu.example.com/materials"}},
 	)
 	if err != nil || len(photos) != 1 || len(links) != 1 || links[0].URL != "https://docs.feishu.example.com/materials" {
 		t.Fatalf("canonicalReviewExtras() = %#v, %#v, %v", photos, links, err)
 	}
-	if _, _, err := canonicalReviewExtras(policy, []string{"https://evil.example.net/photo.webp"}, nil); !errors.Is(err, resource.ErrReviewResourceExternalLink) {
+	if _, _, err := canonicalReviewExtras(policy.AllowURL, []string{"https://evil.example.net/photo.webp"}, nil); !errors.Is(err, resource.ErrReviewResourceExternalLink) {
 		t.Fatalf("unlisted photo error = %v", err)
 	}
 }

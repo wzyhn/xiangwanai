@@ -54,18 +54,17 @@ func TestPrepayServiceReplaysWithoutProviderCall(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ready attempt: %v", err)
 	}
-	store := &fakePrepayStore{acquisition: PrepayAcquisition{
-		Attempt:       ready,
-		HoldExpiresAt: time.Now().Add(time.Minute),
-	}}
-	provider := &fakePrepayProvider{}
-	service, _ := NewPrepayService(store, provider, &fakeTrustedPaymentConfirmer{})
-	result, err := service.Create(context.Background(), command)
-	if err != nil {
-		t.Fatalf("replay: %v", err)
-	}
-	if provider.calls != 0 || store.completeCalls != 0 || result.Parameters == nil {
-		t.Fatalf("unexpected replay: result=%+v provider=%+v", result, provider)
+	for _, authorized := range []bool{false, true} {
+		store := &fakePrepayStore{acquisition: PrepayAcquisition{
+			Attempt: ready, HoldExpiresAt: time.Now().Add(time.Minute), CashierRetryAllowed: authorized,
+		}}
+		provider := &fakePrepayProvider{}
+		service, _ := NewPrepayService(store, provider, &fakeTrustedPaymentConfirmer{})
+		result, err := service.Create(context.Background(), command)
+		if err != nil || provider.calls != 0 || store.completeCalls != 0 ||
+			(result.Parameters != nil) != authorized {
+			t.Fatalf("unexpected replay authorization=%t: %v", authorized, err)
+		}
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	xiangwanadmin "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/admin"
+	adminpostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/admin/postgres"
 	xiangwanapi "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/api"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/coupon"
 	couponpostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/coupon/postgres"
@@ -67,7 +68,9 @@ func xiangwanRouteInventory(t *testing.T) []xiangwanRouteInventoryRecord {
 	dependencies := xiangwanInventoryDependencies()
 	dependencies.AdminEnabled = true
 	dependencies.AdminAuth = xiangwanapi.NewDisabledAdminAuthHandler()
-	catalog := new(xiangwanapi.AdminCatalogHandler)
+	// Use the production catalog type so its optional interfaces register the
+	// same routes as server assembly. A bare handler silently omits scheduling.
+	catalog := xiangwanapi.NewAdminCatalogHandler(new(adminpostgres.Catalog))
 	catalog.SetCouponCorrectionOperator(inventoryCouponCorrectionOperator{})
 	dependencies.AdminCatalog = catalog
 	dependencies.OnsiteCheckin = new(xiangwanapi.OnsiteCheckinHandler)
@@ -102,6 +105,11 @@ func xiangwanRouteInventory(t *testing.T) []xiangwanRouteInventoryRecord {
 			}
 			if isAdminSessionHandler(handler) {
 				markers = append(markers, "auth:admin-session")
+			}
+			if route.Method == "POST" && function != nil &&
+				(strings.HasSuffix(function.Name(), "(*AdminCatalogHandler).ScheduleInstancePublication-fm") ||
+					strings.HasSuffix(function.Name(), "(*AdminCatalogHandler).CancelScheduledPublication-fm")) {
+				markers = append(markers, "idempotency:xiangwan-scheduled-publication-operation")
 			}
 			if route.Method == "POST" &&
 				route.Path == "/api/v1/xiangwan/admin/instances/:instance_id/copies" &&
@@ -252,7 +260,7 @@ func TestXiangwanAdminRoutesRequireSessionInEnabledRuntime(t *testing.T) {
 	dependencies := xiangwanInventoryDependencies()
 	dependencies.AdminEnabled = true
 	dependencies.AdminAuth = xiangwanapi.NewDisabledAdminAuthHandler()
-	catalog := new(xiangwanapi.AdminCatalogHandler)
+	catalog := xiangwanapi.NewAdminCatalogHandler(new(adminpostgres.Catalog))
 	catalog.SetCouponCorrectionOperator(inventoryCouponCorrectionOperator{})
 	dependencies.AdminCatalog = catalog
 	dependencies.OnsiteCheckin = new(xiangwanapi.OnsiteCheckinHandler)
@@ -312,6 +320,9 @@ func TestXiangwanAdminRoutesRequireSessionInEnabledRuntime(t *testing.T) {
 		"GET /api/v1/xiangwan/admin/orders",
 		"GET /api/v1/xiangwan/admin/orders/:order_id",
 		"POST /api/v1/xiangwan/admin/instances/:instance_id/copies",
+		"POST /api/v1/xiangwan/admin/instances/:instance_id/publication-schedules",
+		"GET /api/v1/xiangwan/admin/instances/:instance_id/publication-schedules",
+		"POST /api/v1/xiangwan/admin/instances/:instance_id/publication-schedules/:schedule_id/cancellation",
 		"GET /api/v1/xiangwan/admin/registrations/:registration_id/answers",
 	} {
 		if !hasAdminSession(chains[route]) {
@@ -353,23 +364,26 @@ func TestXiangwanRouteInventoryKeepsIndependentAuthBoundaries(t *testing.T) {
 		"GET /live":                       {},
 		"GET /ready":                      {},
 		"GET /api/v1/xiangwan/me/profile": {"auth:required"},
-		"GET /api/v1/xiangwan/me/questionnaire-prefill/:session_id":                {"auth:required"},
-		"GET /api/v1/xiangwan/me/registration-contact":                             {"auth:required"},
-		"PATCH /api/v1/xiangwan/me/registration-contact":                           {"auth:required", "content-safety:text-enforce", "idempotency:xiangwan-registration-contact-target-state", "ugc-input:text"},
-		"POST /api/v1/auth/wechat/login":                                           {"rate-limit:wechat-login"},
-		"POST /api/v1/xiangwan/integrations/wechat-pay/notifications":              {"idempotency:wechat-callback-trace"},
-		"POST /api/v1/xiangwan/orders/:order_id/payment-queries":                   {"auth:required", "idempotency:xiangwan-payment-query-lease"},
-		"POST /api/v1/xiangwan/orders/:order_id/wechat-prepay-attempts":            {"auth:required", "idempotency:xiangwan-wechat-prepay-operation"},
-		"GET /api/v1/xiangwan/admin/auth/status":                                   {},
-		"GET /api/v1/xiangwan/admin/orders":                                        {"auth:admin-session"},
-		"GET /api/v1/xiangwan/admin/coupon-corrections":                            {"auth:admin-session"},
-		"POST /api/v1/xiangwan/admin/coupon-corrections/:entry_id/actions":         {"auth:admin-session", "idempotency:xiangwan-coupon-correction-operation"},
-		"GET /api/v1/xiangwan/admin/refund-cases/:case_id":                         {"auth:admin-session"},
-		"POST /api/v1/xiangwan/admin/instances/:instance_id/copies":                {"auth:admin-session", "idempotency:xiangwan-instance-copy-operation"},
-		"POST /api/v1/xiangwan/admin/refund-cases/:case_id/actions":                {"auth:admin-session", "idempotency:xiangwan-refund-event-operation"},
-		"GET /api/v1/xiangwan/admin/review-resources/:relation_id/photo-curation":  {"auth:admin-session"},
-		"GET /api/v1/xiangwan/admin/instances/:instance_id/review-photo-curations": {"auth:admin-session"},
-		"POST /api/v1/xiangwan/admin/review-resources/:relation_id/photo-curation": {"auth:admin-session", "idempotency:xiangwan-photo-curation-operation"},
+		"GET /api/v1/xiangwan/me/questionnaire-prefill/:session_id":                                          {"auth:required"},
+		"GET /api/v1/xiangwan/me/registration-contact":                                                       {"auth:required"},
+		"PATCH /api/v1/xiangwan/me/registration-contact":                                                     {"auth:required", "content-safety:text-enforce", "idempotency:xiangwan-registration-contact-target-state", "ugc-input:text"},
+		"POST /api/v1/auth/wechat/login":                                                                     {"rate-limit:wechat-login"},
+		"POST /api/v1/xiangwan/integrations/wechat-pay/notifications":                                        {"idempotency:wechat-callback-trace"},
+		"POST /api/v1/xiangwan/orders/:order_id/payment-queries":                                             {"auth:required", "idempotency:xiangwan-payment-query-lease"},
+		"POST /api/v1/xiangwan/orders/:order_id/wechat-prepay-attempts":                                      {"auth:required", "idempotency:xiangwan-wechat-prepay-operation"},
+		"GET /api/v1/xiangwan/admin/auth/status":                                                             {},
+		"GET /api/v1/xiangwan/admin/orders":                                                                  {"auth:admin-session"},
+		"GET /api/v1/xiangwan/admin/instances/:instance_id/publication-schedules":                            {"auth:admin-session"},
+		"POST /api/v1/xiangwan/admin/instances/:instance_id/publication-schedules":                           {"auth:admin-session", "idempotency:xiangwan-scheduled-publication-operation"},
+		"POST /api/v1/xiangwan/admin/instances/:instance_id/publication-schedules/:schedule_id/cancellation": {"auth:admin-session", "idempotency:xiangwan-scheduled-publication-operation"},
+		"GET /api/v1/xiangwan/admin/coupon-corrections":                                                      {"auth:admin-session"},
+		"POST /api/v1/xiangwan/admin/coupon-corrections/:entry_id/actions":                                   {"auth:admin-session", "idempotency:xiangwan-coupon-correction-operation"},
+		"GET /api/v1/xiangwan/admin/refund-cases/:case_id":                                                   {"auth:admin-session"},
+		"POST /api/v1/xiangwan/admin/instances/:instance_id/copies":                                          {"auth:admin-session", "idempotency:xiangwan-instance-copy-operation"},
+		"POST /api/v1/xiangwan/admin/refund-cases/:case_id/actions":                                          {"auth:admin-session", "idempotency:xiangwan-refund-event-operation"},
+		"GET /api/v1/xiangwan/admin/review-resources/:relation_id/photo-curation":                            {"auth:admin-session"},
+		"GET /api/v1/xiangwan/admin/instances/:instance_id/review-photo-curations":                           {"auth:admin-session"},
+		"POST /api/v1/xiangwan/admin/review-resources/:relation_id/photo-curation":                           {"auth:admin-session", "idempotency:xiangwan-photo-curation-operation"},
 	} {
 		got, found := routes[route]
 		if !found || !reflect.DeepEqual(got, want) {

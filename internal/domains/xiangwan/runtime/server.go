@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/wzyhn/xiangwanai/internal/capabilities/storage/publicobject"
+	storagestand "github.com/wzyhn/xiangwanai/internal/capabilities/storage/standalonepg"
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	activitypostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity/postgres"
 	adminoidc "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/admin/oidc"
 	adminpostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/admin/postgres"
@@ -60,8 +62,9 @@ var (
 )
 
 type Server struct {
-	database   *sql.DB
-	httpServer *http.Server
+	refundRunner *refundExecutionRunner
+	database     *sql.DB
+	httpServer   *http.Server
 }
 
 func NewServer(config Config) (*Server, error) {
@@ -77,7 +80,7 @@ func NewServer(config Config) (*Server, error) {
 			(len(config.CouponGrantPolicyPublicKey) != ed25519.PublicKeySize || !config.Admin.Enabled)) ||
 		!validRuntimePrepayConfig(config) ||
 		!validRuntimeCancellationConfig(config) ||
-		!validRuntimeCheckinCredentialConfig(config) {
+		!validRuntimeCheckinCredentialConfig(config) || !validRefundFundingConfig(config.RefundFunding) || (config.RefundFunding.Enabled && (!config.Admin.Enabled || !config.WeChatPrepayEnabled)) {
 		return nil, ErrInvalidRuntimeServer
 	}
 	database, err := sql.Open("pgx", config.DatabaseDSN)
@@ -89,9 +92,12 @@ func NewServer(config Config) (*Server, error) {
 	database.SetConnMaxIdleTime(5 * time.Minute)
 	database.SetConnMaxLifetime(30 * time.Minute)
 
-	resourceRepository := resourcepostgres.NewRepository(database)
-	activityRepository := activitypostgres.NewRepository(database)
+	resourceRepository := resourcepostgres.NewManagedRepository(database)
+	activityRepository := activitypostgres.NewPublicReviewRepository(database)
+	activityRepository.EnableQuestionnairePreparation()
+	activityRepository.EnableRegistrationSettings()
 	bookingRepository := bookingpostgres.NewRepository(database)
+	bookingRepository.EnableRegistrationSettings()
 	peopleRepository := peoplepostgres.NewRepository(database)
 	authenticator, err := NewAuthenticator(
 		config.JWTSigningKey,
@@ -114,7 +120,7 @@ func NewServer(config Config) (*Server, error) {
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
 	}
-	wechatClient := wechatpkg.NewMiniApp()
+	wechatClient := wechatpkg.NewMiniAppWithStableAccessToken()
 	codeExchanger, err := identitywechat.NewExchangerWithMiniApp(
 		wechatClient,
 		config.AppID,
@@ -176,13 +182,12 @@ func NewServer(config Config) (*Server, error) {
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
 	}
-	publicSessionService, err := xiangwanapi.NewPublicSessionDetailServiceWithPastHighlights(
+	publicSessionService, err := xiangwanapi.NewPublicSessionDetailServiceWithExternalDomains(
 		config.TenantID,
 		activityRepository,
 		activityRepository,
-		peopleRepository,
-		resourceRepository,
-		activityRepository,
+		peoplepostgres.NewPresentationReader(database),
+		resourcepostgres.NewManualPreviousReviewReader(resourceRepository, config.ExternalDomains),
 		config.ExternalDomains,
 		time.Now,
 	)
@@ -229,9 +234,14 @@ func NewServer(config Config) (*Server, error) {
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
 	}
+	seriesFavoriteWriter, err := activitypostgres.NewSeriesFavoriteWriterForGeneration(database, config.GenerationID)
+	if err != nil {
+		_ = database.Close()
+		return nil, ErrInvalidRuntimeServer
+	}
 	seriesFavoriteService, err := xiangwanapi.NewSeriesFavoriteService(
 		config.TenantID,
-		activitypostgres.NewSeriesFavoriteWriter(database),
+		seriesFavoriteWriter,
 	)
 	if err != nil {
 		_ = database.Close()
@@ -258,8 +268,14 @@ func NewServer(config Config) (*Server, error) {
 			ManualContactPolicyVersion:    config.ManualContactPolicyVersion,
 			ManualContactPolicyText:       config.ManualContactPolicyText,
 			WeChatPaymentEnabled:          config.PaidRegistrationEnabled && config.WeChatPrepayEnabled,
+			NewPaidRegistrationPaused:     config.PaidRegistrationIntakePaused,
 		},
 	)
+	if err != nil {
+		_ = database.Close()
+		return nil, ErrInvalidRuntimeServer
+	}
+	dataRightsWriter, err := datarightspostgres.NewWriterForGeneration(database, config.GenerationID)
 	if err != nil {
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
@@ -267,7 +283,7 @@ func NewServer(config Config) (*Server, error) {
 	dataRightsService, err := xiangwanapi.NewDataRightsService(
 		config.TenantID,
 		config.PrivacyPolicyVersion,
-		datarightspostgres.NewWriter(database),
+		dataRightsWriter,
 		datarightspostgres.NewReader(database),
 	)
 	if err != nil {
@@ -305,6 +321,7 @@ func NewServer(config Config) (*Server, error) {
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
 	}
+	sessionQuestionnaireService.SetPreparationWriter(activitypostgres.NewQuestionnairePreparationStore(database, config.TenantID, config.GenerationID, config.PrivacyPolicyVersion, config.ManualContactPolicyVersion, config.ManualContactEnabled, config.PaidRegistrationEnabled && !config.PaidRegistrationIntakePaused))
 	paymentAppID := ""
 	if config.PaidRegistrationEnabled {
 		paymentAppID = config.AppID
@@ -312,13 +329,13 @@ func NewServer(config Config) (*Server, error) {
 	createRegistrationService, err := xiangwanapi.NewCreateRegistrationService(
 		config.TenantID,
 		publicSessionService,
-		registrationpostgres.NewFreeRegistrar(database, config.GenerationID),
-		paymentpostgres.NewPaidRegistrar(database, config.GenerationID),
+		registrationpostgres.NewFreeRegistrar(database, config.GenerationID).EnableRegistrationNotices(config.RegistrationNoticeConsentRequired),
+		paymentpostgres.NewPaidRegistrar(database, config.GenerationID).EnableRegistrationNotices(config.RegistrationNoticeConsentRequired),
 		xiangwanapi.CreateRegistrationConfig{
 			PrivacyPolicyVersion:       config.PrivacyPolicyVersion,
 			ManualContactEnabled:       config.ManualContactEnabled,
 			ContactPolicyVersion:       config.ManualContactPolicyVersion,
-			PaidRegistrationEnabled:    config.PaidRegistrationEnabled,
+			PaidRegistrationEnabled:    config.PaidRegistrationEnabled && !config.PaidRegistrationIntakePaused,
 			PaymentAppID:               paymentAppID,
 			PaymentMerchantID:          config.PaymentMerchantID,
 			MerchantConfigGenerationID: config.PaymentMerchantConfigGenerationID,
@@ -374,18 +391,17 @@ func NewServer(config Config) (*Server, error) {
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
 	}
-	registrationCancellationService, err :=
-		xiangwanapi.NewRegistrationCancellationService(
-			config.TenantID,
-			registrationpostgres.NewRegistrationCancellerWithCouponRefundPolicy(
-				database,
-				cancellationPolicy,
-				newRuntimeCouponRefundPolicy(
-					config.CouponRefundPolicyVersion,
-					config.CouponRefundDisposition,
-				),
-			),
-		)
+	registrationCanceller, err := registrationpostgres.NewRegistrationCancellerForGeneration(
+		database,
+		config.GenerationID,
+		cancellationPolicy,
+		newRuntimeCouponRefundPolicy(config.CouponRefundPolicyVersion, config.CouponRefundDisposition),
+	)
+	if err != nil {
+		_ = database.Close()
+		return nil, ErrInvalidRuntimeServer
+	}
+	registrationCancellationService, err := xiangwanapi.NewRegistrationCancellationService(config.TenantID, registrationCanceller)
 	if err != nil {
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
@@ -452,6 +468,11 @@ func NewServer(config Config) (*Server, error) {
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
 	}
+	refundServices, refundErr := buildRefundRuntime(database, config, weChatPaymentServices, authorizer)
+	if refundErr != nil {
+		_ = database.Close()
+		return nil, ErrInvalidRuntimeServer
+	}
 	// Review resources are administrator writes too.  Recheck the exact
 	// generation and identity/Grant inside the writer's transaction so a
 	// revocation or generation cutover cannot race the Content/publication
@@ -481,18 +502,24 @@ FOR SHARE
 			ctx, tx, actorID, identityLinkID,
 		)
 	}
-	reviewResourceWriter, reviewWriterErr := resourcepostgres.NewReviewResourceWriter(
+	reviewMediaStager, reviewMediaErr := storagestand.NewReviewLocalStager(config.StorageLocalDir)
+	if reviewMediaErr != nil {
+		_ = database.Close()
+		return nil, ErrInvalidRuntimeServer
+	}
+	reviewResourceWriter, reviewWriterErr := resourcepostgres.NewReviewResourceWriterWithMedia(
 		database,
 		config.TenantID,
 		config.ExternalDomains,
 		config.ExternalDomainsPolicyVersion,
+		reviewMediaStager,
 		reviewResourceAuthorize,
 	)
 	if reviewWriterErr != nil {
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
 	}
-	photoCurationService, photoCurationErr := resourcepostgres.NewPhotoCurationService(
+	photoCurationService, photoCurationErr := resourcepostgres.NewManagedPhotoCurationService(
 		database, config.TenantID, reviewResourceAuthorize,
 	)
 	if photoCurationErr != nil {
@@ -527,7 +554,7 @@ FOR SHARE
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
 	}
-	coverRefs, coverRefsErr := adminpostgres.NewCoverImageReferenceQuerier(config.TenantID)
+	coverRefs, coverRefsErr := adminpostgres.NewManagedCoverImageReferenceQuerier(config.TenantID)
 	if coverRefsErr != nil {
 		_ = database.Close()
 		return nil, ErrInvalidRuntimeServer
@@ -592,6 +619,12 @@ FOR SHARE
 		database, config.TenantID, config.GenerationID, config.PrivacyPolicyVersion,
 		config.ManualContactPolicyVersion, config.ManualContactEnabled,
 	))
+	consumerIdentity.SetAvatarGCDependencies(
+		consumerIdentityStore,
+		xiangwanapi.NewConsumerAvatarGCMarkerAdapter(
+			adminpostgres.NewAvatarGCMarkerStore(), database,
+		),
+	)
 	var peopleBindingHandler *xiangwanapi.PeopleBindingHandler
 	if config.Admin.Enabled {
 		sessionStore, storeErr := adminpostgres.NewSessionStore(
@@ -645,10 +678,36 @@ FOR SHARE
 				_ = database.Close()
 				return nil, ErrInvalidRuntimeServer
 			}
+			catalog.EnableManagedReviews()
+			fallbackPolicies, policyErr := publicPoliciesService.Read(context.Background())
+			if policyErr != nil {
+				_ = database.Close()
+				return nil, ErrInvalidRuntimeServer
+			}
+			policyDefaults := []activity.PublishedPolicy{}
+			for _, value := range fallbackPolicies.PublishedVersions {
+				item := activity.PublishedPolicy{Kind: string(value.Kind), Version: value.Version}
+				if value.Kind == xiangwanapi.PublicPolicyManualContact && fallbackPolicies.ManualRegistrationContactPolicy != nil {
+					item.Content = fallbackPolicies.ManualRegistrationContactPolicy.Content
+				}
+				if value.Kind == xiangwanapi.PublicPolicyCancellation && fallbackPolicies.CancellationPolicy != nil {
+					item.Content = fallbackPolicies.CancellationPolicy.Content
+				}
+				policyDefaults = append(policyDefaults, item)
+			}
+			catalog.SetPolicyDefaults(policyDefaults)
+			catalog.EnableRegistrationSettings()
+			catalog.EnableQuestionnairePreparation()
 			adminCatalog = xiangwanapi.NewAdminCatalogHandlerWithCancellation(catalog, catalog)
-			adminCatalog.SetHostRulesModerator(func(ctx context.Context, text string) error {
-				return contentsecurity.EnforceText(ctx, profileContentChecker, "xiangwan.host_rules", config.AppID, "", text, 1)
-			})
+			mediaUploads, mediaErr := adminpostgres.NewReviewMediaUploads(catalog, reviewMediaStager)
+			if mediaErr != nil {
+				_ = database.Close()
+				return nil, ErrInvalidRuntimeServer
+			}
+			adminCatalog.SetReviewMediaUploadService(mediaUploads)
+			adminCatalog.SetHostRulesModerator(newHostRulesModerator(
+				profileContentChecker, consumerProfileRepository.ProviderOpenID, config.AppID,
+			))
 			if config.PrivacyPolicyVersion != "" {
 				if err := catalog.SetPeopleBindingInvitationKey(config.Admin.SessionKey); err != nil {
 					_ = database.Close()
@@ -724,6 +783,13 @@ FOR SHARE
 			// Review-media byte staging remains closed until safety review,
 			// permanent File binding and timeout/cleanup contracts are complete.
 			adminCatalog.SetReviewResourceWriter(reviewResourceWriter)
+			adminCatalog.SetWorksWorkflow(reviewResourceWriter)
+			automaticRefunds, automaticErr := adminpostgres.NewAutomaticRefunds(catalog, refundServices.store, config.RefundFunding.Enabled)
+			if automaticErr != nil {
+				_ = database.Close()
+				return nil, ErrInvalidRuntimeServer
+			}
+			adminCatalog.SetAutomaticRefundService(automaticRefunds)
 			adminCatalog.SetPhotoCurationService(photoCurationService)
 			refundOperator, refundOperatorErr := adminpostgres.NewRefundOperator(
 				database, config.TenantID, config.GenerationID, authorizer,
@@ -752,10 +818,12 @@ FOR SHARE
 		}
 	}
 	router, err := NewRouter(RouterDependencies{
-		TenantID:       config.TenantID,
-		GenerationID:   config.GenerationID,
-		TrustedProxies: config.TrustedProxies,
-		GenerationGate: NewPostgresGenerationGate(database),
+		TenantID:              config.TenantID,
+		GenerationID:          config.GenerationID,
+		TrustedProxies:        config.TrustedProxies,
+		GenerationGate:        NewPostgresGenerationGate(database),
+		ManagedPolicyBoundary: managedPolicyBoundary(database, config.TenantID),
+		ManagedSchemaReady:    managedSchemaReady(database, config.TenantID),
 		PublicHome: xiangwanapi.NewPublicHomeHandler(
 			publicHomeService,
 		),
@@ -772,6 +840,7 @@ FOR SHARE
 			publicReviewService,
 		),
 		PublicMedia:    xiangwanapi.NewPublicMediaHandler(publicMediaService),
+		PublicWorks:    xiangwanapi.NewPublicWorksHandler(reviewResourceWriter),
 		BrandHero:      brandHero,
 		CoverImages:    coverImages,
 		PublicPeople:   xiangwanapi.NewPublicPeopleHandler(publicPeopleService),
@@ -794,6 +863,7 @@ FOR SHARE
 			sessionQuestionnaireService,
 			authenticator.PrincipalID,
 		),
+		RegistrationPreview: xiangwanapi.NewRegistrationPreviewHandler(bookingpostgres.NewRegistrationPreviewReader(database, config.TenantID, config.GenerationID, config.PrivacyPolicyVersion, config.ManualContactPolicyVersion, config.ManualContactEnabled, config.PaidRegistrationEnabled && config.WeChatPrepayEnabled && !config.PaidRegistrationIntakePaused), authenticator.PrincipalID),
 		CreateRegistration: xiangwanapi.NewCreateRegistrationHandler(
 			createRegistrationService,
 			authenticator.PrincipalID,
@@ -810,6 +880,7 @@ FOR SHARE
 			weChatPaymentServices.decoder,
 			weChatPaymentServices.notification,
 		),
+		WeChatRefundNotification: refundServices.notification,
 		MyRegistrations: xiangwanapi.NewMyRegistrationsHandler(
 			myRegistrationsService,
 			authenticator.PrincipalID,
@@ -874,7 +945,8 @@ FOR SHARE
 		return nil, ErrInvalidRuntimeServer
 	}
 	return &Server{
-		database: database,
+		refundRunner: refundServices.runner,
+		database:     database,
 		httpServer: &http.Server{
 			Addr:              config.ListenAddress,
 			Handler:           withoutPublicMediaWriteDeadline(router),
@@ -996,10 +1068,12 @@ func buildWeChatPrepayService(
 }
 
 type weChatPaymentRuntimeServices struct {
-	prepay       *xiangwanapi.WeChatPrepayService
-	query        *xiangwanapi.WeChatPaymentQueryService
-	notification *xiangwanapi.WeChatPaymentNotificationService
-	decoder      *wechatpay.NotificationDecoder
+	provider      *wechatpay.Provider
+	refundDecoder *wechatpay.RefundNotificationDecoder
+	prepay        *xiangwanapi.WeChatPrepayService
+	query         *xiangwanapi.WeChatPaymentQueryService
+	notification  *xiangwanapi.WeChatPaymentNotificationService
+	decoder       *wechatpay.NotificationDecoder
 }
 
 func buildWeChatPaymentServices(
@@ -1065,6 +1139,10 @@ func buildWeChatPaymentServices(
 			WeChatPayPublicKey:   publicKey,
 		},
 	)
+	if err != nil {
+		return weChatPaymentRuntimeServices{}, ErrInvalidRuntimeServer
+	}
+	refundDecoder, err := wechatpay.NewRefundNotificationDecoder(wechatpay.NotificationConfig{AppID: config.AppID, MerchantID: config.PaymentMerchantID, APIv3Key: config.WeChatPayAPIV3Key, WeChatPayPublicKeyID: config.WeChatPayPublicKeyID, WeChatPayPublicKey: publicKey})
 	if err != nil {
 		return weChatPaymentRuntimeServices{}, ErrInvalidRuntimeServer
 	}
@@ -1147,10 +1225,12 @@ func buildWeChatPaymentServices(
 		return weChatPaymentRuntimeServices{}, ErrInvalidRuntimeServer
 	}
 	return weChatPaymentRuntimeServices{
-		prepay:       prepayService,
-		query:        queryService,
-		notification: notificationService,
-		decoder:      notificationDecoder,
+		provider:      provider,
+		refundDecoder: refundDecoder,
+		prepay:        prepayService,
+		query:         queryService,
+		notification:  notificationService,
+		decoder:       notificationDecoder,
 	}, nil
 }
 
@@ -1159,6 +1239,20 @@ func (server *Server) Run(ctx context.Context) error {
 		ctx == nil {
 		return ErrInvalidRuntimeServer
 	}
+	workerContext, stopWorker := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	if server.refundRunner != nil {
+		go func() { defer close(workerDone); server.refundRunner.run(workerContext) }()
+	} else {
+		close(workerDone)
+	}
+	defer func() {
+		stopWorker()
+		select {
+		case <-workerDone:
+		case <-time.After(shutdownTimeout):
+		}
+	}()
 	result := make(chan error, 1)
 	go func() {
 		result <- server.httpServer.ListenAndServe()

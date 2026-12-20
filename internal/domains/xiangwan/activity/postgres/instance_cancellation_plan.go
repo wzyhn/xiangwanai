@@ -2,6 +2,7 @@ package activitypostgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
@@ -99,6 +100,9 @@ func buildInstanceCancellationPlan(
 		Sessions:          snapshots,
 	}
 	assessment, _, err := activity.AssessInstanceCancellation(plan.snapshot)
+	if errors.Is(err, activity.ErrInstanceNotCancellable) {
+		return instanceCancellationPlan{}, ErrInstanceCancellationConflict
+	}
 	if err != nil {
 		return instanceCancellationPlan{}, fmt.Errorf(
 			"%w: %v",

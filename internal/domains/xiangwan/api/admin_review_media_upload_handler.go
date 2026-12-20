@@ -44,7 +44,7 @@ type AdminReviewMediaUploadResponse struct {
 
 // IssueReviewMediaUpload godoc
 // @Summary Issue a target-bound, short-lived administrator review-media upload intent
-// @Description Pending customer content-safety policy and production composition: this handler is not registered by the production runtime. The file ID is the UUIDv4 operation key. No arbitrary bucket/key or public URL is accepted.
+// @Description Production private upload path. The file ID is the UUIDv4 operation key. No arbitrary bucket/key or public URL is accepted.
 // @Tags xiangwan-admin
 // @Accept json
 // @Produce json
@@ -104,7 +104,7 @@ func (handler *AdminCatalogHandler) IssueReviewMediaUpload(c *gin.Context) {
 
 // StageReviewMediaBytes godoc
 // @Summary Stage exact review-media bytes for a target-bound upload intent
-// @Description Pending customer content-safety policy and production composition: this handler is not registered by the production runtime. Requires exact size, SHA-256 and MIME magic; staging never publishes bytes.
+// @Description Production private upload path. Requires exact size, SHA-256 and MIME magic; staging never publishes bytes.
 // @Tags xiangwan-admin
 // @Accept application/octet-stream
 // @Produce json
@@ -115,6 +115,9 @@ func (handler *AdminCatalogHandler) IssueReviewMediaUpload(c *gin.Context) {
 // @Failure 403 {object} response.Body
 // @Failure 409 {object} response.Body
 func (handler *AdminCatalogHandler) StageReviewMediaBytes(c *gin.Context) {
+	controller := http.NewResponseController(c.Writer)
+	_ = controller.SetReadDeadline(time.Now().Add(5 * time.Minute))
+	_ = controller.SetWriteDeadline(time.Now().Add(5 * time.Minute))
 	principal, ok := handler.principal(c)
 	if !ok {
 		return
@@ -148,7 +151,7 @@ func (handler *AdminCatalogHandler) StageReviewMediaBytes(c *gin.Context) {
 
 // ConfirmReviewMediaUpload godoc
 // @Summary Confirm provider-inspected review-media bytes
-// @Description Pending customer content-safety policy and production composition: this handler is not registered by the production runtime. Confirmation remains private and requires a separate reviewed resource write and permanent File pin.
+// @Description Production private upload path. Confirmation remains private and requires a separate reviewed resource write and permanent File pin.
 // @Tags xiangwan-admin
 // @Accept json
 // @Produce json
@@ -172,6 +175,13 @@ func (handler *AdminCatalogHandler) ConfirmReviewMediaUpload(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
+	if pathID := c.Param("file_id"); pathID != "" {
+		if payload.FileID != "" && payload.FileID != pathID {
+			writeReviewMediaUploadError(c, xiangwanadmin.ErrInvalidMediaUpload)
+			return
+		}
+		payload.FileID = pathID
+	}
 	fileID, err := parseCanonicalUUID(payload.FileID)
 	if err != nil {
 		writeReviewMediaUploadError(c, xiangwanadmin.ErrInvalidMediaUpload)
@@ -189,7 +199,7 @@ func (handler *AdminCatalogHandler) ConfirmReviewMediaUpload(c *gin.Context) {
 
 // PreviewReviewMediaBytes godoc
 // @Summary Privately inspect exact confirmed review-media bytes
-// @Description Dormant until the production media safety and binding chain is complete. Requires the current uploader's exact administrator identity and live target; no public URL or provider key is returned.
+// @Description Production private preview; opening never publishes bytes. Requires the current uploader's exact administrator identity and live target; no public URL or provider key is returned.
 // @Tags xiangwan-admin
 // @Produce application/octet-stream
 // @Param file_id path string true "Issued File ID"
@@ -199,6 +209,7 @@ func (handler *AdminCatalogHandler) ConfirmReviewMediaUpload(c *gin.Context) {
 // @Failure 403 {object} response.Body
 // @Failure 409 {object} response.Body
 func (handler *AdminCatalogHandler) PreviewReviewMediaBytes(c *gin.Context) {
+	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(5 * time.Minute))
 	principal, ok := handler.principal(c)
 	if !ok || !validAdminQuery(c) {
 		return
@@ -238,7 +249,7 @@ func (handler *AdminCatalogHandler) PreviewReviewMediaBytes(c *gin.Context) {
 		"attachment; filename=review-%s.%s", fileID, extension,
 	))
 	c.Header("Content-Type", preview.MIME)
-	http.ServeContent(c.Writer, c.Request, "", time.Time{}, preview.Reader)
+	serveMediaContent(c, "", preview.Reader)
 }
 
 func projectReviewMediaUpload(value xiangwanadmin.ReviewMediaUpload) AdminReviewMediaUploadResponse {

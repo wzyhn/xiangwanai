@@ -22,6 +22,7 @@ func TestPublicPastActivitiesHandlerReturnsAnonymousInstanceCards(t *testing.T) 
 		SeriesID:                         apiUUID(72),
 		SeriesTitle:                      "AI Community Nights",
 		SuccessfulPublishedInstanceCount: 4,
+		CompletedInstanceCount:           1,
 		HistoricalRegistrationCount:      86,
 		InstanceID:                       apiUUID(73),
 		InstanceTitle:                    "September Night",

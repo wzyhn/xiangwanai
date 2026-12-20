@@ -29,6 +29,7 @@ func (stub *couponCorrectionReaderStub) ListCouponCorrections(
 			EntryID: apiUUID(253), CouponID: apiUUID(254),
 			SourceCheckinEventID: apiUUID(255), RelatedEntryType: "redeemed",
 			OrderID: &orderID, RecordedAt: asOf.Add(-time.Hour),
+			HandlingStatus: "processing", HandlingVersion: 1, CanRegisterResult: true,
 		}},
 		Page: 1, PageSize: 50, Total: 1, AsOf: asOf,
 	}, nil
@@ -72,6 +73,7 @@ func TestAdminCouponCorrectionListExposesRoutingMetadataOnly(t *testing.T) {
 	}
 	body := result.Body.String()
 	if !strings.Contains(body, `"related_entry_type":"redeemed"`) ||
+		!strings.Contains(body, `"can_register_result":true`) ||
 		!strings.Contains(body, apiUUID(252).String()) ||
 		strings.Contains(body, "principal_id") || strings.Contains(body, "reason") ||
 		strings.Contains(body, "grant_business_key") {

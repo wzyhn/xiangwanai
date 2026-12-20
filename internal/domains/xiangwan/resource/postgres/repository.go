@@ -38,7 +38,8 @@ type SQLDB interface {
 }
 
 type Repository struct {
-	db resourceExecutor
+	managedReviews bool
+	db             resourceExecutor
 }
 
 func NewRepository(db SQLDB) *Repository {

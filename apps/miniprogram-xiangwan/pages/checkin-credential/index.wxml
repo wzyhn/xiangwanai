@@ -1,30 +1,61 @@
 <view class="page checkin-page">
-  <view class="state-panel" wx:if="{{loading}}"><t-loading theme="circular" size="40rpx" text="正在安全生成签到凭证…" /></view>
+  <view class="state-panel" wx:if="{{loading}}"
+    ><t-loading theme="circular" size="40rpx" text="正在安全生成签到凭证…"
+  /></view>
   <view class="state-panel state-error" wx:elif="{{errorMessage}}">
     <view>{{errorMessage}}</view>
-    <t-button block theme="primary" variant="text" size="small" t-class="text-button" wx:if="{{canRefresh}}" bindtap="refreshCredential">重新生成</t-button>
   </view>
 
   <!-- 原型 .qr：居中凭证区 -->
   <view class="qr-block" wx:if="{{hasCredential}}">
-    <view class="qr-shell">
-      <canvas type="2d" id="checkin-qr" canvas-id="checkin-qr" class="checkin-qr" width="260" height="260"></canvas>
-      <view class="qr-loading" wx:if="{{!qrReady && !qrDrawFailed}}">正在绘制二维码…</view>
+    <view class="qr-shell" wx:if="{{!qrDrawFailed}}">
+      <canvas
+        type="2d"
+        id="checkin-qr"
+        canvas-id="checkin-qr"
+        class="checkin-qr"
+        width="260"
+        height="260"
+      ></canvas>
+      <view class="qr-loading" wx:if="{{!qrReady}}"><t-loading theme="circular" text="正在绘制二维码…" /></view>
     </view>
-    <view class="qr-caption" wx:if="{{secondsRemaining > 0}}">动态凭证 · {{secondsRemaining}} 秒后失效</view>
-    <view class="qr-note">活动现场请出示二维码，由工作人员扫码签到</view>
+    <view class="checkin-fallback" wx:else>
+      <t-notice-bar visible theme="warning" content="{{noticeMessage}}" />
+    </view>
+    <view class="qr-caption" wx:if="{{secondsRemaining > 0}}"
+      >动态凭证 · {{secondsRemaining}} 秒后失效</view
+    >
+    <view class="qr-note" wx:if="{{qrReady}}">活动现场请出示二维码，由工作人员扫码签到</view>
     <view class="backup-panel">
-      <view class="backup-label">无法扫码时出示备份码</view>
+      <view class="backup-label">{{qrDrawFailed ? '备份码' : '无法扫码时出示备份码'}}</view>
       <view class="backup-code">{{backupCode}}</view>
     </view>
     <view class="credential-meta">签发 {{issuedAtText}} · 到期 {{expiresAtText}}</view>
   </view>
 
-  <view class="status-strip" wx:if="{{noticeMessage}}">{{noticeMessage}}</view>
+  <view class="status-strip" wx:if="{{noticeMessage && !qrDrawFailed}}">{{noticeMessage}}</view>
 
   <view class="section-heading">安全说明</view>
-  <view class="content-text">二维码和备份码均为短时签到凭证，请只向现场工作人员出示。离开本页或凭证过期后将立即失效，请勿截图或转发给他人。</view>
+  <view class="content-text"
+    >二维码和备份码均为短时签到凭证，请只向现场工作人员出示。离开本页后会清除本地显示；凭证过期或重新生成后，旧凭证失效，请勿截图或转发给他人。</view
+  >
 
-  <t-button block theme="primary" shape="round" t-class="primary-button form-submit" disabled="{{!canRefresh}}" bindtap="refreshCredential">{{refreshButtonText}}</t-button>
-  <t-button block theme="default" variant="outline" shape="round" t-class="secondary-button form-submit" bindtap="backToRegistration">返回报名详情</t-button>
+  <t-button
+    id="credential-refresh"
+    block
+    theme="primary"
+    loading="{{loading}}"
+    disabled="{{!canRefresh || loading}}"
+    bindtap="refreshCredential"
+    custom-style="width: 100%; height: 88rpx; margin: 28rpx 0 0; border-radius: 16rpx;"
+    >{{refreshButtonText}}</t-button
+  >
+  <t-button
+    block
+    theme="primary"
+    variant="text"
+    bindtap="backToRegistration"
+    custom-style="width: 100%; height: 80rpx; margin: 24rpx 0 0;"
+    >返回预约详情</t-button
+  >
 </view>

@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
+import "tdesign-react/es/style/index.css";
 import "./globals.css";
+import "@/components/leader-editor.css";
 
 export const metadata: Metadata = {
   title: "享玩 AI · 运营后台",

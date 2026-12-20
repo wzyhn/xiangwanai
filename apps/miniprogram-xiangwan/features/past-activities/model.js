@@ -2,6 +2,8 @@
 
 const { activityTypeLabel, formatDateTime } = require("../../utils/format");
 const { joinXiangwanMediaUrl } = require("../../utils/media-url");
+const { activityColourTone } = require("../../utils/activity-types");
+const { projectContentBlock } = require("../catalog/model");
 
 const INSTANCE_STATUS_LABELS = Object.freeze({
   completed: "已完成",
@@ -31,8 +33,14 @@ function joinPublicMediaUrl(apiBaseUrl, mediaPath) {
   return `${base}${path}`;
 }
 
+function formatArchiveDate(value) {
+  const timestamp = Date.parse(normalizeText(value));
+  if (!Number.isFinite(timestamp)) return "日期待确认";
+  return new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(0, 10).replace(/-/g, ".");
+}
+
 function projectPastActivity(item = {}, apiBaseUrl = "") {
-  const successfulCount = nonnegativeCount(item.successful_published_instance_count);
+  const completedCount = nonnegativeCount(item.completed_instance_count);
   const registrationCount = nonnegativeCount(item.historical_registration_count);
   return {
     seriesId: normalizeText(item.series_id),
@@ -40,13 +48,16 @@ function projectPastActivity(item = {}, apiBaseUrl = "") {
     instanceId: normalizeText(item.instance_id),
     instanceTitle: normalizeText(item.instance_title),
     activityType: activityTypeLabel(item.activity_type),
+    activityTypeCode: normalizeText(item.activity_type),
+    activityTone: activityColourTone(item.activity_type),
     coverImageUrl: joinXiangwanMediaUrl(apiBaseUrl, item.cover_image_url),
     instanceStatus: normalizeText(item.instance_status),
     statusLabel: INSTANCE_STATUS_LABELS[normalizeText(item.instance_status)] || "往期活动",
     completedAt: formatDateTime(item.completed_at),
+    completedDateText: formatArchiveDate(item.completed_at),
     historyText:
-      successfulCount !== null && registrationCount !== null
-        ? `已举办 ${successfulCount} 期 · 累计 ${registrationCount} 人参加`
+      completedCount !== null && registrationCount !== null
+        ? `已举办 ${completedCount} 期 · 累计 ${registrationCount} 人参加`
         : "",
   };
 }
@@ -107,17 +118,21 @@ function projectReviewBlock(block = {}, apiBaseUrl = "") {
     externalUrl:
       available && (type === "link" || type === "image") ? normalizeText(block.external_url) : "",
     mediaUrl: available
-      ? normalizeText(block.external_url) || joinPublicMediaUrl(apiBaseUrl, block.media_path)
+      ? (normalizeText(block.external_url).startsWith("/")
+          ? joinXiangwanMediaUrl(apiBaseUrl, block.external_url)
+          : normalizeText(block.external_url)) || joinPublicMediaUrl(apiBaseUrl, block.media_path)
       : "",
     mime: normalizeText(block.mime),
     available,
     unavailableText: available ? "" : blockUnavailableText(block),
-    isText: type === "text",
+    isText: type === "text" || type === "heading",
+    isHeading: type === "heading",
     isImage: type === "image",
     isCover: type === "image" && block.is_cover === true,
     isVideo: type === "video",
     isAudio: type === "audio",
     isExternalLink: type === "link",
+    hasVideoChannel: available && type === "link" && Boolean(block.video_channel),
     isDownload: type === "file",
   };
 }
@@ -153,10 +168,10 @@ function projectReviewDocument(document = {}, apiBaseUrl = "") {
     blockTypes.has("file") ||
     blockTypes.has("video") ||
     blockTypes.has("audio");
-  if (hasImage && hasOtherMedia) {
-    // A single admin document may contain the video-channel link together
-    // with the photo set. Keep it in the generic renderer so neither class
-    // of approved block is silently hidden by a title cue.
+  const hasProse = blockTypes.has("text") || blockTypes.has("heading");
+  if (hasImage && (hasOtherMedia || hasProse)) {
+    // The photo grid renders only images. Mixed documents must use the
+    // ordered general renderer to retain approved prose, headings and media.
     kind = "mixed";
   } else if (hasImage && !blockTypes.has("video")) {
     kind = "photos";
@@ -169,32 +184,24 @@ function projectReviewDocument(document = {}, apiBaseUrl = "") {
     relationId: normalizeText(document.relation_id),
     sessionId: normalizeText(document.session_id),
     title: title || (scope === "session_resources" ? "本场资料" : "活动回顾"),
-    kind,
+    kind: document.ordered === true ? "mixed" : kind,
     scope,
     blocks,
   };
 }
 
 function projectReviewContentBlock(block = {}, apiBaseUrl = "") {
-  const type = normalizeText(block.type);
-  if (type === "text") {
-    const title = normalizeText(block.title);
-    const body = normalizeText(block.body);
-    if (!title && !body) return null;
-    return { type: "text", title, body, isText: true, isImage: false };
-  }
-  if (type === "image") {
-    const imageUrl = joinXiangwanMediaUrl(apiBaseUrl, block.url);
-    if (!imageUrl) return null;
-    return {
-      type: "image",
-      imageUrl,
-      caption: normalizeText(block.caption),
-      isText: false,
-      isImage: true,
-    };
-  }
-  return null;
+  const projected = projectContentBlock(block, apiBaseUrl);
+  if (!projected) return null;
+  if (projected.type === "link") return { ...projected, isLink: true };
+  if (projected.type === "image") return { ...projected, isText: false, isImage: true };
+  return {
+    type: "text",
+    title: projected.title || "",
+    body: projected.body || "",
+    isText: true,
+    isImage: false,
+  };
 }
 
 function projectNextInstance(next = {}) {
@@ -212,14 +219,25 @@ function projectNextInstance(next = {}) {
 }
 
 function projectActivityReview(review = {}, options = {}) {
-  const successfulCount = nonnegativeCount(review.successful_published_instance_count);
+  const completedCount = nonnegativeCount(review.completed_instance_count);
   const registrationCount = nonnegativeCount(review.historical_registration_count);
   const documents = (Array.isArray(review.documents) ? review.documents : []).map((document) =>
     projectReviewDocument(document, options.apiBaseUrl),
   );
-  const contentBlocks = (Array.isArray(review.content_blocks) ? review.content_blocks : [])
-    .map((block) => projectReviewContentBlock(block, options.apiBaseUrl))
-    .filter(Boolean);
+  const contentBlocks = (Array.isArray(review.content_blocks) ? review.content_blocks : []).flatMap(
+    (block) => {
+      const item = projectReviewContentBlock(block, options.apiBaseUrl);
+      if (!item) return [];
+      if (!item.images) return [item];
+      return item.images.map(({ imageUrl, caption }) => ({
+        type: "image",
+        imageUrl,
+        caption,
+        isText: false,
+        isImage: true,
+      }));
+    },
+  );
   const photos = documents
     .flatMap((document) => document.blocks)
     .filter((block) => block.isImage && block.mediaUrl);
@@ -231,9 +249,10 @@ function projectActivityReview(review = {}, options = {}) {
     instanceTitle: normalizeText(review.instance_title),
     activityType: activityTypeLabel(review.activity_type),
     completedAt: formatDateTime(review.completed_at),
+    completedDateText: formatArchiveDate(review.completed_at),
     historyText:
-      successfulCount !== null && registrationCount !== null
-        ? `已举办 ${successfulCount} 期 · 累计 ${registrationCount} 人参加`
+      completedCount !== null && registrationCount !== null
+        ? `已举办 ${completedCount} 期 · 累计 ${registrationCount} 人参加`
         : "",
     heroImageUrl,
     contentBlocks,
@@ -252,6 +271,9 @@ function projectSessionCollection(page = {}) {
       sessionId: normalizeText(session.session_id),
       label: normalizeText(session.session_title) || `场次 ${index + 1}`,
       startAt: formatDateTime(session.session_start_at),
+      scheduleText:
+        `${formatArchiveDate(session.session_start_at)} ${formatDateTime(session.session_start_at).slice(6)}`.trim(),
+      actionLabel: normalizeText(session.review_path) ? "查看回顾" : "查看详情",
       status: normalizeText(session.status),
       statusLabel: SESSION_STATUS_LABELS[normalizeText(session.status)] || "状态待确认",
       reviewPath: normalizeText(session.review_path),
@@ -266,6 +288,7 @@ module.exports = {
   projectPastActivity,
   groupPastActivities,
   projectReviewBlock,
+  projectReviewDocument,
   projectReviewContentBlock,
   projectSessionCollection,
 };

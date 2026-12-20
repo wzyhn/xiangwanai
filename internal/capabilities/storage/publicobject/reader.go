@@ -109,6 +109,11 @@ WHERE id = $1
   AND size > 0
   AND delete_after IS NULL
   AND expired_at IS NULL
+  AND NOT (COALESCE(metadata, '{}'::jsonb) ? 'platform_private_evidence')
+  AND NOT (COALESCE(metadata, '{}'::jsonb) ? 'platform_chaiquan_library_media')
+  AND NOT (COALESCE(metadata, '{}'::jsonb) ? 'platform_chaiquan_library_media_pin')
+  AND NOT (COALESCE(metadata, '{}'::jsonb) ? 'platform_schedule_assistant_source')
+  AND NOT (COALESCE(metadata, '{}'::jsonb) ? 'platform_schedule_account_archive')
 LIMIT 1
 `
 

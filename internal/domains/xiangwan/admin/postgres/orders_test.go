@@ -51,3 +51,49 @@ func TestAdminOrderCursorBindsTenantStatusAndSnapshot(t *testing.T) {
 		})
 	}
 }
+
+func TestAdminOrderRevisionCursorRejectsMalformedSnapshots(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, snapshot := range []string{"3:7", "", "x:7", "3:-1"} {
+		token, err := encodeAdminOrderCursor(adminOrderCursor{Version: 2, TenantID: uuid.New(), Status: "all", AsOf: now, CreatedAt: now.Add(-time.Second), OrderID: uuid.New(), Snapshot: snapshot})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeAdminOrderCursor(token)
+		if snapshot == "3:7" {
+			if err != nil || decoded.Snapshot != snapshot {
+				t.Fatalf("valid snapshot: %+v %v", decoded, err)
+			}
+		} else if !errors.Is(err, xiangwanadmin.ErrInvalidCatalogRequest) {
+			t.Fatalf("invalid snapshot accepted: %q %v", snapshot, err)
+		}
+	}
+}
+
+func TestAdminOrderFinancialCursorSeparatesLegacyAndRefundAwareRevisions(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, tc := range []struct {
+		version  int
+		snapshot string
+		valid    bool
+	}{
+		{1, "", true},
+		{2, "3:7", true},
+		{3, "3:7:2:4", true},
+		{3, "0:0:0:0", true},
+		{3, "3:7", false},
+		{2, "3:7:2:4", false},
+		{3, "3:7:2:-1", false},
+		{3, "3:7:2:x", false},
+		{4, "3:7:2:4", false},
+	} {
+		token, err := encodeAdminOrderCursor(adminOrderCursor{Version: tc.version, TenantID: uuid.New(), Status: "all", AsOf: now, CreatedAt: now.Add(-time.Second), OrderID: uuid.New(), Snapshot: tc.snapshot})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = decodeAdminOrderCursor(token)
+		if tc.valid && err != nil || !tc.valid && !errors.Is(err, xiangwanadmin.ErrInvalidCatalogRequest) {
+			t.Fatalf("version %d snapshot %q valid=%v: %v", tc.version, tc.snapshot, tc.valid, err)
+		}
+	}
+}

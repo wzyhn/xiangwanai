@@ -185,6 +185,7 @@ func TestSeriesFavoriteHandlerMapsOpaqueFailures(t *testing.T) {
 		wantStatus   int
 	}{
 		{name: "unavailable Series", serviceErr: activitypostgres.ErrSeriesFavoriteUnavailable, wantStatus: http.StatusNotFound},
+		{name: "retired generation", serviceErr: activitypostgres.ErrSeriesFavoriteGenerationInactive, wantStatus: http.StatusServiceUnavailable},
 		{name: "inactive principal", serviceErr: activitypostgres.ErrSeriesFavoritePrincipalUnavailable, wantStatus: http.StatusForbidden},
 		{name: "concurrent change", serviceErr: activitypostgres.ErrSeriesFavoriteTransactionConflict, wantStatus: http.StatusConflict},
 		{name: "missing principal", principalErr: errx.NewUnauthorized("missing principal"), wantStatus: http.StatusUnauthorized},

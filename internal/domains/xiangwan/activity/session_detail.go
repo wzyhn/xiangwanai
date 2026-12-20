@@ -16,6 +16,7 @@ type SessionDetailFacts struct {
 	SeriesIsRecurring                bool
 	CurrentPublicInstance            bool
 	SuccessfulPublishedInstanceCount int
+	CompletedInstanceCount           int
 	HistoricalRegistrationCount      int64
 
 	InstanceID            uuid.UUID
@@ -82,11 +83,13 @@ type SessionDetailCTA struct {
 // Session collection or selector: routes with only Series/Instance context must
 // resolve a unique public Session before invoking this projection.
 type SessionDetail struct {
+	RegistrationSettings             *RegistrationSettings
 	SeriesID                         uuid.UUID
 	InstanceID                       uuid.UUID
 	SessionID                        uuid.UUID
 	PublicationVersion               int64
 	SuccessfulPublishedInstanceCount int
+	CompletedInstanceCount           int
 	HistoricalRegistrationCount      int64
 
 	InstanceTitle       string
@@ -167,6 +170,7 @@ func BuildSessionDetail(facts SessionDetailFacts, now time.Time) (SessionDetail,
 		SessionID:                        facts.SessionID,
 		PublicationVersion:               facts.PublicationVersion,
 		SuccessfulPublishedInstanceCount: facts.SuccessfulPublishedInstanceCount,
+		CompletedInstanceCount:           facts.CompletedInstanceCount,
 		HistoricalRegistrationCount:      facts.HistoricalRegistrationCount,
 		InstanceTitle:                    facts.InstanceTitle,
 		SessionTitle:                     facts.SessionTitle,
@@ -221,6 +225,9 @@ func validateSessionDetailFacts(facts SessionDetailFacts, now time.Time) []FactV
 	}
 	if facts.SuccessfulPublishedInstanceCount < 0 {
 		violations = append(violations, FactViolation{Field: "successful_published_instance_count", Code: ViolationMustBeNonNegative})
+	}
+	if facts.CompletedInstanceCount < 0 {
+		violations = append(violations, FactViolation{Field: "completed_instance_count", Code: ViolationMustBeNonNegative})
 	}
 	if facts.HistoricalRegistrationCount < 0 {
 		violations = append(violations, FactViolation{Field: "historical_registration_count", Code: ViolationMustBeNonNegative})

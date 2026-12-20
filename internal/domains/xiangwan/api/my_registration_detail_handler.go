@@ -105,6 +105,8 @@ func writeMyRegistrationDetailError(c *gin.Context, err error) {
 }
 
 type MyRegistrationDetailResponse struct {
+	GroupJoinHint              string                                   `json:"group_join_hint,omitempty"`
+	GroupJoinImageURL          string                                   `json:"group_join_image_url,omitempty"`
 	Registration               MyRegistrationItemResponse               `json:"registration"`
 	Contact                    MyRegistrationContactResponse            `json:"contact"`
 	Cancellation               *MyRegistrationCancellationResponse      `json:"cancellation,omitempty"`
@@ -143,6 +145,10 @@ func projectMyRegistrationDetailResponse(
 		CancellationAction:         detail.CancellationAction,
 		CancellationPolicyRequired: detail.CancellationPolicyRequired,
 		AsOf:                       formatMyRegistrationTime(detail.AsOf),
+	}
+	if detail.PrivateAccessEligible {
+		result.GroupJoinImageURL = detail.GroupJoinImageURL
+		result.GroupJoinHint = detail.GroupJoinHint
 	}
 	if detail.Cancellation != nil {
 		result.Cancellation = &MyRegistrationCancellationResponse{

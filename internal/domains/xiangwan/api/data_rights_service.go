@@ -1,6 +1,7 @@
 package xiangwanapi
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"context"
 	"errors"
 	"fmt"
@@ -90,17 +91,18 @@ func (service *DataRightsService) Submit(
 		return datarightspostgres.SubmissionResult{},
 			ErrInvalidDataRightsRequest
 	}
-	if service.privacyPolicyVersion == "" {
+	if activity.CurrentPolicyVersion(ctx, "privacy", service.privacyPolicyVersion) == "" {
 		return datarightspostgres.SubmissionResult{},
 			ErrDataRightsPolicyUnavailable
 	}
 	result, err := service.writer.Submit(ctx, datarights.Submission{
+		ServerPolicy:         true,
 		TenantID:             service.tenantID,
 		PrincipalID:          principalID,
 		OperationKey:         request.OperationKey,
 		RequestType:          request.RequestType,
 		RequestScope:         request.RequestScope,
-		PrivacyPolicyVersion: service.privacyPolicyVersion,
+		PrivacyPolicyVersion: activity.CurrentPolicyVersion(ctx, "privacy", service.privacyPolicyVersion),
 	})
 	if err != nil {
 		return datarightspostgres.SubmissionResult{}, fmt.Errorf(
@@ -115,7 +117,7 @@ func (service *DataRightsService) Submit(
 	); err != nil || result.Case.OperationKey != request.OperationKey ||
 		result.Case.RequestType != request.RequestType ||
 		result.Case.RequestScope != request.RequestScope ||
-		result.Case.PrivacyPolicyVersion != service.privacyPolicyVersion {
+		(!result.Replayed && result.Case.PrivacyPolicyVersion != activity.CurrentPolicyVersion(ctx, "privacy", service.privacyPolicyVersion)) {
 		return datarightspostgres.SubmissionResult{},
 			ErrInvalidDataRightsProjection
 	}

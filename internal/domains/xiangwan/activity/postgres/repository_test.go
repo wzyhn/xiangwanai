@@ -53,7 +53,7 @@ func TestCreateMethodsApplyDomainDefaults(t *testing.T) {
 			name: "instance",
 			row: []any{
 				instanceID, tenantID, seriesID, 1, "Instance", activity.InstanceStatusDraft,
-				sql.NullString{}, StringArrayJSON{}, "", []byte("[]"), int64(0), int64(1),
+				sql.NullString{}, StringArrayJSON{}, "", "", []byte("[]"), int64(0), int64(1),
 				sql.NullTime{}, sql.NullTime{}, sql.NullTime{}, int64(1), now, now,
 			},
 			call: func(repository *Repository) error {

@@ -60,6 +60,12 @@ func TestAuthorizePublicFileRequiresExactPublishedBlockChain(t *testing.T) {
 		"publication.access_policy = 'public'",
 		"activity_instance.version = relation.expected_target_version",
 		"activity_session.version = relation.expected_target_version",
+		"activity_instance.version - 1 = relation.expected_target_version",
+		"activity_session.version - 1 = relation.expected_target_version",
+		"archive_receipt.action_code = 'instance.archive'",
+		"archive_receipt.action_code = 'session.archive'",
+		"archive_receipt.details->'result_version' = to_jsonb(activity_instance.version)",
+		"archive_receipt.details->'result_version' = to_jsonb(activity_session.version)",
 		"LIMIT 2",
 	} {
 		if !strings.Contains(capturedQuery, fragment) {

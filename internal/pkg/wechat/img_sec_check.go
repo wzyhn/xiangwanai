@@ -46,6 +46,9 @@ func (m *MiniApp) ImgSecCheck(
 	result, err := m.doImgSecCheckRequest(ctx, accessToken, media, filename)
 	if err != nil && shouldRetryWechatAccessTokenErr(err) {
 		refreshedToken, refreshErr := m.getAccessToken(ctx, appID, appSecret, true)
+		if refreshErr != nil {
+			return nil, refreshErr
+		}
 		if refreshErr == nil && refreshedToken != accessToken {
 			result, err = m.doImgSecCheckRequest(ctx, refreshedToken, media, filename)
 		}
@@ -133,14 +136,21 @@ func (m *MiniApp) doImgSecCheckRequest(
 	if err := json.Unmarshal(respBody, &result); err != nil {
 		return nil, fmt.Errorf("wechat img_sec_check unmarshal failed: %w", err)
 	}
+	var verdict struct {
+		ErrCode *int `json:"errcode"`
+	}
+	if json.Unmarshal(respBody, &verdict) != nil || verdict.ErrCode == nil {
+		return nil, fmt.Errorf("wechat img_sec_check missing verdict")
+	}
 	// 87014 is the content verdict (risky image) and must reach the caller as
 	// data; every other non-zero errcode is a provider failure like the other
 	// endpoints map it, which also lets the 40001/42001 stale-token retry
 	// trigger on the message.
 	if result.ErrCode != 0 && result.ErrCode != 87014 {
-		return nil, fmt.Errorf(
-			"wechat img_sec_check error: %d %s", result.ErrCode, result.ErrMsg,
-		)
+		return nil, &APIError{Operation: "img_sec_check", Code: result.ErrCode}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("wechat img_sec_check HTTP status: %d", resp.StatusCode)
 	}
 	return &result, nil
 }

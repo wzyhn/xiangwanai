@@ -42,7 +42,7 @@ func ValidatePublicFileGrant(value PublicFileGrant) error {
 		return ErrInvalidPublicFileGrant
 	}
 	switch value.Kind {
-	case RelationKindInstanceReview:
+	case RelationKindInstanceReview, RelationKindExcellentWork:
 		if value.SessionID != nil {
 			return ErrInvalidPublicFileGrant
 		}

@@ -33,6 +33,7 @@ type ContactSnapshot struct {
 }
 
 type RegistrationSubmission struct {
+	NoticeConsent              *NoticeConsent
 	InstancePublicationVersion int64
 	PriceCents                 int64
 	PrivacyPolicyVersion       string
@@ -42,6 +43,8 @@ type RegistrationSubmission struct {
 }
 
 type PreparedRegistrationSubmission struct {
+	NoticeConsent              *NoticeConsent
+	NoticeText                 string
 	InstancePublicationVersion int64
 	PriceCents                 int64
 	PrivacyPolicyVersion       string
@@ -59,6 +62,9 @@ func PrepareRegistrationSubmission(
 	sessionID uuid.UUID,
 	submission RegistrationSubmission,
 ) (PreparedRegistrationSubmission, error) {
+	if submission.NoticeConsent != nil && (!submission.NoticeConsent.Agreed || submission.NoticeConsent.Version < 0) {
+		return PreparedRegistrationSubmission{}, ErrInvalidRegistrationSubmission
+	}
 	contact := ContactSnapshot{
 		Source:        submission.Contact.Source,
 		Name:          strings.TrimSpace(submission.Contact.Name),
@@ -123,6 +129,7 @@ func PrepareRegistrationSubmission(
 	})
 
 	prepared := PreparedRegistrationSubmission{
+		NoticeConsent:              cloneNoticeConsent(submission.NoticeConsent),
 		InstancePublicationVersion: submission.InstancePublicationVersion,
 		PriceCents:                 submission.PriceCents,
 		PrivacyPolicyVersion:       privacyPolicyVersion,
@@ -152,9 +159,10 @@ func registrationSubmissionFingerprint(
 		Values  []string `json:"values"`
 	}
 	type canonicalSubmission struct {
-		SessionID                  string `json:"session_id"`
-		InstancePublicationVersion int64  `json:"instance_publication_version"`
-		PriceCents                 int64  `json:"price_cents"`
+		NoticeConsent              *NoticeConsent `json:"notice_consent,omitempty"`
+		SessionID                  string         `json:"session_id"`
+		InstancePublicationVersion int64          `json:"instance_publication_version"`
+		PriceCents                 int64          `json:"price_cents"`
 		// Omitting an absent version preserves the pre-field canonical payload,
 		// allowing N-1 clients to recover an already committed operation.
 		PrivacyPolicyVersion   string            `json:"privacy_policy_version,omitempty"`
@@ -177,6 +185,7 @@ func registrationSubmissionFingerprint(
 		})
 	}
 	payload, err := json.Marshal(canonicalSubmission{
+		NoticeConsent:              submission.NoticeConsent,
 		SessionID:                  sessionID.String(),
 		InstancePublicationVersion: submission.InstancePublicationVersion,
 		PriceCents:                 submission.PriceCents,

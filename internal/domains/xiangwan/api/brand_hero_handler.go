@@ -273,33 +273,33 @@ func (handler *BrandHeroHandler) Upload(c *gin.Context) {
 		return
 	}
 	if c.ContentType() != "multipart/form-data" {
-		writeError(c, errx.NewBadRequest("invalid administrator request"))
+		writeError(c, errx.NewBadRequest("请选择图片文件后上传"))
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBrandHeroUploadBytes)
 	fileHeader, fileErr := c.FormFile("image")
 	if fileErr != nil {
-		writeError(c, errx.NewBadRequest("invalid administrator request"))
+		writeError(c, errx.NewBadRequest("未收到完整图片，请重新选择后上传"))
 		return
 	}
 	if fileHeader.Size > maxBrandHeroImageBytes {
-		writeError(c, errx.NewBadRequest("banner image is too large"))
+		writeError(c, errx.NewBadRequest("图片超过 5 MiB，请压缩后重试"))
 		return
 	}
 	file, openErr := fileHeader.Open()
 	if openErr != nil {
-		writeError(c, errx.NewBadRequest("invalid administrator request"))
+		writeError(c, errx.NewBadRequest("图片文件无法读取，请重新选择"))
 		return
 	}
 	defer func() { _ = file.Close() }()
 	data := make([]byte, fileHeader.Size)
 	if _, readErr := io.ReadFull(file, data); readErr != nil {
-		writeError(c, errx.NewBadRequest("invalid administrator request"))
+		writeError(c, errx.NewBadRequest("图片传输未完成，请重新选择后重试"))
 		return
 	}
 	extension, accepted := brandHeroExtensions[detectImageContentType(data)]
 	if !accepted {
-		writeError(c, errx.NewBadRequest("banner image must be JPEG, PNG, or WebP"))
+		writeError(c, errx.NewBadRequest("图片仅支持 JPG、PNG 或 WebP，请先转换 HEIC 等格式"))
 		return
 	}
 	if handler.authorizer == nil || handler.database == nil {
@@ -436,7 +436,7 @@ func (handler *BrandHeroHandler) Get(c *gin.Context) {
 	defer func() { _ = object.Close() }()
 	c.Header("Content-Type", brandHeroContentType(c.Param("filename")))
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
-	http.ServeContent(c.Writer, c.Request, c.Param("filename"), time.Time{}, object)
+	serveMediaContent(c, c.Param("filename"), object)
 }
 
 // BrandHeroPath returns the public relative path of one stored banner.

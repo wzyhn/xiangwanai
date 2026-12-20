@@ -1,7 +1,9 @@
 "use client";
+import { useOwnedRecovery } from "@/components/use-owned-recovery";
 import { useRef, useState } from "react";
-import { api, definitiveFailure, displayError, operationHeaders, operationKey } from "@/lib/api";
-import { requestRequiredReason } from "@/lib/required-reason-dialog";
+import { Alert, Button } from "tdesign-react";
+import { ownedDefinitiveFailure, displayError, operationHeaders, operationKey } from "@/lib/api";
+import { requestConfirmation, requestRequiredReason } from "@/lib/required-reason-dialog";
 import {
   checkinRevocationKey,
   parseCheckinRevocation,
@@ -23,20 +25,23 @@ export function CheckinRevocation({
   detail: RegistrationDetail;
   onComplete: (notice: string) => Promise<void>;
 }) {
+  const operationGuard = useOwnedRecovery(checkinRevocationKey(detail.id));
+  const api = operationGuard.request;
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
   const working = useRef(false);
   async function revoke() {
-    if (working.current) return;
+    if (working.current || !operationGuard.ready) return;
     working.current = true;
     setBusy(true);
     setMessage("");
     const key = checkinRevocationKey(detail.id);
     try {
-      const stored = window.sessionStorage.getItem(key);
+      const stored = operationGuard.storage.getItem(key);
       let pending: CheckinRevocationRecovery | null = stored
         ? parseCheckinRevocation(JSON.parse(stored), detail.id)
         : null;
+      if (stored !== null && !pending) throw new Error("原签到撤销记录无法核对，已保留，请先核对原操作。");
       const current = await api<CheckinFact>(`/registrations/${detail.id}/checkin`);
       if (
         current.registration_id !== detail.id ||
@@ -68,13 +73,15 @@ export function CheckinRevocation({
           operation: operationKey(),
         };
       }
-      if (
-        !window.confirm(
-          `${stored ? "上次撤销结果未知，本次沿用同一请求核对。\n" : ""}确认撤销本笔签到？\n原因：${pending.reason}\n原签到历史保留，贡献与优惠券按原事实追加纠错。`,
-        )
-      )
-        return;
-      window.sessionStorage.setItem(key, JSON.stringify(pending));
+      if (!(await requestConfirmation({
+        title: "确认撤销签到",
+        description: `${stored ? "上次撤销尚待确认，本次沿用同一请求核对。\n" : ""}原因：${pending.reason}\n原签到历史保留，贡献与优惠券按原事实追加纠错。`,
+        confirmLabel: stored ? "核对原撤销请求" : "确认撤销",
+      }))) return;
+      await operationGuard.check();
+      if (operationGuard.storage.getItem(key) !== stored)
+        throw new Error("原签到撤销记录已变化，请刷新后核对。");
+      operationGuard.storage.setItem(key, JSON.stringify(pending));
       const result = await api<{ checkin: CheckinFact; event_id: string }>(
         `/registrations/${detail.id}/checkin-revocations`,
         {
@@ -95,20 +102,20 @@ export function CheckinRevocation({
         !result.event_id
       )
         throw new Error("撤销回执暂时无法确认，请用原请求核对");
-      window.sessionStorage.removeItem(key);
+      operationGuard.storage.removeItem(key);
       await onComplete("签到已撤销；原记录已保留，贡献和优惠券纠错任务已记录。").catch(() =>
         setMessage("撤销结果已确认，报名详情刷新失败，请稍后刷新核对。"),
       );
     } catch (error) {
-      if (definitiveFailure(error)) {
+      if (ownedDefinitiveFailure(error)) {
         try {
-          window.sessionStorage.removeItem(key);
+          operationGuard.storage.removeItem(key);
         } catch {
           /* retain the original operation */
         }
       }
       setMessage(
-        `${displayError(error)}${definitiveFailure(error) ? "" : "；再次操作将沿用原请求核对，请勿重复建立撤销请求。"}`,
+        `${displayError(error)}${ownedDefinitiveFailure(error) ? "" : "；再次操作将沿用原请求核对，请勿重复建立撤销请求。"}`,
       );
     } finally {
       working.current = false;
@@ -121,18 +128,17 @@ export function CheckinRevocation({
       <p className="field-help">
         仅系统管理员可撤销签到。原签到、撤销原因及相关权益处理历史均保留。
       </p>
-      <button
+      <Button
+        tag="button"
         type="button"
-        className="secondary-button"
-        disabled={busy}
+        variant="outline"
+        disabled={busy || !operationGuard.ready}
         onClick={() => void revoke()}
       >
         {busy ? "正在核对…" : detail.checkin_status === "revoked" ? "核对撤销结果" : "撤销签到"}
-      </button>
+      </Button>
       {message && (
-        <p role="status" className="inline-message error">
-          {message}
-        </p>
+        <div role="status"><Alert theme="warning" message={message} /></div>
       )}
     </section>
   );

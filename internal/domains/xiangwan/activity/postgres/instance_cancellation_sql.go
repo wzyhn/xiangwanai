@@ -101,7 +101,7 @@ func (tx *instanceCancellationSQLTransaction) lockInstanceRecord(
 	value, err := scanInstance(tx.tx.QueryRowContext(ctx, `
 SELECT
     id, tenant_id, series_id, issue_no, title, status,
-    activity_type, TO_JSON(quick_tag_codes), cover_image_url, detail_blocks,
+    activity_type, TO_JSON(quick_tag_codes), cover_image_url, group_join_image_url, detail_blocks,
     publication_version, presentation_revision,
     scheduled_at, published_at, completed_at, version, created_at, updated_at
 FROM xiangwan_activity_instances
@@ -405,7 +405,7 @@ WHERE tenant_id = $1
   AND status = 'published'
 RETURNING
     id, tenant_id, series_id, issue_no, title, status,
-    activity_type, TO_JSON(quick_tag_codes), cover_image_url, detail_blocks,
+    activity_type, TO_JSON(quick_tag_codes), cover_image_url, group_join_image_url, detail_blocks,
     publication_version, presentation_revision,
     scheduled_at, published_at, completed_at, version, created_at, updated_at
 `,

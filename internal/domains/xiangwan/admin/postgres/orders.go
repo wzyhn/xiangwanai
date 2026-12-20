@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -26,7 +27,13 @@ type adminOrderCursor struct {
 	AsOf      time.Time `json:"as_of"`
 	CreatedAt time.Time `json:"created_at"`
 	OrderID   uuid.UUID `json:"order_id"`
+	Snapshot  string    `json:"snapshot,omitempty"`
 }
+
+var (
+	adminOrderSnapshotPattern          = regexp.MustCompile(`^[0-9]{1,20}:[0-9]{1,40}$`)
+	adminOrderFinancialSnapshotPattern = regexp.MustCompile(`^[0-9]{1,20}:[0-9]{1,40}:[0-9]{1,20}:[0-9]{1,40}$`)
+)
 
 func validAdminOrderStatus(status string) bool {
 	switch status {
@@ -57,7 +64,10 @@ func decodeAdminOrderCursor(value string) (adminOrderCursor, error) {
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return adminOrderCursor{}, xiangwanadmin.ErrInvalidCatalogRequest
 	}
-	if cursor.Version != 1 || cursor.TenantID == uuid.Nil ||
+	if (cursor.Version != 1 && cursor.Version != 2 && cursor.Version != 3) || cursor.TenantID == uuid.Nil ||
+		(cursor.Version == 1 && cursor.Snapshot != "") ||
+		(cursor.Version == 2 && !adminOrderSnapshotPattern.MatchString(cursor.Snapshot)) ||
+		(cursor.Version == 3 && !adminOrderFinancialSnapshotPattern.MatchString(cursor.Snapshot)) ||
 		!validAdminOrderStatus(cursor.Status) || cursor.AsOf.IsZero() ||
 		cursor.CreatedAt.IsZero() || !cursor.CreatedAt.Before(cursor.AsOf) ||
 		cursor.OrderID == uuid.Nil {
@@ -164,6 +174,22 @@ func (catalog *Catalog) ListOrders(
 		return xiangwanadmin.OrderListPage{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Freeze the Order population at AsOf, including all statuses so an old
+	// Order newly matching a filter invalidates the traversal. Refund existence
+	// and versions are part of the financial facts projected by these same rows.
+	var snapshot string
+	if err := tx.QueryRowContext(ctx, `
+SELECT count(activity_order.id)::TEXT || ':' || COALESCE(sum(activity_order.version),0)::TEXT
+    || ':' || count(refund_case.id)::TEXT || ':' || COALESCE(sum(refund_case.version),0)::TEXT
+FROM xiangwan_orders AS activity_order
+LEFT JOIN xiangwan_refund_cases AS refund_case
+  ON refund_case.tenant_id = activity_order.tenant_id AND refund_case.order_id = activity_order.id
+WHERE activity_order.tenant_id=$1 AND activity_order.created_at < $2`, catalog.tenantID, asOf).Scan(&snapshot); err != nil {
+		return xiangwanadmin.OrderListPage{}, fmt.Errorf("read administrator Order list revision: %w", err)
+	}
+	if cursor != nil && (cursor.Version != 3 || cursor.Snapshot != snapshot) {
+		return xiangwanadmin.OrderListPage{}, xiangwanadmin.ErrOrderListChanged
+	}
 	var query strings.Builder
 	query.WriteString(adminOrdersQueryBase)
 	args := []any{catalog.tenantID, filter.Status, asOf}
@@ -197,12 +223,24 @@ func (catalog *Catalog) ListOrders(
 		items = items[:filter.Limit]
 		last := items[len(items)-1]
 		nextCursor, err = encodeAdminOrderCursor(adminOrderCursor{
-			Version: 1, TenantID: catalog.tenantID, Status: filter.Status,
+			Version: 3, TenantID: catalog.tenantID, Status: filter.Status, Snapshot: snapshot,
 			AsOf: asOf, CreatedAt: last.CreatedAt.UTC(), OrderID: last.OrderID,
 		})
 		if err != nil {
 			return xiangwanadmin.OrderListPage{}, err
 		}
+	}
+	ids := make([]uuid.UUID, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.RegistrationID)
+	}
+	contacts, err := catalog.maskedRecordContacts(ctx, tx, ids)
+	if err != nil {
+		return xiangwanadmin.OrderListPage{}, err
+	}
+	for i := range items {
+		items[i].ContactNameMasked = contacts[items[i].RegistrationID].Name
+		items[i].ContactPhoneMasked = contacts[items[i].RegistrationID].Phone
 	}
 	requestID := requestctx.RequestID(ctx)
 	if requestID == "" {
@@ -288,6 +326,12 @@ WHERE activity_order.tenant_id = $1 AND activity_order.id = $2`,
 	if err != nil {
 		return xiangwanadmin.OrderListItem{}, fmt.Errorf("read administrator Order detail: %w", err)
 	}
+	contacts, err := catalog.maskedRecordContacts(ctx, tx, []uuid.UUID{value.RegistrationID})
+	if err != nil {
+		return xiangwanadmin.OrderListItem{}, err
+	}
+	value.ContactNameMasked = contacts[value.RegistrationID].Name
+	value.ContactPhoneMasked = contacts[value.RegistrationID].Phone
 	requestID := requestctx.RequestID(ctx)
 	if requestID == "" {
 		requestID = uuid.NewString()

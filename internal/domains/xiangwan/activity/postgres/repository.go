@@ -31,7 +31,10 @@ type DBTX interface {
 }
 
 type Repository struct {
-	db queryExecutor
+	registrationSettings    bool
+	scopedQuestionnaires    bool
+	requirePublishedReviews bool
+	db                      queryExecutor
 }
 
 func NewRepository(db DBTX) *Repository {
@@ -215,7 +218,7 @@ INSERT INTO xiangwan_activity_instances (
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::JSONB, $11, $12, $13, $14, $15)
 RETURNING
     id, tenant_id, series_id, issue_no, title, status,
-    activity_type, TO_JSON(quick_tag_codes), cover_image_url, detail_blocks,
+    activity_type, TO_JSON(quick_tag_codes), cover_image_url, group_join_image_url, detail_blocks,
     publication_version, presentation_revision,
     scheduled_at, published_at, completed_at, version, created_at, updated_at
 `,
@@ -249,17 +252,24 @@ func (repository *Repository) GetInstance(
 	instance, err := scanInstance(repository.db.queryRowContext(ctx, `
 SELECT
     id, tenant_id, series_id, issue_no, title, status,
-    activity_type, TO_JSON(quick_tag_codes), cover_image_url, detail_blocks,
+    activity_type, TO_JSON(quick_tag_codes), cover_image_url, group_join_image_url, detail_blocks,
     publication_version, presentation_revision,
     scheduled_at, published_at, completed_at, version, created_at, updated_at
 FROM xiangwan_activity_instances
-WHERE tenant_id = $1 AND id = $2
+WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL
 `, tenantID, instanceID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return activity.Instance{}, ErrInstanceNotFound
 	}
 	if err != nil {
 		return activity.Instance{}, fmt.Errorf("get xiangwan activity instance: %w", err)
+	}
+	if repository.registrationSettings {
+		settings, e := repository.ReadRegistrationSettings(ctx, tenantID, instanceID)
+		if e != nil {
+			return activity.Instance{}, e
+		}
+		instance.RegistrationSettings = &settings
 	}
 	return instance, nil
 }
@@ -531,6 +541,7 @@ func scanInstance(row rowScanner) (activity.Instance, error) {
 		&activityType,
 		&quickTagCodes,
 		&instance.CoverImageURL,
+		&instance.GroupJoinImageURL,
 		&detailBlocks,
 		&instance.PublicationVersion,
 		&instance.PresentationRevision,
@@ -729,4 +740,11 @@ func nullBoolPointer(value sql.NullBool) *bool {
 		return nil
 	}
 	return &value.Bool
+}
+
+// NewPublicReviewRepository requires a published review, independently of lifecycle.
+func NewPublicReviewRepository(db DBTX) *Repository {
+	repo := NewRepository(db)
+	repo.requirePublishedReviews = true
+	return repo
 }

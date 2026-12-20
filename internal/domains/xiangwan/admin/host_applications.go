@@ -59,6 +59,7 @@ type ReviewHostApplicationCommand struct {
 }
 type HostApplicationAdministration interface {
 	GetHostRules(context.Context, Principal) (HostRuleVersion, error)
+	LookupHostRulesReceipt(context.Context, PublishHostRulesCommand) (HostRuleVersion, bool, error)
 	PublishHostRules(context.Context, PublishHostRulesCommand) (HostRuleVersion, error)
 	ListHostApplications(context.Context, Principal, string, int, int) (HostApplicationPage, error)
 	GetHostApplication(context.Context, Principal, uuid.UUID, string, string) (HostApplicationDetail, error)

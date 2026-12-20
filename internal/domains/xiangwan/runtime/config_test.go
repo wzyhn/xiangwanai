@@ -42,6 +42,24 @@ func TestCouponGrantPolicyKeyRequiresCompleteAdminAndCanonicalKey(t *testing.T) 
 	}
 }
 
+func TestAdminConfigTreatsAnEmptyComposeGroupAsUnconfigured(t *testing.T) {
+	t.Parallel()
+	values := map[string]string{
+		AdminOriginEnv: "", AdminOIDCIssuerEnv: "", AdminOIDCClientIDEnv: "",
+		AdminOIDCClientSecretEnv: "", AdminOIDCRedirectURLEnv: "", AdminSessionKeyEnv: "",
+		AdminOIDCRequiredACREnv: "", AdminOIDCCAFileEnv: "",
+	}
+	if config, err := loadAdminConfig(mapEnvironment(values)); err != nil || config.Enabled {
+		t.Fatalf("expected unconfigured admin group, enabled=%v error=%v", config.Enabled, err)
+	}
+	for _, value := range []string{"https://id.example.com", " "} {
+		values[AdminOIDCIssuerEnv] = value
+		if _, err := loadAdminConfig(mapEnvironment(values)); !errors.Is(err, ErrInvalidRuntimeConfig) {
+			t.Fatalf("expected a partial admin group to fail: %v", err)
+		}
+	}
+}
+
 const (
 	testRuntimeSigningKey  = "synthetic-xiangwan-active-signing-key-for-tests"
 	testRuntimePreviousKey = "synthetic-xiangwan-previous-signing-key-for-tests"
@@ -218,6 +236,19 @@ func TestLoadConfigTreatsEmptyOptionalCancellationPairsAsDisabled(t *testing.T) 
 	if err != nil || config.CancelPolicyVersion != "" ||
 		config.CouponRefundPolicyVersion != "" {
 		t.Fatalf("LoadConfig(empty cancellation policy) = %+v, %v", config, err)
+	}
+}
+
+func TestPaidIntakePausePreservesPaymentProviderConfiguration(t *testing.T) {
+	values := validWeChatPrepayEnvironment()
+	values["XIANGWAN_PAID_REGISTRATION_INTAKE_PAUSED"] = "true"
+	config, err := LoadConfig(mapEnvironment(values))
+	if err != nil || !config.PaidRegistrationEnabled || !config.WeChatPrepayEnabled || !config.PaidRegistrationIntakePaused {
+		t.Fatalf("pause lost existing-order convergence configuration: %v", err)
+	}
+	values["XIANGWAN_PAID_REGISTRATION_INTAKE_PAUSED"] = "sometimes"
+	if _, err = LoadConfig(mapEnvironment(values)); !errors.Is(err, ErrInvalidRuntimeConfig) {
+		t.Fatal("invalid intake pause accepted")
 	}
 }
 

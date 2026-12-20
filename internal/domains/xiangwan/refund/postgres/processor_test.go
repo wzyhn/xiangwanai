@@ -177,7 +177,7 @@ func TestProcessorAppliesConfiguredCouponPolicyOnFullRefund(t *testing.T) {
 	}
 }
 
-func TestProcessorFailsClosedWithoutCouponRefundPolicy(t *testing.T) {
+func TestProcessorRetainsCashCompletionWithoutCouponRefundPolicy(t *testing.T) {
 	t.Parallel()
 
 	current := pendingRefundCase(t)
@@ -203,10 +203,10 @@ func TestProcessorFailsClosedWithoutCouponRefundPolicy(t *testing.T) {
 	if _, err := processor.Complete(
 		context.Background(),
 		command,
-	); !errors.Is(err, ErrCouponRefundPolicyUnavailable) {
+	); err != nil {
 		t.Fatalf("Complete(missing Coupon policy) error = %v", err)
 	}
-	if tx.committed || !tx.rolledBack || capture.couponAppends != 0 {
+	if !tx.committed || tx.rolledBack || capture.couponAppends != 0 || capture.couponQueued != 1 {
 		t.Fatalf("transaction=%+v capture=%+v", tx, capture)
 	}
 }
@@ -510,6 +510,7 @@ type refundProcessorCapture struct {
 	refundUpdates int
 	eventCreates  int
 	couponAppends int
+	couponQueued  int
 }
 
 func newRefundProcessorHarness(
@@ -763,4 +764,15 @@ func redeemedRefundCouponLedger(
 		Instrument: instrument,
 		Entries:    append(history, redeemed),
 	}
+}
+
+func (tx *fakeRefundOperationTransaction) runCouponAdjustment(_ context.Context, _ refund.Case, _ time.Time,
+	adjust func() (*coupon.Entry, error),
+) (*coupon.Entry, error) {
+	entry, err := adjust()
+	if err != nil {
+		tx.capture.couponQueued++
+		return nil, nil
+	}
+	return entry, nil
 }

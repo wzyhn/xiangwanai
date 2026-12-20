@@ -56,7 +56,7 @@ func (repository *Repository) ResolvePublicReviewTarget(
 	var resolvedSessionID uuid.NullUUID
 	err := repository.db.queryRowContext(
 		ctx,
-		publicReviewTargetSelect,
+		repository.managedPublicSQL(publicReviewTargetSelect),
 		tenantID,
 		instanceID,
 		sessionArgument,

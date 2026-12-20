@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -15,7 +16,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// UpdateSession edits the complete operational shape of a draft Session. The
+// UpdateSession edits a draft or corrects an unreferenced published Session. The
 // parent Instance and the Session are locked in one serializable transaction;
 // both expected versions therefore fence stale administrator screens.
 func (catalog *Catalog) UpdateSession(
@@ -96,10 +97,24 @@ func (catalog *Catalog) UpdateSession(
 		OnlineCompliant:         command.OnlineCompliant,
 		SortOrder:               command.SortOrder,
 	})
+	if command.ConfirmPublishedChange {
+		command.ChangeReason = strings.TrimSpace(command.ChangeReason)
+		if command.ChangeReason == "" || utf8.RuneCountInString(command.ChangeReason) > 500 {
+			return activity.Session{}, xiangwanadmin.ErrInvalidCatalogRequest
+		}
+		if err == nil {
+			digest, err = commandDigest(struct {
+				Base    string
+				Confirm bool
+				Reason  string
+			}{digest, true, command.ChangeReason})
+		}
+	} else if command.ChangeReason != "" {
+		return activity.Session{}, xiangwanadmin.ErrInvalidCatalogRequest
+	}
 	if err != nil {
 		return activity.Session{}, err
 	}
-
 	tx, err := catalog.beginActivityWrite(
 		ctx, command.ActorID, command.IdentityLinkID, command.OperationID,
 	)
@@ -144,7 +159,7 @@ FOR UPDATE
 	if err != nil {
 		return activity.Session{}, fmt.Errorf("lock admin Instance for Session update: %w", err)
 	}
-	if instanceStatus != activity.InstanceStatusDraft ||
+	if (instanceStatus != activity.InstanceStatusDraft && !(instanceStatus == activity.InstanceStatusPublished && command.ConfirmPublishedChange)) ||
 		instanceVersion != command.ExpectedInstanceVersion || !activityType.Valid {
 		return activity.Session{}, xiangwanadmin.ErrVersionConflict
 	}
@@ -160,9 +175,32 @@ FOR UPDATE
 	if current.InstanceID != command.InstanceID {
 		return activity.Session{}, xiangwanadmin.ErrTargetNotFound
 	}
-	if current.Status != activity.SessionStatusDraft ||
-		current.Version != command.ExpectedSessionVersion {
+	draftEdit := instanceStatus == activity.InstanceStatusDraft && current.Status == activity.SessionStatusDraft
+	publishedCorrection := instanceStatus == activity.InstanceStatusPublished &&
+		current.Status == activity.SessionStatusPublished && command.ConfirmPublishedChange
+	if (!draftEdit && !publishedCorrection) || current.Version != command.ExpectedSessionVersion {
 		return activity.Session{}, xiangwanadmin.ErrVersionConflict
+	}
+
+	// Browser datetime-local fields round-trip milliseconds. Preserve the exact
+	// PostgreSQL time when the submitted value matches that displayed precision.
+	command.RegistrationStartAt = preserveSessionTimePrecision(current.RegistrationStartAt, command.RegistrationStartAt)
+	command.RegistrationEndAt = preserveSessionTimePrecision(current.RegistrationEndAt, command.RegistrationEndAt)
+	command.SessionStartAt = preserveSessionTimePrecision(current.SessionStartAt, command.SessionStartAt)
+	command.SessionEndAt = preserveSessionTimePrecision(current.SessionEndAt, command.SessionEndAt)
+
+	if publishedCorrection {
+		now := catalog.now()
+		if !command.SessionStartAt.After(now) {
+			return activity.Session{}, xiangwanadmin.ErrVersionConflict
+		}
+		refs, err := instanceOperationalReferences(ctx, tx.Tx, catalog.tenantID, command.InstanceID)
+		if err != nil {
+			return activity.Session{}, err
+		}
+		if operationalEditReason(current, instanceStatus, refs[current.ID]+refs[uuid.Nil], now) != "" {
+			return activity.Session{}, xiangwanadmin.ErrVersionConflict
+		}
 	}
 
 	next := current
@@ -268,11 +306,15 @@ WHERE tenant_id = $1
 		return activity.Session{}, xiangwanadmin.ErrVersionConflict
 	}
 
-	advanceResult, err := tx.ExecContext(ctx, `
+	advanceQuery := `
 UPDATE xiangwan_activity_instances
 SET version = version + 1, updated_at = $3
 WHERE tenant_id = $1 AND id = $2 AND version = $4
-`, catalog.tenantID, command.InstanceID, updatedAt, command.ExpectedInstanceVersion)
+`
+	if publishedCorrection {
+		advanceQuery = strings.Replace(advanceQuery, "SET version = version + 1, updated_at = $3", "SET version = version + 1, publication_version = publication_version + 1, updated_at = $3", 1)
+	}
+	advanceResult, err := tx.ExecContext(ctx, advanceQuery, catalog.tenantID, command.InstanceID, updatedAt, command.ExpectedInstanceVersion)
 	if err != nil {
 		return activity.Session{}, fmt.Errorf("advance admin Instance after Session update: %w", err)
 	}
@@ -286,6 +328,19 @@ WHERE tenant_id = $1 AND id = $2 AND version = $4
 	if err != nil {
 		return activity.Session{}, err
 	}
+	if publishedCorrection {
+		before, e := json.Marshal(current)
+		if e != nil {
+			return activity.Session{}, e
+		}
+		after, e := json.Marshal(result)
+		if e != nil {
+			return activity.Session{}, e
+		}
+		if _, e := tx.ExecContext(ctx, `INSERT INTO xiangwan_session_corrections(tenant_id,session_id,operation_id,actor_id,reason,before_snapshot,after_snapshot,affected_registration_count,affected_order_count,created_at) VALUES($1,$2,$3,$4,$5,$6::JSONB,$7::JSONB,0,0,$8)`, catalog.tenantID, current.ID, command.OperationID, command.ActorID, command.ChangeReason, string(before), string(after), updatedAt); e != nil {
+			return activity.Session{}, e
+		}
+	}
 	if err := writeOperationAndAudit(
 		ctx, tx, catalog.tenantID, command.ActorID, command.IdentityLinkID,
 		command.OperationID, "session.update", digest,
@@ -298,6 +353,13 @@ WHERE tenant_id = $1 AND id = $2 AND version = $4
 		return activity.Session{}, fmt.Errorf("commit admin Session update: %w", err)
 	}
 	return result, nil
+}
+
+func preserveSessionTimePrecision(current *time.Time, requested time.Time) time.Time {
+	if current != nil && requested.Equal(current.Truncate(time.Millisecond)) {
+		return *current
+	}
+	return requested
 }
 
 func updateSessionTimePointer(value time.Time) *time.Time { return &value }

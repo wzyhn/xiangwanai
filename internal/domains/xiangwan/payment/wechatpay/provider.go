@@ -13,9 +13,13 @@ import (
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/payment"
 	wechatpaycore "github.com/wechatpay-apiv3/wechatpay-go/core"
+	"github.com/wechatpay-apiv3/wechatpay-go/core/auth"
+	"github.com/wechatpay-apiv3/wechatpay-go/core/auth/validators"
+	"github.com/wechatpay-apiv3/wechatpay-go/core/auth/verifiers"
 	"github.com/wechatpay-apiv3/wechatpay-go/core/option"
 	wechatpayments "github.com/wechatpay-apiv3/wechatpay-go/services/payments"
 	"github.com/wechatpay-apiv3/wechatpay-go/services/payments/jsapi"
+	"github.com/wechatpay-apiv3/wechatpay-go/services/refunddomestic"
 )
 
 const DefaultHTTPTimeout = 8 * time.Second
@@ -58,10 +62,12 @@ type paymentCloseClient interface {
 }
 
 type Provider struct {
-	merchantID string
-	client     prepayClient
-	query      paymentQueryClient
-	close      paymentCloseClient
+	merchantID           string
+	client               prepayClient
+	query                paymentQueryClient
+	close                paymentCloseClient
+	refunds              refundClient
+	refundErrorValidator auth.Validator
 }
 
 var _ payment.PaymentCloseProviderPort = (*Provider)(nil)
@@ -94,6 +100,9 @@ func NewProvider(ctx context.Context, config Config) (*Provider, error) {
 		client:     service,
 		query:      service,
 		close:      service,
+		refunds:    &refunddomestic.RefundsApiService{Client: client},
+		refundErrorValidator: validators.NewWechatPayResponseValidator(
+			verifiers.NewSHA256WithRSAPubkeyVerifier(config.WeChatPayPublicKeyID, *config.WeChatPayPublicKey)),
 	}, nil
 }
 

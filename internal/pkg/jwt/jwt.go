@@ -22,10 +22,13 @@ const clockLeeway = 30 * time.Second
 // submitted as access tokens.
 
 type Claims struct {
-	PrincipalID string `json:"principal_id"`
-	Role        string `json:"role"`
-	AppID       string `json:"app_id,omitempty"`
-	ProductCode string `json:"product_code,omitempty"`
+	PrincipalID      string `json:"principal_id"`
+	Role             string `json:"role"`
+	AppID            string `json:"app_id,omitempty"`
+	ProductCode      string `json:"product_code,omitempty"`
+	AccountProduct   string `json:"account_product,omitempty"`
+	AccountEpoch     int64  `json:"account_epoch,omitempty"`
+	AccountAuthority string `json:"account_authority,omitempty"`
 	jwtlib.RegisteredClaims
 }
 
@@ -72,6 +75,22 @@ func (m *Manager) GenerateSession(principalID, role string) (string, time.Time, 
 
 func (m *Manager) GenerateSessionForApp(principalID, role, appID string) (string, time.Time, error) {
 	now := time.Now().UTC()
+	return m.generateSessionForAppAt(principalID, role, appID, now)
+}
+
+// GenerateSessionForAppAt recovers a durable issuance without renewing its
+// lifetime. The caller owns the original authorization and issuance receipt.
+// Signing-key rotation may change token bytes; iat/exp and authority stay fixed.
+func (m *Manager) GenerateSessionForAppAt(principalID, role, appID string, issuedAt time.Time) (string, time.Time, error) {
+	if m == nil || len(m.signingSecret) == 0 || !validScopedClaim(principalID) ||
+		!validScopedClaim(role) || !validScopedClaim(appID) || issuedAt.IsZero() ||
+		issuedAt.After(time.Now().UTC().Add(clockLeeway)) || !issuedAt.Add(defaultSessionTTL).After(time.Now().UTC()) {
+		return "", time.Time{}, fmt.Errorf("invalid durable session issuance")
+	}
+	return m.generateSessionForAppAt(principalID, role, appID, issuedAt.UTC().Truncate(time.Second))
+}
+
+func (m *Manager) generateSessionForAppAt(principalID, role, appID string, now time.Time) (string, time.Time, error) {
 	expiresAt := now.Add(defaultSessionTTL)
 	claims := Claims{
 		PrincipalID: principalID,
@@ -130,6 +149,21 @@ func (m *Manager) GenerateProductSession(
 func validScopedClaim(value string) bool {
 	return value != "" && value == strings.TrimSpace(value) &&
 		!strings.ContainsAny(value, " \t\r\n\x00")
+}
+
+// GenerateAccountSession binds a revocable ordinary identity session to a
+// registered mini-program client. ProductCode/Audience remain reserved for
+// restricted capability tokens and are never widened by this method.
+func (m *Manager) GenerateAccountSession(principalID, role, appID, product, sessionID, authorityID string, epoch int64) (string, time.Time, error) {
+	if m == nil || len(m.signingSecret) == 0 || !validScopedClaim(principalID) || !validScopedClaim(role) || !validScopedClaim(appID) || !validScopedClaim(product) || !validScopedClaim(sessionID) || !validScopedClaim(authorityID) || epoch < 1 {
+		return "", time.Time{}, fmt.Errorf("invalid account session")
+	}
+	now := time.Now().UTC()
+	expires := now.Add(defaultSessionTTL)
+	claims := Claims{PrincipalID: principalID, Role: role, AppID: appID, AccountProduct: product, AccountEpoch: epoch, AccountAuthority: authorityID,
+		RegisteredClaims: jwtlib.RegisteredClaims{ID: sessionID, ExpiresAt: jwtlib.NewNumericDate(expires), IssuedAt: jwtlib.NewNumericDate(now)}}
+	token, err := jwtlib.NewWithClaims(jwtlib.SigningMethodHS256, claims).SignedString(m.signingSecret)
+	return token, expires, err
 }
 
 // Parse validates tokenStr and returns the embedded Claims.

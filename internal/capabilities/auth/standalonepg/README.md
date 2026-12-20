@@ -19,6 +19,22 @@ not begin or commit transactions. An identity insert failure must roll back
 the caller's principal creation. Dev login and product completion policy are
 outside these WeChat creation helpers.
 
+The normal WeChat Principal INSERT omits `role` and `status`; it uses the existing
+registered `student` / `active` database defaults and returns both values from
+that same statement. A different or missing value fails creation. Every caller
+must propagate that error and roll back its original transaction before creating
+an identity link or product receipt. Central login (including prepared GORM
+transactions) and the standalone Writer retain those transaction boundaries.
+Development creation remains outside this helper. Only this initial-write
+helper requires `QueryRowContext`; other writes keep their Exec-only interface.
+Driver error text is bounded while its wrapped error remains available for the
+original PostgreSQL uniqueness/conflict classification.
+
+A corresponding runtime grant must omit INSERT/UPDATE authority on role/status
+and must still permit their readback. The deployment ACL verifier must require
+the registered defaults; source readback alone is not evidence that a database
+credential has restricted column privileges or that a live role switch passed.
+
 `BackfillWeChatUnionID` is shared by the central Auth Repository and
 `Writer.SetWeChatUnionID`. It fills only SQL NULL, accepts a replay of the
 same trimmed value, and rejects replacement, clearing, other providers, and

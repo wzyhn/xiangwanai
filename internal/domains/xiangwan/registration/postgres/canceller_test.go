@@ -700,11 +700,58 @@ func (starter *fakeCancellationTransactionStarter) beginCancellationTx(
 }
 
 type fakeCancellationTransaction struct {
-	current    registration.Registration
-	scenario   cancellationScenario
-	capture    *cancellationCapture
-	committed  bool
-	rolledBack bool
+	generationErr    error
+	generationTenant uuid.UUID
+	generationID     uuid.UUID
+	current          registration.Registration
+	scenario         cancellationScenario
+	capture          *cancellationCapture
+	committed        bool
+	rolledBack       bool
+}
+
+func (tx *fakeCancellationTransaction) lockActiveGeneration(_ context.Context, tenantID, generationID uuid.UUID) error {
+	tx.capture.lockOrder = append(tx.capture.lockOrder, "generation")
+	tx.generationTenant, tx.generationID = tenantID, generationID
+	return tx.generationErr
+}
+
+func TestRegistrationCancellerFencesGenerationBeforeHierarchyOrReplay(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	current := confirmedRegistration(now.Add(-time.Hour))
+	for _, replay := range []bool{false, true} {
+		t.Run(map[bool]string{false: "new cancellation", true: "cancelled replay"}[replay], func(t *testing.T) {
+			value := current
+			if replay {
+				var err error
+				value, _, err = registration.CancelRegistration(value, "user_cancelled", now)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			canceller, tx, capture := newCancellationHarness(value, cancellationScenario{}, now, nil)
+			generationID := uuid.New()
+			canceller.generationID = &generationID
+			tx.generationErr = ErrRegistrationGenerationInactive
+			_, err := canceller.Cancel(context.Background(), selfCancellationCommand(value))
+			if !errors.Is(err, ErrRegistrationGenerationInactive) || tx.committed || !tx.rolledBack ||
+				!reflect.DeepEqual(capture.lockOrder, []string{"generation"}) || capture.registrationUpdates != 0 ||
+				tx.generationTenant != value.TenantID || tx.generationID != generationID {
+				t.Fatalf("Cancel() error=%v tx=%+v capture=%+v", err, tx, capture)
+			}
+		})
+	}
+}
+
+func TestRegistrationCancellerForGenerationRejectsMissingConfiguration(t *testing.T) {
+	t.Parallel()
+	if _, err := NewRegistrationCancellerForGeneration(nil, uuid.New(), nil, nil); !errors.Is(err, ErrInvalidRegistrationCancellationCommand) {
+		t.Fatalf("nil database: %v", err)
+	}
+	if _, err := NewRegistrationCancellerForGeneration(&sql.DB{}, uuid.Nil, nil, nil); !errors.Is(err, ErrInvalidRegistrationCancellationCommand) {
+		t.Fatalf("nil generation: %v", err)
+	}
 }
 
 func (tx *fakeCancellationTransaction) lockSeries(context.Context, uuid.UUID, uuid.UUID) error {

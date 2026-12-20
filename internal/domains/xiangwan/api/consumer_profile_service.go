@@ -1,6 +1,7 @@
 package xiangwanapi
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"context"
 	"encoding/json"
 	"errors"
@@ -148,13 +149,15 @@ func (service *ConsumerProfileService) Update(
 		OperationKey:         request.OperationKey,
 		ExpectedVersion:      request.ExpectedVersion,
 		Fields:               fields,
-		PrivacyPolicyVersion: service.privacyPolicyVersion,
+		PrivacyPolicyVersion: activity.CurrentPolicyVersion(ctx, "privacy", service.privacyPolicyVersion),
 	}
 
 	replayed, err := service.writer.Replay(ctx, patch)
 	switch {
 	case err == nil:
-		if !receiptMatchesPatch(replayed, patch) || !replayed.Replayed {
+		frozen := patch
+		frozen.PrivacyPolicyVersion = replayed.PrivacyVersion
+		if !receiptMatchesPatch(replayed, frozen) || !replayed.Replayed {
 			return consumerprofile.MutationReceipt{},
 				ErrInvalidConsumerProfileProjection
 		}
@@ -169,7 +172,7 @@ func (service *ConsumerProfileService) Update(
 			err,
 		)
 	}
-	if service.privacyPolicyVersion == "" {
+	if activity.CurrentPolicyVersion(ctx, "privacy", service.privacyPolicyVersion) == "" {
 		return consumerprofile.MutationReceipt{},
 			ErrConsumerProfilePolicyUnavailable
 	}
@@ -185,7 +188,11 @@ func (service *ConsumerProfileService) Update(
 			err,
 		)
 	}
-	if !receiptMatchesPatch(receipt, patch) {
+	matchedPatch := patch
+	if receipt.Replayed {
+		matchedPatch.PrivacyPolicyVersion = receipt.PrivacyVersion
+	}
+	if !receiptMatchesPatch(receipt, matchedPatch) {
 		return consumerprofile.MutationReceipt{},
 			ErrInvalidConsumerProfileProjection
 	}

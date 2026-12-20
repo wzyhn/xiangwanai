@@ -1,6 +1,7 @@
 package xiangwanapi
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -20,11 +21,12 @@ import (
 // @Produce json
 // @Param status query string false "Order payment status or all" Enums(all,pending,unknown,paid_confirmed,settled_zero,closed_unpaid)
 // @Param limit query int false "Page size" minimum(1) maximum(100)
-// @Param cursor query string false "Opaque tenant/status-bound next cursor"
+// @Param cursor query string false "Opaque tenant/status/revision-bound next cursor; refresh after 409"
 // @Success 200 {object} AdminOrderListPageResponse
 // @Failure 400 {object} response.Body
 // @Failure 401 {object} response.Body
 // @Failure 403 {object} response.Body
+// @Failure 409 {object} response.Body
 // @Router /xiangwan/admin/orders [get]
 func (handler *AdminCatalogHandler) ListOrders(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
@@ -56,6 +58,10 @@ func (handler *AdminCatalogHandler) ListOrders(c *gin.Context) {
 	}
 	value, err := catalog.ListOrders(c.Request.Context(), principal,
 		xiangwanadmin.OrderListFilter{Status: status, Limit: limit, Cursor: c.Query("cursor")})
+	if errors.Is(err, xiangwanadmin.ErrOrderListChanged) {
+		writeError(c, errx.NewConflict("订单记录已更新，请重新读取第一页"))
+		return
+	}
 	if err != nil {
 		writeAdminCatalogError(c, err)
 		return
@@ -126,6 +132,7 @@ func projectAdminOrderItem(item xiangwanadmin.OrderListItem) AdminOrderListItemR
 		closedAt = &value
 	}
 	return AdminOrderListItemResponse{
+		ContactName: item.ContactNameMasked, ContactPhone: item.ContactPhoneMasked,
 		OrderID: item.OrderID.String(), RegistrationID: item.RegistrationID.String(),
 		InstanceID: item.InstanceID.String(), SessionID: item.SessionID.String(),
 		SeriesTitle: item.SeriesTitle, InstanceTitle: item.InstanceTitle,
@@ -144,6 +151,8 @@ func projectAdminOrderItem(item xiangwanadmin.OrderListItem) AdminOrderListItemR
 }
 
 type AdminOrderListItemResponse struct {
+	ContactName           string  `json:"contact_name"`
+	ContactPhone          string  `json:"contact_phone"`
 	OrderID               string  `json:"order_id"`
 	RegistrationID        string  `json:"registration_id"`
 	InstanceID            string  `json:"instance_id"`

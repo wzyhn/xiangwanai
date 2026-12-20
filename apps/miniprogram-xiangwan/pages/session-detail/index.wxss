@@ -1,5 +1,60 @@
 /* 活动详情页级样式：公共类在 app.wxss（原型 detail-body/action-bar） */
 
+.detail-content-flow .content-chip {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 8rpx;
+}
+.content-group-image + .content-group-image {
+  margin-top: 24rpx;
+}
+.content-detail-link {
+  width: 100%;
+}
+.content-detail-link::after {
+  border: 0;
+}
+.content-resource-row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 20rpx;
+}
+.content-resource-icon {
+  display: flex;
+  width: 56rpx;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+}
+.content-resource-copy {
+  min-width: 0;
+  flex: 1;
+  white-space: normal;
+}
+.content-resource-title {
+  color: #203b57;
+  font-size: 28rpx;
+  font-weight: 600;
+  line-height: 1.55;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.content-resource-caption {
+  margin-top: 6rpx;
+  color: #667386;
+  font-size: 24rpx;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.content-resource-action {
+  flex: none;
+  color: #29476c;
+  font-size: 24rpx;
+  font-weight: 500;
+}
+
 .detail-page {
   padding-top: 24rpx;
   background: #ffffff;
@@ -14,10 +69,10 @@
 }
 
 .detail-section-title {
-  margin: 42rpx 0 0;
+  margin: 36rpx 0 0;
   color: #10233f;
   font-size: 34rpx;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .meta-note {
@@ -35,7 +90,7 @@
 
 .detail-content-flow,
 .detail-section-block {
-  margin-top: 28rpx;
+  margin-top: 24rpx;
 }
 
 .detail-content-flow .content-block + .content-block {
@@ -48,6 +103,7 @@
 
 .content-block-image-fallback {
   display: flex;
+  flex-direction: column;
   min-height: 160rpx;
   align-items: center;
   justify-content: center;
@@ -93,7 +149,7 @@
 }
 
 button.action-bar-primary {
-  width: auto;
+  width: 100%;
   min-width: 0;
   margin: 0;
 }
@@ -109,7 +165,148 @@ button.action-bar-primary[disabled] {
 
 @media (max-width: 360px) {
   .action-bar-primary {
-    padding: 0 24rpx;
+    padding: 0 12rpx;
     font-size: 24rpx;
   }
+}
+
+.leader-modal {
+  box-sizing: border-box;
+  width: 100vw;
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  padding: 32rpx 32rpx 16rpx;
+  padding-bottom: max(16rpx, env(safe-area-inset-bottom));
+  background: #ffffff;
+  text-align: left;
+}
+.leader-modal-header {
+  display: flex;
+  align-items: center;
+  gap: 24rpx;
+  flex: none;
+}
+.leader-modal-close {
+  min-width: 88rpx;
+  min-height: 88rpx;
+}
+.meta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10rpx;
+  margin-top: 12rpx;
+  --td-button-small-height: 64rpx;
+  --td-button-small-padding-horizontal: 12rpx;
+}
+.meta-action {
+  width: 148rpx;
+  max-width: 100%;
+  flex: 0 0 auto;
+}
+#activity-location {
+  align-items: flex-start;
+}
+.detail-title {
+  text-wrap: balance;
+}
+.leader-modal-avatar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 120rpx;
+  height: 120rpx;
+  flex: none;
+  border-radius: 50%;
+  font-size: 44rpx;
+}
+.leader-modal-copy {
+  flex: 1;
+  min-width: 0;
+}
+.leader-modal-name {
+  color: #10233f;
+  font-size: 36rpx;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.leader-modal-role {
+  margin-top: 8rpx;
+  font-size: 24rpx;
+  color: #7c8796;
+}
+.leader-modal-body {
+  min-height: 0;
+  flex: 0 1 auto;
+  width: 100%;
+  overflow: hidden;
+}
+.leader-modal-section-title {
+  margin-top: 28rpx;
+  color: #10233f;
+  font-size: 28rpx;
+  font-weight: 600;
+}
+.leader-modal-tags {
+  display: flex;
+  gap: 12rpx;
+  flex-wrap: wrap;
+  margin-top: 16rpx;
+}
+.leader-modal-tag {
+  max-width: 100%;
+  min-width: 0;
+}
+.leader-modal-tag-label {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.leader-modal-description {
+  margin-top: 16rpx;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 28rpx;
+  line-height: 1.8;
+  color: #586678;
+}
+
+.previous-review-card .detail-card-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+.review-more-action {
+  flex: none;
+  margin-left: auto;
+}
+.review-more {
+  min-height: 88rpx;
+  padding-inline: 8rpx;
+}
+.action-bar-button {
+  flex: 1;
+  min-width: 0;
+}
+.action-bar-tool-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4rpx;
+}
+
+.leader-modal-body-content {
+  padding-bottom: 24rpx;
+}
+.leader-role {
+  font-size: 22rpx;
+}
+.leader-modal-headline {
+  margin-top: 24rpx;
+  color: #586678;
+  font-size: 28rpx;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
 }

@@ -1,9 +1,29 @@
-/* 订单详情页级样式：公共类在 app.wxss（原型 detail-list/status-banner） */
-
 .order-detail-page {
-  padding-top: 16rpx;
+  padding-top: 24rpx;
 }
-
-.payment-notice {
-  padding: 16rpx 0 4rpx;
+.order-notice {
+  margin-bottom: 20rpx;
+}
+.order-notice-panel {
+  border-radius: 16rpx;
+}
+.order-fact-cell {
+  --td-cell-horizontal-padding: 0;
+  --td-cell-vertical-padding: 14rpx;
+  --td-cell-title-font: 26rpx / 40rpx "PingFang SC", sans-serif;
+  --td-cell-title-color: var(--td-text-color-secondary);
+  --td-cell-note-font-size: 26rpx;
+  --td-cell-note-color: var(--td-text-color-primary);
+}
+.order-fact-positive {
+  color: var(--td-success-color);
+}
+.order-more-content {
+  margin-top: 20rpx;
+  padding-top: 16rpx;
+  border-top: 1rpx solid #edf1f6;
+}
+.order-identifier {
+  font-size: 24rpx;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }

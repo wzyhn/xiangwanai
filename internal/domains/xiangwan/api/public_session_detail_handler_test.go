@@ -230,6 +230,7 @@ func TestPublicSessionDetailHandlerReturnsOneExactSession(t *testing.T) {
 		envelope.Data.Delivery.Longitude == nil ||
 		*envelope.Data.Delivery.Longitude != longitude ||
 		envelope.Data.SuccessfulPublishedInstanceCount != 4 ||
+		envelope.Data.CompletedInstanceCount != 1 ||
 		envelope.Data.HistoricalRegistrationCount != 28 ||
 		envelope.Data.CTA.Action != activity.SessionDetailCTAActionStartRegistration ||
 		!envelope.Data.CTA.Enabled || service.sessionID != sessionID {

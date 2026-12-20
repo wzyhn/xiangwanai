@@ -20,7 +20,7 @@ var (
 	)
 )
 
-const publicReviewSelect = `
+var publicReviewSelect = `
 WITH target_scope AS (
     SELECT
         activity_instance.series_id,
@@ -110,14 +110,14 @@ published_documents AS (
           (
               relation.relation_kind = 'instance_review'
               AND relation.session_id IS NULL
-              AND activity_instance.version = relation.expected_target_version
+              AND ` + publicTargetVersionSQL("activity_instance", "instance", "relation") + `
           )
           OR (
               relation.relation_kind = 'session_resources'
               AND target.session_id IS NOT NULL
               AND relation.session_id = target.session_id
               AND activity_session.status IN ('ended', 'archived')
-              AND activity_session.version = relation.expected_target_version
+              AND ` + publicTargetVersionSQL("activity_session", "session", "relation") + `
           )
       )
     ORDER BY
@@ -275,7 +275,7 @@ func (repository *Repository) ReadPublicReview(
 	}
 	rows, err := repository.db.queryContext(
 		ctx,
-		publicReviewSelect,
+		repository.managedPublicSQL(publicReviewSelect),
 		tenantID,
 		target.SeriesID,
 		target.InstanceID,
@@ -287,7 +287,13 @@ func (repository *Repository) ReadPublicReview(
 			err,
 		)
 	}
-	return scanPublicReview(rows, target, externalDomains)
+	detail, err := scanPublicReview(rows, target, externalDomains)
+	if repository.managedReviews {
+		for i := range detail.Documents {
+			detail.Documents[i].Ordered = true
+		}
+	}
+	return detail, err
 }
 
 func scanPublicReview(
@@ -467,6 +473,7 @@ func scanPublicReview(
 	if err != nil {
 		return resource.PublicReviewDetail{}, ErrPublicReviewFactsConflict
 	}
+
 	return detail, nil
 }
 

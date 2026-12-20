@@ -1,3 +1,8 @@
 {
-  "navigationBarTitleText": "活动资料"
+  "navigationBarTitleText": "活动资料",
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-loading": "tdesign-miniprogram/loading/loading",
+    "t-result": "/miniprogram_npm/tdesign-miniprogram/result/result"
+  }
 }

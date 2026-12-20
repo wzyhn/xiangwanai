@@ -23,18 +23,23 @@ test("runtime development origin derives from the release config, not a third li
   assert.match(DEVELOPMENT_API_BASE_URL, /^https:\/\//);
 });
 
-test("verified Xiangwan deployment keeps independent WeChat and device release gates", () => {
-  const development = analyzeReleaseReadiness({ target: "develop" });
-  const release = analyzeReleaseReadiness({ target: "release" });
+test("a pending real-device acceptance blocks release, while development can proceed", () => {
+  const releaseConfig = {
+    ...require("../config/release"),
+    realDeviceAcceptanceStatus: "pending",
+  };
+  const development = analyzeReleaseReadiness({ target: "develop", release: releaseConfig });
+  const release = analyzeReleaseReadiness({ target: "release", release: releaseConfig });
   assert.equal(development.ready, true);
   assert.equal(release.ready, false);
   // 2026-10-04:用户批准新 API 地址,既有隐私政策继续有效;
   // 新域名 DNS/HTTPS、实际 Runtime 与真实后台登录已验收。
-  // 客户 AppID 归属确认/微信指引/真机验收也保持原有门禁。
+  // 2026-10-29:官方 MCP 可管理列表与线上 API AppID 已一致核对。
+  // 同日微信公众平台开发版指引已保存并独立回读；真机验收仍为独立门禁。
   assert.ok(!release.issues.includes("production_api_base_pending"));
   assert.ok(!release.issues.includes("backendDeploymentStatus_pending"));
   assert.ok(!release.issues.includes("privacyPolicyStatus_pending"));
-  assert.ok(release.issues.includes("production_app_id_pending"));
+  assert.ok(!release.issues.includes("production_app_id_pending"));
   assert.ok(release.issues.includes("realDeviceAcceptanceStatus_pending"));
 });
 

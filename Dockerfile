@@ -1,4 +1,4 @@
-FROM golang:1.25.13-alpine AS build
+FROM golang:1.26.11-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -7,7 +7,7 @@ COPY internal ./internal
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/xiangwan ./cmd/xiangwan \
  && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/sqlmigrate ./cmd/sqlmigrate
 
-FROM alpine:3.23 AS runtime
+FROM alpine:3.24 AS runtime
 RUN apk add --no-cache ca-certificates tzdata \
  && addgroup -S xiangwan && adduser -S -G xiangwan xiangwan \
  && mkdir -p /data/xiangwan && chown xiangwan:xiangwan /data/xiangwan

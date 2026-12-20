@@ -219,6 +219,7 @@ async function ensureWeconqSessionForPage(page, options = {}) {
       });
       return true;
     } catch (error) {
+      if (error && error.sessionChanged) return false;
       if (!isWeconqAuthRequiredError(error)) {
         throw error;
       }
@@ -261,7 +262,8 @@ async function promptCurrentPageWeconqLogin(options = {}) {
     try {
       await runtime.ensureSession({ interactive: false });
       return true;
-    } catch (_error) {
+    } catch (error) {
+      if (error && error.sessionChanged) return false;
       // silent auth failed, fall through to interactive popup
     }
   }

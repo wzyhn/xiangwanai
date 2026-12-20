@@ -19,16 +19,28 @@ export function isTemplateChoiceFieldType(type: QuestionnaireFieldType) {
 }
 
 export function parseTemplateOptions(value: string) {
-  return value
+  const lines = value
     .split("\n")
     .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line) => {
-      const separator = line.indexOf("=");
-      return separator < 1
-        ? { code: line.toLowerCase().replace(/[^a-z0-9_]/g, "_") || "option", label: line }
-        : { code: line.slice(0, separator).trim(), label: line.slice(separator + 1).trim() };
-    });
+    .filter(Boolean);
+  const used = new Set(
+    lines
+      .filter((line) => line.indexOf("=") > 0)
+      .map((line) => line.slice(0, line.indexOf("=")).trim()),
+  );
+  return lines.map((line) => {
+    const separator = line.indexOf("=");
+    if (separator > 0)
+      return { code: line.slice(0, separator).trim(), label: line.slice(separator + 1).trim() };
+    let code = line.toLowerCase().replace(/[^a-z0-9_]/g, "_");
+    if (!/^[a-z][a-z0-9_]{0,63}$/.test(code) || used.has(code)) {
+      let index = 1;
+      while (used.has(`option_${index}`)) index++;
+      code = `option_${index}`;
+    }
+    used.add(code);
+    return { code, label: line };
+  });
 }
 
 export function buildTemplateFields(fields: TemplateFieldDraft[]) {
@@ -41,7 +53,8 @@ export function buildTemplateFields(fields: TemplateFieldDraft[]) {
     sort_order: index,
     min_length: choiceTypes.has(field.type) || !field.minLength ? null : Number(field.minLength),
     max_length: choiceTypes.has(field.type) || !field.maxLength ? null : Number(field.maxLength),
-    max_selections: field.type === "multiple_choice" && field.maxSelections ? Number(field.maxSelections) : null,
+    max_selections:
+      field.type === "multiple_choice" && field.maxSelections ? Number(field.maxSelections) : null,
     options: choiceTypes.has(field.type) ? parseTemplateOptions(field.options) : [],
   }));
 }

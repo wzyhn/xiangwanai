@@ -1,4 +1,10 @@
 "use strict";
+const {
+  beginOwnedListRead,
+  clearOwnedList,
+  readOwner,
+  sameOwner,
+} = require("../../utils/owned-list");
 
 const { projectMyBenefits } = require("../../features/benefits/model");
 const { xiangwanApi } = require("../../services/xiangwan-api");
@@ -17,6 +23,7 @@ function createMyBenefitsPageDefinition(api = xiangwanApi) {
   return {
     data: {
       benefits: null,
+      historyExpanded: false,
       loading: false,
       needsLogin: false,
       errorMessage: "",
@@ -31,6 +38,7 @@ function createMyBenefitsPageDefinition(api = xiangwanApi) {
       const version = Number(this._showVersion || 0) + 1;
       this._showVersion = version;
       const app = resolveApp();
+      if (!sameOwner(this._listOwner, readOwner(app))) clearOwnedList(this, "benefits");
       this.setData({ loading: true, errorMessage: "" });
       Promise.resolve((app && app.runtimeReady) || null)
         .then(() => {
@@ -39,6 +47,7 @@ function createMyBenefitsPageDefinition(api = xiangwanApi) {
         })
         .catch((error) => {
           if (!this._active || version !== this._showVersion) return;
+          clearOwnedList(this, "benefits");
           this.setData({
             loading: false,
             needsLogin: true,
@@ -54,6 +63,7 @@ function createMyBenefitsPageDefinition(api = xiangwanApi) {
         void this.loadBenefits();
         return;
       }
+      clearOwnedList(this, "benefits");
       this.setData({ benefits: null, loading: false, needsLogin: true });
     },
 
@@ -103,13 +113,18 @@ function createMyBenefitsPageDefinition(api = xiangwanApi) {
     async loadBenefits() {
       const version = Number(this._requestVersion || 0) + 1;
       this._requestVersion = version;
+      const context = beginOwnedListRead(this, resolveApp(), "benefits");
+      if (!context) {
+        if (typeof wx !== "undefined" && wx.stopPullDownRefresh) wx.stopPullDownRefresh();
+        return;
+      }
       this.setData({ loading: true, errorMessage: "" });
       try {
         const benefits = projectMyBenefits(await api.getMyBenefits());
-        if (!this._active || version !== this._requestVersion) return;
+        if (!this._active || version !== this._requestVersion || !context.isCurrent()) return;
         this.setData({ benefits });
       } catch (error) {
-        if (!this._active || version !== this._requestVersion) return;
+        if (!this._active || version !== this._requestVersion || !context.isCurrent()) return;
         const statusCode = Number(error && error.statusCode);
         const changes = {
           errorMessage: getUserMessage(error, "身份与贡献加载失败，请稍后重试"),
@@ -120,9 +135,9 @@ function createMyBenefitsPageDefinition(api = xiangwanApi) {
         }
         this.setData(changes);
       } finally {
-        if (this._active && version === this._requestVersion) this.setData({ loading: false });
-        if (typeof wx !== "undefined" && typeof wx.stopPullDownRefresh === "function") {
-          wx.stopPullDownRefresh();
+        if (this._active && version === this._requestVersion) {
+          if (context.isCurrent()) this.setData({ loading: false });
+          if (typeof wx !== "undefined" && wx.stopPullDownRefresh) wx.stopPullDownRefresh();
         }
       }
     },
@@ -130,6 +145,9 @@ function createMyBenefitsPageDefinition(api = xiangwanApi) {
     retry() {
       if (this.data.needsLogin) void this.loginAndLoad();
       else void this.loadBenefits();
+    },
+    toggleHistory() {
+      this.setData({ historyExpanded: !this.data.historyExpanded });
     },
     openHostApplication() {
       if (typeof wx !== "undefined") wx.navigateTo({ url: "/pages/host-application/index" });

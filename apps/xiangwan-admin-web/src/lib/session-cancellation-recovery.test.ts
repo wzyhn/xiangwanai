@@ -30,7 +30,7 @@ const request: SessionCancellationRecovery = {
 };
 
 test("unknown cancellation preserves the exact target, impact, reason and operation across reload", (t) => {
-  let raw = "";
+  let raw: string | null = null;
   Object.assign(globalThis, {
     window: {
       sessionStorage: {
@@ -44,8 +44,8 @@ test("unknown cancellation preserves the exact target, impact, reason and operat
     },
   });
   t.after(() => Reflect.deleteProperty(globalThis, "window"));
-  saveSessionCancellation(request);
-  assert.deepEqual(readSessionCancellation(sessionId), request);
+  saveSessionCancellation(request, "operator-a");
+  assert.deepEqual(readSessionCancellation(sessionId, "operator-a"), request);
   for (const change of [
     { sessionId: "other" },
     { operation: request.previewOperation },
@@ -54,8 +54,8 @@ test("unknown cancellation preserves the exact target, impact, reason and operat
     { preview: { ...preview, session_id: "other" } },
     { preview: { ...preview, requested_refund_cents: -1 } },
   ]) {
-    raw = JSON.stringify({ ...request, ...change });
-    assert.throws(() => readSessionCancellation(sessionId), /无法安全恢复/);
+    raw = JSON.stringify({ owner: "operator-a", request: JSON.stringify({ ...request, ...change }) });
+    assert.throws(() => readSessionCancellation(sessionId, "operator-a"), /无法安全恢复/);
   }
 });
 
@@ -73,8 +73,8 @@ test("storage failure blocks persistence instead of discarding operation identit
     },
   });
   t.after(() => Reflect.deleteProperty(globalThis, "window"));
-  assert.throws(() => saveSessionCancellation(request), /blocked/);
-  assert.throws(() => readSessionCancellation(sessionId), /blocked/);
+  assert.throws(() => saveSessionCancellation(request, "operator-a"), /blocked/);
+  assert.throws(() => readSessionCancellation(sessionId, "operator-a"), /blocked/);
 });
 
 test("preview rejects foreign targets, unknown counts and invalid versions", () => {

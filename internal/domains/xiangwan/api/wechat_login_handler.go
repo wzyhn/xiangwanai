@@ -1,6 +1,7 @@
 package xiangwanapi
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,7 +68,7 @@ func (handler *WeChatLoginHandler) Login(c *gin.Context) {
 		writeError(c, errx.NewInternal("xiangwan Login is unavailable"))
 		return
 	}
-	if handler.privacyPolicyVersion == "" {
+	if activity.CurrentPolicyVersion(c.Request.Context(), "privacy", handler.privacyPolicyVersion) == "" {
 		writeError(c, errx.NewForbidden("Login requires a published privacy policy"))
 		return
 	}
@@ -111,7 +112,7 @@ func (handler *WeChatLoginHandler) Login(c *gin.Context) {
 		ExpiresAt:            formatMyRegistrationTime(result.Token.ExpiresAt),
 		IsNew:                result.IsNew,
 		AppID:                handler.appID,
-		PrivacyPolicyVersion: handler.privacyPolicyVersion,
+		PrivacyPolicyVersion: activity.CurrentPolicyVersion(c.Request.Context(), "privacy", handler.privacyPolicyVersion),
 		Nickname:             nickname,
 		AvatarURL:            avatarURL,
 		Profile: WeChatLoginProfile{
@@ -155,7 +156,7 @@ func decodeWeChatLoginRequest(
 		c.Request.Body,
 		maxWeChatLoginBodyBytes,
 	)
-	decoder := json.NewDecoder(c.Request.Body)
+	decoder := json.NewDecoder(uniqueJSONBody(c.Request.Body))
 	decoder.DisallowUnknownFields()
 	var payload WeChatLoginHTTPRequest
 	if err := decoder.Decode(&payload); err != nil {

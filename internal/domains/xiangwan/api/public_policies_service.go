@@ -1,6 +1,7 @@
 package xiangwanapi
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"context"
 	"errors"
 	"fmt"
@@ -36,6 +37,7 @@ type PublicPolicyText struct {
 }
 
 type PublicPolicyCapabilities struct {
+	NewPaidRegistrationAvailable         bool
 	PrivacyNoticeAvailable               bool
 	UserAgreementAvailable               bool
 	PaidSelfServiceCancellationAvailable bool
@@ -46,6 +48,7 @@ type PublicPolicyCapabilities struct {
 }
 
 type PublicPolicies struct {
+	PolicyTexts                     []activity.PublishedPolicy
 	PublishedVersions               []PublicPolicyVersion
 	ManualRegistrationContactPolicy *PublicPolicyText
 	CancellationPolicy              *PublicPolicyText
@@ -53,6 +56,7 @@ type PublicPolicies struct {
 }
 
 type PublicPoliciesConfig struct {
+	NewPaidRegistrationPaused     bool
 	PrivacyPolicyVersion          string
 	UserAgreementVersion          string
 	CancellationPolicyVersion     string
@@ -111,6 +115,7 @@ func NewPublicPoliciesService(
 	value := PublicPolicies{
 		PublishedVersions: published,
 		Capabilities: PublicPolicyCapabilities{
+			NewPaidRegistrationAvailable:         config.WeChatPaymentEnabled && !config.NewPaidRegistrationPaused,
 			PrivacyNoticeAvailable:               config.PrivacyPolicyVersion != "",
 			UserAgreementAvailable:               config.UserAgreementVersion != "",
 			PaidSelfServiceCancellationAvailable: config.CancellationPolicyVersion != "",
@@ -133,7 +138,7 @@ func NewPublicPoliciesService(
 		}
 		value.CancellationPolicy = &PublicPolicyText{
 			Version: config.CancellationPolicyVersion,
-			Content: deadline + "截止时间内可取消报名，取消后参与资格、签到凭证及私密访问失效，名额立即释放。未使用优惠券的已支付订单按实付金额全额退回，进入人工退款处理；提交取消不代表退款已到账。超过截止时间或涉及尚未发布处理规则的优惠券，请联系活动方。",
+			Content: deadline + "截止时间内可取消报名，取消后参与资格、签到凭证及私密访问失效，名额立即释放。未使用优惠券的已支付订单按实付金额全额退回，进入退款审核与处理；提交取消不代表退款已到账，到账结果以实际支付渠道记录为准。超过截止时间或涉及尚未发布处理规则的优惠券，请联系活动方。",
 		}
 	}
 	return &PublicPoliciesService{value: value}, nil
@@ -158,6 +163,34 @@ func (service *PublicPoliciesService) Read(
 	if service.value.CancellationPolicy != nil {
 		copyValue := *service.value.CancellationPolicy
 		result.CancellationPolicy = &copyValue
+	}
+	result.PolicyTexts = activity.PublishedPolicies(ctx)
+	for _, managed := range result.PolicyTexts {
+		found := false
+		for index := range result.PublishedVersions {
+			if string(result.PublishedVersions[index].Kind) == managed.Kind {
+				result.PublishedVersions[index].Version = managed.Version
+				found = true
+				break
+			}
+		}
+		if !found {
+			result.PublishedVersions = append(result.PublishedVersions, PublicPolicyVersion{Kind: PublicPolicyKind(managed.Kind), Version: managed.Version})
+		}
+		switch managed.Kind {
+		case "manual_contact":
+			if result.Capabilities.ManualRegistrationContactAvailable {
+				result.ManualRegistrationContactPolicy = &PublicPolicyText{Version: managed.Version, Content: managed.Content}
+			}
+		case "cancellation":
+			if result.CancellationPolicy != nil {
+				result.CancellationPolicy = &PublicPolicyText{Version: managed.Version, Content: result.CancellationPolicy.Content + "\n\n活动方补充说明：\n" + managed.Content}
+			}
+		case "privacy":
+			result.Capabilities.PrivacyNoticeAvailable = true
+		case "user_agreement":
+			result.Capabilities.UserAgreementAvailable = true
+		}
 	}
 	return result, nil
 }

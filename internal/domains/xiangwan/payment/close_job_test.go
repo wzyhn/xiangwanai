@@ -78,6 +78,22 @@ func TestPaymentCloseJobRetryRecordsOnlySafeProviderFacts(t *testing.T) {
 	}
 }
 
+func TestPaymentCloseJobRetryBacksOffPersistentUncertainty(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, time.September, 20, 2, 3, 4, 0, time.UTC)
+	ownerToken := uuid.New()
+	acquired := acquiredPaymentCloseJob(t, now, ownerToken)
+	for attempts, delay := range map[int]time.Duration{2: 10 * time.Second, 50: 5 * time.Minute} {
+		acquired.AttemptCount = attempts
+		retried, err := RetryPaymentCloseJob(acquired, ownerToken,
+			PaymentCloseJobCompletion{Failure: context.DeadlineExceeded}, now.Add(time.Second))
+		if err != nil || retried.NextAttemptAt == nil || !retried.NextAttemptAt.Equal(now.Add(time.Second+delay)) {
+			t.Fatalf("attempts=%d: next=%v err=%v", attempts, retried.NextAttemptAt, err)
+		}
+	}
+}
+
 func TestPaymentCloseJobTerminalResolutionShapes(t *testing.T) {
 	t.Parallel()
 

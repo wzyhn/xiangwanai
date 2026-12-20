@@ -301,7 +301,7 @@ func (store *PrepayAttemptStore) CompletePrepayAttempt(
 		if err := commitPrepayTransaction(tx); err != nil {
 			return payment.PrepayAttemptResult{}, err
 		}
-		return prepayResult(current, facts.hold.ExpiresAt), nil
+		return payment.PrepayAttemptResult{Attempt: current, HoldExpiresAt: facts.hold.ExpiresAt}, nil
 	}
 
 	revalidationCommand := payment.CreatePrepayAttemptCommand{
@@ -388,12 +388,21 @@ func (store *PrepayAttemptStore) acquireExisting(
 	}
 	switch existing.AttemptStatus {
 	case payment.PrepayAttemptStatusReady, payment.PrepayAttemptStatusUnknown:
+		var allowed bool
+		if existing.AttemptStatus == payment.PrepayAttemptStatusReady {
+			var err error
+			allowed, err = claimPrepayCashierRetry(ctx, tx, facts.order, command, now)
+			if err != nil {
+				return payment.PrepayAcquisition{}, err
+			}
+		}
 		if err := commitPrepayTransaction(tx); err != nil {
 			return payment.PrepayAcquisition{}, err
 		}
 		return payment.PrepayAcquisition{
-			Attempt:       existing,
-			HoldExpiresAt: facts.hold.ExpiresAt,
+			Attempt:             existing,
+			HoldExpiresAt:       facts.hold.ExpiresAt,
+			CashierRetryAllowed: allowed,
 		}, nil
 	case payment.PrepayAttemptStatusInProgress:
 		if existing.LeaseExpiresAt == nil {
@@ -775,6 +784,43 @@ func (store *PrepayAttemptStore) newProviderObservation(
 	observation.errorClass = &class
 	observation.providerCode = prepayOptionalText(code, 64)
 	return observation, nil
+}
+
+const cashierRetryMaxAge = 10 * time.Second
+
+// The caller holds the order lock. Lock and claim the latest query lease in
+// that same transaction so that one NOTPAY result cannot reopen two cashiers.
+func claimPrepayCashierRetry(
+	ctx context.Context,
+	tx prepayTransaction,
+	order payment.Order,
+	command payment.CreatePrepayAttemptCommand,
+	now time.Time,
+) (bool, error) {
+	lease, found, err := findPaymentQueryLeaseForUpdate(ctx, tx, order.TenantID, order.ID)
+	if err != nil || !found {
+		return false, err
+	}
+	if !paymentQueryLeaseMatchesOrder(lease, order, command.PrincipalID) ||
+		lease.GenerationID != command.GenerationID ||
+		!payment.PaymentQueryAllowsRetry(order, lease) ||
+		lease.UpdatedAt.After(now) || !now.Before(lease.UpdatedAt.Add(cashierRetryMaxAge)) {
+		return false, nil
+	}
+	var version int64
+	err = tx.queryRowContext(ctx, `
+INSERT INTO xiangwan_payment_cashier_retries (tenant_id, order_id, query_version, claimed_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT DO NOTHING
+RETURNING query_version
+`, order.TenantID, order.ID, lease.Version, now).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, classifyPrepayWriteError(err)
+	}
+	return true, nil
 }
 
 func findPrepayAttempt(

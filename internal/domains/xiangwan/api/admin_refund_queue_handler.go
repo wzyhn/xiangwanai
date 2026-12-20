@@ -1,6 +1,7 @@
 package xiangwanapi
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -14,17 +15,18 @@ import (
 )
 
 // ListRefundQueue godoc
-// @Summary List actionable Xiangwan manual Refund cases
+// @Summary List Xiangwan administrator Refund cases
 // @Description Requires a live tenant finance or super-admin Grant. Returns only case routing, amount and status metadata for one status tab. A content-free read audit commits before the response.
 // @Tags xiangwan-admin
 // @Produce json
-// @Param status query string false "Actionable Refund status" Enums(pending_manual,processing,failed)
+// @Param status query string false "Refund status or all" Enums(all,pending_manual,processing,failed,refunded,rejected)
 // @Param limit query int false "Page size" minimum(1) maximum(100)
-// @Param cursor query string false "Opaque status-bound next cursor"
+// @Param cursor query string false "Opaque tenant/status/revision-bound next cursor; refresh after 409"
 // @Success 200 {object} AdminRefundQueuePageResponse
 // @Failure 400 {object} response.Body
 // @Failure 401 {object} response.Body
 // @Failure 403 {object} response.Body
+// @Failure 409 {object} response.Body
 // @Router /xiangwan/admin/refund-cases [get]
 func (handler *AdminCatalogHandler) ListRefundQueue(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
@@ -39,7 +41,7 @@ func (handler *AdminCatalogHandler) ListRefundQueue(c *gin.Context) {
 	}
 	status := refund.Status(c.Query("status"))
 	if status != "" && status != refund.StatusPendingManual &&
-		status != refund.StatusProcessing && status != refund.StatusFailed {
+		status != refund.StatusProcessing && status != refund.StatusFailed && status != "all" && status != refund.StatusRefunded && status != refund.StatusRejected {
 		writeError(c, errx.NewBadRequest("invalid Refund status"))
 		return
 	}
@@ -55,6 +57,10 @@ func (handler *AdminCatalogHandler) ListRefundQueue(c *gin.Context) {
 		xiangwanadmin.RefundQueueFilter{
 			Status: status, Limit: limit, Cursor: c.Query("cursor"),
 		})
+	if errors.Is(err, xiangwanadmin.ErrRefundQueueChanged) {
+		writeError(c, errx.NewConflict("退款记录已更新，请重新读取第一页"))
+		return
+	}
 	if err != nil {
 		writeAdminCatalogError(c, err)
 		return
@@ -112,12 +118,13 @@ func (handler *AdminCatalogHandler) GetRefundCase(c *gin.Context) {
 		})
 	}
 	response.OK(c, AdminRefundCaseDetailResponse{
-		Case: projectAdminRefundItem(value.Case), Events: events,
+		Case: projectAdminRefundItem(value.Case), Events: events, ManualActionsAllowed: value.ManualActionsAllowed, CouponAdjustmentPending: value.CouponAdjustmentPending, OriginalPaymentMerchantSuffix: value.OriginalPaymentMerchantSuffix,
 	})
 }
 
 func projectAdminRefundItem(item xiangwanadmin.RefundQueueItem) AdminRefundQueueItemResponse {
 	return AdminRefundQueueItemResponse{
+		ContactName: item.ContactNameMasked, ContactPhone: item.ContactPhoneMasked,
 		CaseID: item.CaseID.String(), OrderID: item.OrderID.String(),
 		RegistrationID: item.RegistrationID.String(),
 		InstanceID:     item.InstanceID.String(), SessionID: item.SessionID.String(),
@@ -133,6 +140,8 @@ func projectAdminRefundItem(item xiangwanadmin.RefundQueueItem) AdminRefundQueue
 }
 
 type AdminRefundQueueItemResponse struct {
+	ContactName           string `json:"contact_name"`
+	ContactPhone          string `json:"contact_phone"`
 	CaseID                string `json:"case_id"`
 	OrderID               string `json:"order_id"`
 	RegistrationID        string `json:"registration_id"`
@@ -167,6 +176,9 @@ type AdminRefundCaseEventResponse struct {
 }
 
 type AdminRefundCaseDetailResponse struct {
-	Case   AdminRefundQueueItemResponse   `json:"case"`
-	Events []AdminRefundCaseEventResponse `json:"events"`
+	Case                          AdminRefundQueueItemResponse   `json:"case"`
+	Events                        []AdminRefundCaseEventResponse `json:"events"`
+	ManualActionsAllowed          bool                           `json:"manual_actions_allowed"`
+	OriginalPaymentMerchantSuffix string                         `json:"original_payment_merchant_suffix"`
+	CouponAdjustmentPending       bool                           `json:"coupon_adjustment_pending"`
 }

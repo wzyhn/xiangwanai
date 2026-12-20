@@ -11,6 +11,28 @@ const {
   projectSessionCollection,
 } = require("./model");
 
+test("home, detail and past cards preserve catalogue names and share code-based colours", (t) => {
+  const { setActivityTypeCatalogue } = require("../../utils/activity-types");
+  const { projectHomeCard, projectSessionDetail } = require("../catalog/model");
+  const catalogue = [
+    { code: "ai_roundtable", name: "AI 圆桌" },
+    { code: "special_event", name: "特别活动" },
+    { code: "000000000000000000000000000000ab", name: "AI 城市 · 共学" },
+  ];
+  setActivityTypeCatalogue(catalogue);
+  t.after(() => setActivityTypeCatalogue([]));
+  for (const { code, name } of catalogue) {
+    const activity = { activity_type: code, instance_id: "instance-1" };
+    const home = projectHomeCard(activity);
+    const past = projectPastActivitiesPage({ items: [activity] }).items[0];
+    const detail = projectSessionDetail(activity);
+    assert.equal(home.activityType, name);
+    assert.equal(past.activityType, name);
+    assert.equal(past.activityTone, home.activityTone);
+    assert.ok(detail.tagItems.includes(`#${name}`));
+  }
+});
+
 test("an independent available cover wins without reordering photos", () => {
   const photos = [
     { type: "image", availability: "available", external_url: "https://media.example/first.webp" },
@@ -40,6 +62,7 @@ test("past activity projection keeps Instance identity and Series statistics", (
         series_id: "series-1",
         series_title: "AI 课程",
         successful_published_instance_count: 4,
+        completed_instance_count: 3,
         historical_registration_count: 86,
         instance_id: "instance-1",
         instance_title: "第四期",
@@ -51,7 +74,7 @@ test("past activity projection keeps Instance identity and Series statistics", (
   });
   assert.equal(page.items[0].instanceId, "instance-1");
   assert.equal(page.items[0].activityType, "课程");
-  assert.equal(page.items[0].historyText, "已举办 4 期 · 累计 86 人参加");
+  assert.equal(page.items[0].historyText, "已举办 3 期 · 累计 86 人参加");
   assert.equal(page.nextCursor, "next");
   assert.equal(page.seriesGroups.length, 1);
   assert.equal(page.seriesGroups[0].items.length, 1);
@@ -95,12 +118,48 @@ test("past activity projection joins the cover image against the API origin", ()
   assert.equal(page.items[2].coverImageUrl, "");
 });
 
+test("review projection preserves standalone headings, body, and grouped media in order", () => {
+  const imageUrl = "/api/v1/xiangwan/covers/0123456789abcdef0123456789abcdef.webp";
+  const review = projectActivityReview(
+    {
+      content_blocks: [
+        { type: "title", title: "活动回顾" },
+        { type: "text", body: "本期正文" },
+        {
+          type: "image",
+          images: [
+            { url: imageUrl, caption: "第一张" },
+            { url: imageUrl, caption: "第二张" },
+          ],
+        },
+        { type: "link", title: "补充资料", url: "https://example.com/details?ref=review" },
+      ],
+    },
+    { apiBaseUrl: "https://api.example.com" },
+  );
+  assert.deepEqual(
+    review.contentBlocks.map(({ type, title, body, caption, isLink }) => ({
+      type,
+      text: title || body || caption,
+      isLink: Boolean(isLink),
+    })),
+    [
+      { type: "text", text: "活动回顾", isLink: false },
+      { type: "text", text: "本期正文", isLink: false },
+      { type: "image", text: "第一张", isLink: false },
+      { type: "image", text: "第二张", isLink: false },
+      { type: "link", text: "补充资料", isLink: true },
+    ],
+  );
+});
+
 test("review projection exposes only allowlisted public block actions", () => {
   const review = projectActivityReview(
     {
       instance_id: "instance-1",
       instance_title: "第四期",
       successful_published_instance_count: 4,
+      completed_instance_count: 3,
       historical_registration_count: 86,
       content_blocks: [
         { type: "text", title: "简介", body: "本期活动介绍" },
@@ -261,6 +320,32 @@ test("public media URL join rejects external and malformed paths", () => {
   assert.equal(joinPublicMediaUrl("https://api.example.com", "/other/path"), "");
 });
 
+test("photo documents containing headings or prose keep every published block visible", () => {
+  for (const title of ["活动回顾", "活动照片", "活动复盘"]) {
+    const review = projectActivityReview({
+      documents: [
+        {
+          title,
+          blocks: [
+            { type: "heading", availability: "available", text: "当天亮点" },
+            { type: "text", availability: "available", text: "这段正文必须与照片一起显示" },
+            {
+              type: "image",
+              availability: "available",
+              external_url: "https://media.example/photo.webp",
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(review.documents[0].kind, "mixed", "the photo-only template cannot render prose");
+    assert.deepEqual(
+      review.documents[0].blocks.map((block) => block.type),
+      ["heading", "text", "image"],
+    );
+  }
+});
+
 test("Session collection projection preserves every explicit choice", () => {
   const collection = projectSessionCollection({
     action: "session_selection_required",
@@ -291,4 +376,91 @@ test("Session collection projection preserves every explicit choice", () => {
     ["上午工作坊", "下午工作坊"],
   );
   assert.equal(collection.directSessionId, "");
+});
+
+test("ordered review preserves headings, text, local image URL, link and controlled video", () => {
+  const review = projectActivityReview(
+    {
+      documents: [
+        {
+          ordered: true,
+          title: "照片与资料",
+          blocks: [
+            { type: "heading", availability: "available", text: "精彩瞬间" },
+            { type: "text", availability: "available", text: "文字" },
+            {
+              type: "image",
+              availability: "available",
+              external_url: "/api/v1/xiangwan/covers/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+            },
+            { type: "link", availability: "available", external_url: "https://feishu.cn/doc" },
+            {
+              type: "video",
+              availability: "available",
+              external_url: "https://media.example.com/review.mp4",
+            },
+          ],
+        },
+      ],
+    },
+    { apiBaseUrl: "https://api.xiangwanai.cn" },
+  );
+  assert.equal(review.documents[0].kind, "mixed");
+  assert.deepEqual(
+    review.documents[0].blocks.map((b) => b.type),
+    ["heading", "text", "image", "link", "video"],
+  );
+  assert.equal(review.documents[0].blocks[0].isText, true);
+  assert.equal(
+    review.documents[0].blocks[2].mediaUrl,
+    "https://api.xiangwanai.cn/api/v1/xiangwan/covers/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+  );
+  assert.equal(review.documents[0].blocks[4].mediaUrl, "https://media.example.com/review.mp4");
+});
+
+test("archive and session-choice dates retain the Shanghai calendar year", () => {
+  const {
+    projectPastActivity,
+    projectActivityReview,
+    projectSessionCollection,
+  } = require("./model");
+  assert.equal(
+    projectPastActivity({ completed_at: "2025-12-31T17:00:00Z" }).completedDateText,
+    "2026.01.01",
+  );
+  assert.equal(
+    projectActivityReview({ completed_at: "2024-12-31T15:00:00Z" }).completedDateText,
+    "2024.12.31",
+  );
+  const collection = projectSessionCollection({
+    sessions: [
+      { session_id: "one", session_title: "夜场", session_start_at: "2025-12-31T17:00:00Z" },
+      {
+        session_id: "two",
+        session_title: "往期",
+        session_start_at: "2024-12-31T15:00:00Z",
+        review_path: "/approved",
+      },
+    ],
+  });
+  assert.deepEqual(
+    collection.sessions.map((session) => session.scheduleText),
+    ["2026.01.01 01:00", "2024.12.31 23:00"],
+  );
+  assert.deepEqual(
+    collection.sessions.map((session) => session.actionLabel),
+    ["查看详情", "查看回顾"],
+  );
+});
+
+test("past and review history never fall back to publication counts", () => {
+  const base = { successful_published_instance_count: 9, historical_registration_count: 12 };
+  for (const item of [base, { ...base, completed_instance_count: -1 }]) {
+    assert.equal(projectPastActivitiesPage({ items: [item] }).items[0].historyText, "");
+    assert.equal(projectActivityReview(item).historyText, "");
+  }
+  assert.equal(
+    projectActivityReview({ ...base, completed_instance_count: 2 }).historyText,
+    "已举办 2 期 · 累计 12 人参加",
+  );
 });

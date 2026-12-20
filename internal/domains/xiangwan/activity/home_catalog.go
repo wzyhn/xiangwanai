@@ -626,18 +626,7 @@ func homeCardSortTime(card HomeCard) time.Time {
 }
 
 func knownActivityType(value ActivityType, allowAll bool) bool {
-	switch value {
-	case ActivityTypeAIRoundtable,
-		ActivityTypeSpecialEvent,
-		ActivityTypeCourse,
-		ActivityTypeCompetition,
-		ActivityTypeCustom:
-		return true
-	case ActivityTypeAll:
-		return allowAll
-	default:
-		return false
-	}
+	return ValidActivityType(value) || (allowAll && value == ActivityTypeAll)
 }
 
 func knownAreaCode(value AreaCode, allowAll bool) bool {

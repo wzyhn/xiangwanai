@@ -1,6 +1,6 @@
 "use strict";
 const XIANGWAN_CONFIG = Object.freeze({
-  productCode: "wq-xiangwan", appId: "wx05ff9791f73fe3bd",
+  productCode: "wq-xiangwan", appId: "wx53bc6cde603394ce",
   appIdStatus: "customer-provided", shareEntryPath: "/pages/index/index",
 });
 const MINI_PROGRAM_REGISTRY = Object.freeze({ "wq-xiangwan": XIANGWAN_CONFIG });

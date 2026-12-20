@@ -115,6 +115,11 @@ ORDER BY field.sort_order, field.field_id
 			err,
 		)
 	}
+	if repository.scopedQuestionnaires {
+		if err := repository.readQuestionnaireScope(ctx, tenantID, &questionnaire); err != nil {
+			return activity.SessionQuestionnaire{}, err
+		}
+	}
 	return activity.CloneSessionQuestionnaire(questionnaire), nil
 }
 

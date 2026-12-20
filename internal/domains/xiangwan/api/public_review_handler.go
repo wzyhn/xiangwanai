@@ -119,6 +119,7 @@ type PublicReviewResponse struct {
 	SeriesID                         string                         `json:"series_id"`
 	SeriesTitle                      string                         `json:"series_title"`
 	SuccessfulPublishedInstanceCount int                            `json:"successful_published_instance_count"`
+	CompletedInstanceCount           int                            `json:"completed_instance_count"`
 	HistoricalRegistrationCount      int64                          `json:"historical_registration_count"`
 	InstanceID                       string                         `json:"instance_id"`
 	InstanceTitle                    string                         `json:"instance_title"`
@@ -134,6 +135,7 @@ type PublicReviewResponse struct {
 }
 
 type PublicReviewDocumentResponse struct {
+	Ordered    bool                        `json:"ordered,omitempty"`
 	RelationID string                      `json:"relation_id"`
 	Scope      resource.RelationKind       `json:"scope"`
 	SessionID  string                      `json:"session_id,omitempty"`
@@ -170,6 +172,7 @@ func projectPublicReviewResponse(page PublicReviewPage) PublicReviewResponse {
 		SeriesID:                         page.Review.Target.SeriesID.String(),
 		SeriesTitle:                      page.Activity.SeriesTitle,
 		SuccessfulPublishedInstanceCount: page.Activity.SuccessfulPublishedInstanceCount,
+		CompletedInstanceCount:           page.Activity.CompletedInstanceCount,
 		HistoricalRegistrationCount:      page.Activity.HistoricalRegistrationCount,
 		InstanceID:                       page.Review.Target.InstanceID.String(),
 		InstanceTitle:                    page.Activity.InstanceTitle,
@@ -190,11 +193,11 @@ func projectPublicReviewResponse(page PublicReviewPage) PublicReviewResponse {
 	}
 	for _, document := range page.Review.Documents {
 		projected := PublicReviewDocumentResponse{
-			RelationID: document.RelationID.String(),
-			Scope:      document.Kind,
-			Title:      document.Title,
-			SortOrder:  document.SortOrder,
-			Blocks:     make([]PublicReviewBlockResponse, 0, len(document.Blocks)),
+			RelationID: document.RelationID.String(), Ordered: document.Ordered,
+			Scope:     document.Kind,
+			Title:     document.Title,
+			SortOrder: document.SortOrder,
+			Blocks:    make([]PublicReviewBlockResponse, 0, len(document.Blocks)),
 		}
 		if document.SessionID != nil {
 			projected.SessionID = document.SessionID.String()

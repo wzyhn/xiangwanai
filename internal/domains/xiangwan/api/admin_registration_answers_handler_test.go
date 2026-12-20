@@ -40,7 +40,7 @@ func TestListRegistrationAnswerSummariesJSONNeverProjectsRawValues(t *testing.T)
 		called = true
 		if actor.PrincipalID != principal.PrincipalID || filter.InstanceID == nil ||
 			*filter.InstanceID != instanceID || filter.Page != 2 || filter.PageSize != 10 ||
-			filter.Format != "json" {
+			filter.Format != "json" || filter.ParticipationState != "confirmed" {
 			t.Fatalf("unexpected answer summary filter: %+v", filter)
 		}
 		return xiangwanadmin.RegistrationAnswerSummaryPage{
@@ -56,7 +56,7 @@ func TestListRegistrationAnswerSummariesJSONNeverProjectsRawValues(t *testing.T)
 	}}
 	request := httptest.NewRequest(http.MethodGet,
 		"/api/v1/xiangwan/admin/registrations/answer-summaries?instance_id="+
-			instanceID.String()+"&page=2&page_size=10", nil)
+			instanceID.String()+"&page=2&page_size=10&participation_status=confirmed", nil)
 	recorder := serveAdminCatalog(catalog, &principal, request)
 	if recorder.Code != http.StatusOK || !called {
 		t.Fatalf("status = %d, called = %t; want 200, true", recorder.Code, called)
@@ -89,7 +89,7 @@ func TestListRegistrationAnswerSummariesCSVIsMetadataOnly(t *testing.T) {
 		_ xiangwanadmin.Principal,
 		filter xiangwanadmin.RegistrationAnswerSummaryFilter,
 	) (xiangwanadmin.RegistrationAnswerSummaryPage, error) {
-		if filter.SessionID == nil || *filter.SessionID != sessionID || filter.Format != "csv" {
+		if filter.SessionID == nil || *filter.SessionID != sessionID || filter.Format != "csv" || filter.ParticipationState != "cancelled" {
 			t.Fatalf("unexpected CSV filter: %+v", filter)
 		}
 		return xiangwanadmin.RegistrationAnswerSummaryPage{
@@ -104,7 +104,7 @@ func TestListRegistrationAnswerSummariesCSVIsMetadataOnly(t *testing.T) {
 	}}
 	recorder := serveAdminCatalog(catalog, &principal, httptest.NewRequest(
 		http.MethodGet,
-		"/api/v1/xiangwan/admin/registrations/answer-summaries?session_id="+sessionID.String()+"&format=csv",
+		"/api/v1/xiangwan/admin/registrations/answer-summaries?session_id="+sessionID.String()+"&format=csv&participation_status=cancelled",
 		nil,
 	))
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Header().Get("Content-Type"), "text/csv") {
@@ -184,8 +184,11 @@ func TestGetRegistrationAnswersProjectsSingleRecordWithoutContact(t *testing.T) 
 			Items: []xiangwanadmin.RegistrationAnswerDetail{{
 				QuestionnaireVersionID: apiUUID(225), FieldID: apiUUID(226),
 				FieldCode: "interest", FieldType: "single_choice", FieldLabel: "兴趣",
-				Options: []activity.QuestionnaireOption{{Code: "walking", Label: "散步"}},
-				Values:  []string{"walking"}, CreatedAt: time.Date(2026, 9, 29, 1, 2, 3, 0, time.UTC),
+				Options: []activity.QuestionnaireOption{
+					{Code: "walking", Label: "散步"},
+					{Code: "other_1", Label: "其他", AllowInput: true},
+				},
+				Values: []string{"other_1:自定义内容：教育"}, CreatedAt: time.Date(2026, 9, 29, 1, 2, 3, 0, time.UTC),
 			}},
 		}, nil
 	}}
@@ -194,7 +197,22 @@ func TestGetRegistrationAnswersProjectsSingleRecordWithoutContact(t *testing.T) 
 	if result.Code != http.StatusOK || result.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("answer detail status/cache = %d/%q", result.Code, result.Header().Get("Cache-Control"))
 	}
-	if strings.Contains(result.Body.String(), "contact") || !strings.Contains(result.Body.String(), `"answer_values":["walking"]`) {
+	if strings.Contains(result.Body.String(), "contact") ||
+		!strings.Contains(result.Body.String(), `"answer_values":["other_1:自定义内容：教育"]`) ||
+		!strings.Contains(result.Body.String(), `{"code":"other_1","label":"其他","allow_input":true}`) ||
+		!strings.Contains(result.Body.String(), `{"code":"walking","label":"散步"}`) {
 		t.Fatalf("unexpected single-record answer response: %s", result.Body.String())
+	}
+}
+
+func TestListRegistrationAnswerSummariesRejectsUnknownParticipationStatus(t *testing.T) {
+	principal := xiangwanAdminPrincipalForTest()
+	catalog := registrationAnswerCatalog{read: func(context.Context, xiangwanadmin.Principal, xiangwanadmin.RegistrationAnswerSummaryFilter) (xiangwanadmin.RegistrationAnswerSummaryPage, error) {
+		t.Fatal("invalid status reached catalog")
+		return xiangwanadmin.RegistrationAnswerSummaryPage{}, nil
+	}}
+	recorder := serveAdminCatalog(catalog, &principal, httptest.NewRequest(http.MethodGet, "/api/v1/xiangwan/admin/registrations/answer-summaries?session_id="+apiUUID(216).String()+"&participation_status=unknown", nil))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", recorder.Code)
 	}
 }

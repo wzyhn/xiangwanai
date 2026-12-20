@@ -205,6 +205,23 @@ func ProjectMyRegistration(
 	return item, nil
 }
 
+// Cancellation history is a filter, never a projected business state.
+const MyRegistrationFilterCancelledAny MyRegistrationState = "cancelled_any"
+
+func ValidMyRegistrationFilterState(value MyRegistrationState) bool {
+	return ValidMyRegistrationState(value) || value == MyRegistrationFilterCancelledAny
+}
+
+func MyRegistrationMatchesFilter(filter, state MyRegistrationState) bool {
+	if !ValidMyRegistrationState(state) || state == MyRegistrationStateAll {
+		return false
+	}
+	if filter == MyRegistrationFilterCancelledAny {
+		return state == MyRegistrationStateCancelled || state == MyRegistrationStateRefundProcessing || state == MyRegistrationStateRefunded
+	}
+	return filter == MyRegistrationStateAll || filter == state
+}
+
 func ValidMyRegistrationState(value MyRegistrationState) bool {
 	switch value {
 	case MyRegistrationStateAll,
@@ -414,6 +431,8 @@ func myRegistrationCanContinuePayment(
 		facts.Order.PaymentStatus == payment.OrderStatusPending &&
 		facts.Hold.HoldStatus == payment.CapacityHoldStatusActive &&
 		asOf.Before(facts.Hold.ExpiresAt) &&
+		facts.Session.RegistrationEndAt != nil &&
+		asOf.Before(*facts.Session.RegistrationEndAt) &&
 		facts.Instance.Status == activity.InstanceStatusPublished &&
 		facts.Session.Status == activity.SessionStatusPublished
 }

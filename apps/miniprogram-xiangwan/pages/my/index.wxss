@@ -18,6 +18,22 @@
   margin-top: 4rpx;
 }
 
+.my-menu .menu-row-icon {
+  width: 70rpx;
+  height: 70rpx;
+  border-radius: 22rpx;
+}
+
+.menu-row-icon-gold {
+  background: #fff2d9;
+}
+.menu-row-icon-rose {
+  background: #ffe9ef;
+}
+.menu-row-icon-violet {
+  background: #f0eaff;
+}
+
 .my-menu-heading {
   margin: 0;
 }
@@ -69,8 +85,50 @@
   opacity: 0.75;
 }
 
-/* <image> 头像复用 .profile-avatar 的 108rpx 圆形尺寸 */
-.profile-avatar-image {
-  display: block;
-  overflow: hidden;
+.booking-payment-reminder {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  margin: 0 32rpx 16rpx;
+  padding: 20rpx 24rpx;
+  border-radius: 16rpx;
+  color: #986016;
+  background: #fff6e7;
+  font-size: 26rpx;
+}
+.booking-payment-reminder text {
+  flex: 1;
+}
+
+@media (max-width: 360px) {
+  .profile {
+    margin-right: -22rpx;
+    margin-left: -22rpx;
+  }
+}
+
+.my-page {
+  background: #fff;
+}
+.my-menu .menu-row-icon {
+  width: 52rpx;
+  height: 52rpx;
+  border-radius: 14rpx;
+}
+.my-menu .menu-row-subtitle {
+  font-size: 23rpx;
+  line-height: 1.5;
+}
+.booking-payment-reminder {
+  margin: 0 0 20rpx;
+  padding: 20rpx;
+  font-size: 24rpx;
+}
+.booking-status-retry {
+  font-size: 24rpx;
+  line-height: 1.6;
+}
+
+.my-menu .menu-row-icon {
+  background: transparent;
 }

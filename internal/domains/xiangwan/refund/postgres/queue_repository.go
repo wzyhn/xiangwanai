@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -51,6 +52,21 @@ const refundQueueItemProjection = `
     activity_session.title
 `
 
+var refundQueueSnapshotPattern = regexp.MustCompile(`^[0-9]{1,20}:[0-9]{1,40}$`)
+
+// Cases cannot be deleted and their versions only increase. This tenant-wide
+// revision detects both newly matching old cases and new cases, for every tab.
+func (repository *Repository) refundQueueSnapshot(ctx context.Context, tenantID uuid.UUID) (string, error) {
+	var revision string
+	err := repository.db.queryRowContext(ctx, `
+SELECT count(*)::TEXT || ':' || COALESCE(sum(version),0)::TEXT
+FROM xiangwan_refund_cases WHERE tenant_id=$1`, tenantID).Scan(&revision)
+	if err != nil {
+		return "", fmt.Errorf("read xiangwan Refund queue revision: %w", err)
+	}
+	return revision, nil
+}
+
 func (repository *Repository) ListQueue(
 	ctx context.Context,
 	filter refund.QueueFilter,
@@ -58,6 +74,16 @@ func (repository *Repository) ListQueue(
 	normalized, cursor, err := normalizeRefundQueueFilter(filter)
 	if err != nil {
 		return refund.QueuePage{}, err
+	}
+	snapshot := ""
+	if normalized.IncludeHistory {
+		snapshot, err = repository.refundQueueSnapshot(ctx, normalized.TenantID)
+		if err != nil {
+			return refund.QueuePage{}, err
+		}
+		if cursor != nil && cursor.Snapshot != snapshot {
+			return refund.QueuePage{}, ErrStaleRefundQueueCursor
+		}
 	}
 
 	var query strings.Builder
@@ -77,9 +103,12 @@ JOIN xiangwan_activity_sessions AS activity_session
  AND activity_session.instance_id = refund_case.instance_id
  AND activity_session.id = refund_case.session_id
 WHERE refund_case.tenant_id = $1
-  AND refund_case.refund_status IN ('pending_manual', 'processing', 'failed')
-  AND refund_case.refund_status = $2
 `)
+	if normalized.IncludeHistory {
+		query.WriteString("  AND ($2::TEXT = 'all' OR refund_case.refund_status = $2)\n")
+	} else {
+		query.WriteString("  AND refund_case.refund_status IN ('pending_manual', 'processing', 'failed')\n  AND refund_case.refund_status = $2\n")
+	}
 	args := []any{normalized.TenantID, normalized.Status}
 	if cursor != nil {
 		query.WriteString(`  AND (refund_case.created_at, refund_case.id) > ($3, $4)
@@ -114,11 +143,26 @@ LIMIT $3
 	if err := rows.Err(); err != nil {
 		return refund.QueuePage{}, fmt.Errorf("iterate xiangwan Refund queue: %w", err)
 	}
+	if err := rows.Close(); err != nil {
+		return refund.QueuePage{}, fmt.Errorf("close xiangwan Refund queue: %w", err)
+	}
+	if normalized.IncludeHistory {
+		// Authorized admin reads use Repeatable Read. Rechecking also protects
+		// callers using a plain DB or a Read Committed transaction, including
+		// an empty page; never return rows from a different case revision.
+		current, readErr := repository.refundQueueSnapshot(ctx, normalized.TenantID)
+		if readErr != nil {
+			return refund.QueuePage{}, readErr
+		}
+		if current != snapshot {
+			return refund.QueuePage{}, ErrStaleRefundQueueCursor
+		}
+	}
 
 	nextCursor := ""
 	if len(items) > normalized.Limit {
 		items = items[:normalized.Limit]
-		nextCursor, err = encodeRefundQueueCursor(normalized, items[len(items)-1].Case)
+		nextCursor, err = encodeRefundQueueCursor(normalized, items[len(items)-1].Case, snapshot)
 		if err != nil {
 			return refund.QueuePage{}, err
 		}
@@ -262,6 +306,7 @@ type decodedRefundQueueCursor struct {
 	Status       refund.Status `json:"status"`
 	CreatedAt    time.Time     `json:"created_at"`
 	RefundCaseID uuid.UUID     `json:"refund_case_id"`
+	Snapshot     string        `json:"snapshot,omitempty"`
 }
 
 func normalizeRefundQueueFilter(
@@ -273,7 +318,7 @@ func normalizeRefundQueueFilter(
 	if filter.Status == "" {
 		filter.Status = refund.StatusPendingManual
 	}
-	if !actionableRefundQueueStatus(filter.Status) {
+	if !actionableRefundQueueStatus(filter.Status) && !(filter.IncludeHistory && historyRefundQueueStatus(filter.Status)) {
 		return refund.QueueFilter{}, nil, ErrInvalidRefundQueueFilter
 	}
 	switch {
@@ -289,7 +334,8 @@ func normalizeRefundQueueFilter(
 	if err != nil {
 		return refund.QueueFilter{}, nil, err
 	}
-	if cursor.TenantID != filter.TenantID || cursor.Status != filter.Status {
+	if cursor.TenantID != filter.TenantID || cursor.Status != filter.Status ||
+		(filter.IncludeHistory && cursor.Version != 2) || (!filter.IncludeHistory && cursor.Version != 1) {
 		return refund.QueueFilter{}, nil, ErrStaleRefundQueueCursor
 	}
 	return filter, &cursor, nil
@@ -304,16 +350,29 @@ func actionableRefundQueueStatus(status refund.Status) bool {
 	}
 }
 
+func historyRefundQueueStatus(status refund.Status) bool {
+	return status == "all" || status == refund.StatusRefunded || status == refund.StatusRejected
+}
+
 func encodeRefundQueueCursor(
 	filter refund.QueueFilter,
 	value refund.Case,
+	snapshot string,
 ) (string, error) {
+	version := 1
+	if filter.IncludeHistory {
+		version = 2
+		if !refundQueueSnapshotPattern.MatchString(snapshot) {
+			return "", ErrInvalidRefundQueueCursor
+		}
+	}
 	encoded, err := json.Marshal(decodedRefundQueueCursor{
-		Version:      1,
+		Version:      version,
 		TenantID:     filter.TenantID,
 		Status:       filter.Status,
 		CreatedAt:    value.CreatedAt.UTC(),
 		RefundCaseID: value.ID,
+		Snapshot:     snapshot,
 	})
 	if err != nil {
 		return "", fmt.Errorf("%w: encode", ErrInvalidRefundQueueCursor)
@@ -347,9 +406,11 @@ func decodeRefundQueueCursor(value string) (decodedRefundQueueCursor, error) {
 	if err := ensureRefundQueueCursorEOF(decoder); err != nil {
 		return decodedRefundQueueCursor{}, err
 	}
-	if cursor.Version != 1 ||
+	if (cursor.Version != 1 && cursor.Version != 2) ||
+		(cursor.Version == 1 && cursor.Snapshot != "") ||
+		(cursor.Version == 2 && !refundQueueSnapshotPattern.MatchString(cursor.Snapshot)) ||
 		cursor.TenantID == uuid.Nil ||
-		!actionableRefundQueueStatus(cursor.Status) ||
+		(!actionableRefundQueueStatus(cursor.Status) && !historyRefundQueueStatus(cursor.Status)) ||
 		cursor.CreatedAt.IsZero() ||
 		cursor.RefundCaseID == uuid.Nil {
 		return decodedRefundQueueCursor{}, fmt.Errorf(

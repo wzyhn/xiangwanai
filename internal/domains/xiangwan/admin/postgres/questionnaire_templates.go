@@ -97,6 +97,15 @@ func prepareTemplateFields(
 	return fields, nil
 }
 
+// Generated field identities belong to the saved version, not the request digest.
+func templateDigestFields(fields []activity.QuestionnaireField) []activity.QuestionnaireField {
+	result := normalizeQuestionnaireFields(fields)
+	for index := range result {
+		result[index].FieldID = uuid.Nil
+	}
+	return result
+}
+
 func (catalog *Catalog) ListQuestionnaireTemplates(
 	ctx context.Context,
 	principal xiangwanadmin.Principal,
@@ -210,7 +219,7 @@ func (catalog *Catalog) CreateQuestionnaireTemplate(
 	digest, err := commandDigest(struct {
 		Name, Description, PrivacyPurpose, PrivacyPolicyVersion string
 		Fields                                                  []activity.QuestionnaireField
-	}{command.Name, command.Description, command.PrivacyPurpose, command.PrivacyPolicyVersion, fields})
+	}{command.Name, command.Description, command.PrivacyPurpose, command.PrivacyPolicyVersion, templateDigestFields(fields)})
 	if err != nil {
 		return xiangwanadmin.QuestionnaireTemplate{}, err
 	}
@@ -219,10 +228,10 @@ func (catalog *Catalog) CreateQuestionnaireTemplate(
 		return xiangwanadmin.QuestionnaireTemplate{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if replay, found, err := readOperation[xiangwanadmin.QuestionnaireTemplate](ctx, tx, catalog.tenantID, command.ActorID, command.OperationID, "questionnaire_template.create", digest); err != nil {
+	if replay, found, err := readOperation[operationResult[xiangwanadmin.QuestionnaireTemplate]](ctx, tx, catalog.tenantID, command.ActorID, command.OperationID, "questionnaire_template.create", digest); err != nil {
 		return xiangwanadmin.QuestionnaireTemplate{}, err
 	} else if found {
-		return replay, nil
+		return replay.Value, tx.Commit()
 	}
 	now := catalog.now().UTC()
 	templateID, versionID := uuid.New(), uuid.New()
@@ -279,7 +288,7 @@ func (catalog *Catalog) UpdateQuestionnaireTemplate(
 		ExpectedVersion                                         int64     `json:"expected_version"`
 		Name, Description, PrivacyPurpose, PrivacyPolicyVersion string
 		Fields                                                  []activity.QuestionnaireField
-	}{command.TemplateID, command.ExpectedVersion, command.Name, command.Description, command.PrivacyPurpose, command.PrivacyPolicyVersion, fields})
+	}{command.TemplateID, command.ExpectedVersion, command.Name, command.Description, command.PrivacyPurpose, command.PrivacyPolicyVersion, templateDigestFields(fields)})
 	if err != nil {
 		return xiangwanadmin.QuestionnaireTemplate{}, err
 	}
@@ -288,10 +297,10 @@ func (catalog *Catalog) UpdateQuestionnaireTemplate(
 		return xiangwanadmin.QuestionnaireTemplate{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if replay, found, err := readOperation[xiangwanadmin.QuestionnaireTemplate](ctx, tx, catalog.tenantID, command.ActorID, command.OperationID, "questionnaire_template.update", digest); err != nil {
+	if replay, found, err := readOperation[operationResult[xiangwanadmin.QuestionnaireTemplate]](ctx, tx, catalog.tenantID, command.ActorID, command.OperationID, "questionnaire_template.update", digest); err != nil {
 		return xiangwanadmin.QuestionnaireTemplate{}, err
 	} else if found {
-		return replay, nil
+		return replay.Value, tx.Commit()
 	}
 	var status string
 	var currentVersion int64
@@ -353,7 +362,11 @@ func (catalog *Catalog) ArchiveQuestionnaireTemplate(
 	if !catalog.valid(ctx) || !validWriteIdentity(command.ActorID, command.IdentityLinkID, command.OperationID, command.RequestID) || command.TemplateID == uuid.Nil || command.ExpectedVersion < 1 {
 		return xiangwanadmin.QuestionnaireTemplate{}, xiangwanadmin.ErrInvalidCatalogRequest
 	}
-	digest, err := commandDigest(command)
+	digestCommand := command
+	digestCommand.RequestID = ""
+	digestCommand.IdentityLinkID = uuid.Nil
+	digestCommand.OperationID = uuid.Nil
+	digest, err := commandDigest(digestCommand)
 	if err != nil {
 		return xiangwanadmin.QuestionnaireTemplate{}, err
 	}
@@ -362,10 +375,10 @@ func (catalog *Catalog) ArchiveQuestionnaireTemplate(
 		return xiangwanadmin.QuestionnaireTemplate{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if replay, found, err := readOperation[xiangwanadmin.QuestionnaireTemplate](ctx, tx, catalog.tenantID, command.ActorID, command.OperationID, "questionnaire_template.archive", digest); err != nil {
+	if replay, found, err := readOperation[operationResult[xiangwanadmin.QuestionnaireTemplate]](ctx, tx, catalog.tenantID, command.ActorID, command.OperationID, "questionnaire_template.archive", digest); err != nil {
 		return xiangwanadmin.QuestionnaireTemplate{}, err
 	} else if found {
-		return replay, nil
+		return replay.Value, tx.Commit()
 	}
 	var status string
 	var currentVersion int64
@@ -410,10 +423,14 @@ func (catalog *Catalog) ApplyQuestionnaireTemplate(
 	defer func() {
 		resultErr = catalog.auditRejectedCommand(ctx, command.ActorID, command.IdentityLinkID, command.OperationID, "instance.questionnaire.apply_template", "instance", command.InstanceID, command.RequestID, resultErr)
 	}()
-	if !catalog.valid(ctx) || !validWriteIdentity(command.ActorID, command.IdentityLinkID, command.OperationID, command.RequestID) || command.TemplateID == uuid.Nil || command.InstanceID == uuid.Nil || command.ExpectedVersion < 1 {
+	if !catalog.valid(ctx) || !validWriteIdentity(command.ActorID, command.IdentityLinkID, command.OperationID, command.RequestID) || command.TemplateID == uuid.Nil || command.InstanceID == uuid.Nil || command.ExpectedVersion < 1 || (command.ExpectedTemplateVersion != nil && *command.ExpectedTemplateVersion < 1) || (command.ExpectedAssignmentVersion != nil && *command.ExpectedAssignmentVersion < 0) {
 		return xiangwanadmin.InstanceQuestionnaire{}, xiangwanadmin.ErrInvalidCatalogRequest
 	}
-	digest, err := commandDigest(command)
+	digestCommand := command
+	digestCommand.RequestID = ""
+	digestCommand.IdentityLinkID = uuid.Nil
+	digestCommand.OperationID = uuid.Nil
+	digest, err := commandDigest(digestCommand)
 	if err != nil {
 		return xiangwanadmin.InstanceQuestionnaire{}, err
 	}
@@ -422,10 +439,10 @@ func (catalog *Catalog) ApplyQuestionnaireTemplate(
 		return xiangwanadmin.InstanceQuestionnaire{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if replay, found, err := readOperation[xiangwanadmin.InstanceQuestionnaire](ctx, tx, catalog.tenantID, command.ActorID, command.OperationID, "instance.questionnaire.apply_template", digest); err != nil {
+	if replay, found, err := readOperation[operationResult[xiangwanadmin.InstanceQuestionnaire]](ctx, tx, catalog.tenantID, command.ActorID, command.OperationID, "instance.questionnaire.apply_template", digest); err != nil {
 		return xiangwanadmin.InstanceQuestionnaire{}, err
 	} else if found {
-		return replay, nil
+		return replay.Value, tx.Commit()
 	}
 	template, err := readQuestionnaireTemplate(ctx, tx, catalog.tenantID, command.TemplateID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -434,7 +451,7 @@ func (catalog *Catalog) ApplyQuestionnaireTemplate(
 	if err != nil {
 		return xiangwanadmin.InstanceQuestionnaire{}, err
 	}
-	if template.Status != "active" {
+	if template.Status != "active" || (command.ExpectedTemplateVersion != nil && template.Version != *command.ExpectedTemplateVersion) {
 		return xiangwanadmin.InstanceQuestionnaire{}, xiangwanadmin.ErrVersionConflict
 	}
 	var status activity.InstanceStatus
@@ -457,83 +474,26 @@ FOR UPDATE
 	default:
 		return xiangwanadmin.InstanceQuestionnaire{}, xiangwanadmin.ErrVersionConflict
 	}
-	now := catalog.now().UTC()
-	var version int64
-	if err := tx.QueryRowContext(ctx, `
-SELECT COALESCE(MAX(version), 0) + 1
-FROM xiangwan_questionnaire_versions
-WHERE tenant_id = $1 AND instance_id = $2
-`, catalog.tenantID, command.InstanceID).Scan(&version); err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf("next Instance questionnaire version: %w", err)
-	}
-	questionnaireVersionID := uuid.New()
-	fields := make([]activity.QuestionnaireField, len(template.Fields))
-	copy(fields, template.Fields)
-	for index := range fields {
-		fields[index].FieldID = uuid.New()
-		fields[index].SortOrder = index
-	}
-	candidate := activity.SessionQuestionnaire{
-		QuestionnaireVersionID: questionnaireVersionID, InstanceID: command.InstanceID,
-		SessionID: uuid.New(), Version: version,
-		PrivacyPurpose: template.PrivacyPurpose, PrivacyPolicyVersion: template.PrivacyPolicyVersion,
-		PublishedAt: now, Fields: fields,
-	}
-	if err := activity.ValidateSessionQuestionnaire(candidate); err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf("validate applied questionnaire template: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO xiangwan_questionnaire_versions (
-    questionnaire_version_id, tenant_id, instance_id, version, status,
-    privacy_purpose, privacy_policy_version, created_by, published_by,
-    published_at, created_at, updated_at
-) VALUES ($1, $2, $3, $4, 'published', $5, $6, $7, $7, $8, $8, $8)
-`, questionnaireVersionID, catalog.tenantID, command.InstanceID, version, template.PrivacyPurpose, template.PrivacyPolicyVersion, command.ActorID, now); err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, classifyQuestionnaireTemplateWriteError(err)
-	}
-	for _, field := range fields {
-		options, err := json.Marshal(field.Options)
-		if err != nil {
-			return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf("encode applied questionnaire options: %w", err)
+	if command.ExpectedAssignmentVersion != nil {
+		var current int64
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(assignment_version),0) FROM xiangwan_instance_questionnaires WHERE tenant_id=$1 AND instance_id=$2`, catalog.tenantID, command.InstanceID).Scan(&current); err != nil {
+			return result, err
 		}
-		if field.Options == nil {
-			options = []byte("[]")
-		}
-		if _, err := tx.ExecContext(ctx, `
-INSERT INTO xiangwan_questionnaire_fields (
-    field_id, tenant_id, instance_id, questionnaire_version_id,
-    field_code, field_type, label, help_text, is_required, sort_order,
-    min_length, max_length, max_selections, options
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::JSONB)
-`, field.FieldID, catalog.tenantID, command.InstanceID, questionnaireVersionID, field.Code, field.Type, field.Label, field.HelpText, field.Required, field.SortOrder, nullableQuestionnaireInt(field.MinLength), nullableQuestionnaireInt(field.MaxLength), nullableQuestionnaireInt(field.MaxSelections), string(options)); err != nil {
-			return xiangwanadmin.InstanceQuestionnaire{}, classifyQuestionnaireTemplateWriteError(err)
+		if current != *command.ExpectedAssignmentVersion {
+			return result, xiangwanadmin.ErrVersionConflict
 		}
 	}
-	var assignmentVersion int64
-	if err := tx.QueryRowContext(ctx, `
-SELECT COALESCE(MAX(assignment_version), 0) + 1
-FROM xiangwan_instance_questionnaires
-WHERE tenant_id = $1 AND instance_id = $2
-`, catalog.tenantID, command.InstanceID).Scan(&assignmentVersion); err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf("next applied questionnaire assignment version: %w", err)
+	var metadata *questionnaireAssignmentMetadata
+	if catalog.scopedQuestionnaires {
+		metadata = &questionnaireAssignmentMetadata{Enabled: true, Scope: "instance"}
 	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO xiangwan_instance_questionnaires (
-    tenant_id, instance_id, questionnaire_version_id,
-    assignment_version, assigned_by, assigned_at
-) VALUES ($1, $2, $3, $4, $5, $6)
-`, catalog.tenantID, command.InstanceID, questionnaireVersionID, assignmentVersion, command.ActorID, now); err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, classifyQuestionnaireTemplateWriteError(err)
-	}
-	assigned, err := readInstanceQuestionnaire(ctx, tx, catalog.tenantID, command.InstanceID)
+	assigned, err := catalog.publishQuestionnaireVersion(ctx, tx, xiangwanadmin.PublishInstanceQuestionnaireCommand{ActorID: command.ActorID, InstanceID: command.InstanceID, PrivacyPurpose: template.PrivacyPurpose, PrivacyPolicyVersion: template.PrivacyPolicyVersion, Fields: template.Fields}, metadata)
 	if err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, err
-	}
-	if assigned == nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, errors.New("applied questionnaire disappeared after assignment")
+		return result, err
 	}
 	result = *assigned
-	if err := writeOperationAndAudit(ctx, tx, catalog.tenantID, command.ActorID, command.IdentityLinkID, command.OperationID, "instance.questionnaire.apply_template", digest, operationResult[xiangwanadmin.InstanceQuestionnaire]{Value: result}, command.InstanceID, version, command.RequestID, now); err != nil {
+	now := catalog.now().UTC()
+	if err := writeOperationAndAudit(ctx, tx, catalog.tenantID, command.ActorID, command.IdentityLinkID, command.OperationID, "instance.questionnaire.apply_template", digest, operationResult[xiangwanadmin.InstanceQuestionnaire]{Value: result}, command.InstanceID, result.Version, command.RequestID, now); err != nil {
 		return xiangwanadmin.InstanceQuestionnaire{}, err
 	}
 	if err := tx.Commit(); err != nil {

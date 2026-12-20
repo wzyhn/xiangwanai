@@ -2,11 +2,40 @@ package activity
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+func TestQuestionnaireOtherAnswerBoundToOptionAndUnicodeLimit(t *testing.T) {
+	field := QuestionnaireField{Type: QuestionnaireFieldMultipleChoice, Options: []QuestionnaireOption{{Code: "a", Label: "产品"}, {Code: "other", Label: "其他", AllowInput: true}}}
+	for _, tc := range []struct {
+		values []string
+		valid  bool
+	}{
+		{[]string{"a", "other:" + strings.Repeat("中", 200)}, true},
+		{[]string{"other:教育：AI"}, true},
+		{[]string{"other"}, false}, {[]string{"other: \t\n"}, false},
+		{[]string{"other:" + strings.Repeat("中", 201)}, false},
+		{[]string{"a:注入"}, false}, {[]string{"other:一", "other:二"}, false},
+		{[]string{"missing:注入"}, false},
+	} {
+		if got := len(questionnaireChoiceAnswerViolations(field, tc.values, "answer")) == 0; got != tc.valid {
+			t.Fatalf("valid=%t, want %t for %#v", got, tc.valid, tc.values)
+		}
+	}
+	field.Type = QuestionnaireFieldArea
+	if len(questionnaireFieldShapeViolations(field, "field.")) == 0 {
+		t.Fatal("area accepted input option")
+	}
+	field.Type = QuestionnaireFieldSingleChoice
+	field.Options[0].AllowInput = true
+	if len(questionnaireFieldShapeViolations(field, "field.")) == 0 {
+		t.Fatal("multiple input options accepted")
+	}
+}
 
 func TestValidateSessionQuestionnaireAcceptsCanonicalFieldTypes(t *testing.T) {
 	t.Parallel()

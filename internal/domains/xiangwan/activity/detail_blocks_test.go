@@ -60,11 +60,12 @@ func TestNormalizeDetailBlocksTableDriven(t *testing.T) {
 			valid: false,
 		},
 		{
-			name: "text with blank title rejected",
+			name: "independent text does not require a title",
 			blocks: []DetailBlock{
 				{Type: DetailBlockTypeText, Title: "  ", Body: "正文"},
 			},
-			valid: false,
+			valid: true,
+			want:  []DetailBlock{{Type: DetailBlockTypeText, Body: "正文"}},
 		},
 		{
 			name: "text carrying image fields rejected",
@@ -303,7 +304,9 @@ func detailBlocksEqual(left, right []DetailBlock) bool {
 		return false
 	}
 	for index := range left {
-		if left[index] != right[index] {
+		leftJSON, _ := json.Marshal(left[index])
+		rightJSON, _ := json.Marshal(right[index])
+		if string(leftJSON) != string(rightJSON) {
 			return false
 		}
 	}

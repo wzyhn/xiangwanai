@@ -14,6 +14,8 @@ import (
 
 var hostPolicyReference = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$`)
 
+const hostRulesPublishKind = "host_rules.publish"
+
 func readHostRules(ctx context.Context, q RowQueryer, tenant uuid.UUID) (v xiangwanadmin.HostRuleVersion, err error) {
 	err = q.QueryRowContext(ctx, `SELECT version,application_cycle,policy_version,requirements,benefits,enabled,approved_at FROM xiangwan_host_rule_versions WHERE tenant_id=$1 ORDER BY version DESC LIMIT 1`, tenant).Scan(&v.Version, &v.ApplicationCycle, &v.PolicyVersion, &v.Requirements, &v.Benefits, &v.Enabled, &v.ApprovedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -36,39 +38,94 @@ func (catalog *Catalog) GetHostRules(ctx context.Context, p xiangwanadmin.Princi
 	}
 	return v, tx.Commit()
 }
-func (catalog *Catalog) PublishHostRules(ctx context.Context, c xiangwanadmin.PublishHostRulesCommand) (result xiangwanadmin.HostRuleVersion, resultErr error) {
-	defer func() {
-		resultErr = catalog.auditRejectedCommand(ctx, c.ActorID, c.IdentityLinkID, c.OperationID, "host_rules.publish", "host_rules", catalog.tenantID, c.RequestID, resultErr)
-	}()
+func (catalog *Catalog) prepareHostRulesPublish(ctx context.Context, c xiangwanadmin.PublishHostRulesCommand) (xiangwanadmin.PublishHostRulesCommand, string, error) {
 	c.Reason = strings.TrimSpace(c.Reason)
 	c.Rules.Requirements = strings.TrimSpace(c.Rules.Requirements)
 	c.Rules.Benefits = strings.TrimSpace(c.Rules.Benefits)
-	if !catalog.valid(ctx) || !validWriteIdentity(c.ActorID, c.IdentityLinkID, c.OperationID, c.RequestID) || c.ExpectedVersion < 0 || !hostPolicyReference.MatchString(c.Rules.ApplicationCycle) || !hostPolicyReference.MatchString(c.Rules.PolicyVersion) || c.Reason == "" || len([]rune(c.Reason)) > 500 || c.Rules.Requirements == "" || len([]rune(c.Rules.Requirements)) > 4000 || c.Rules.Benefits == "" || len([]rune(c.Rules.Benefits)) > 4000 {
-		return result, xiangwanadmin.ErrInvalidCatalogRequest
+	if !catalog.valid(ctx) || !validWriteIdentity(c.ActorID, c.IdentityLinkID, c.OperationID, c.RequestID) ||
+		c.ExpectedVersion < 0 || !hostPolicyReference.MatchString(c.Rules.ApplicationCycle) ||
+		!hostPolicyReference.MatchString(c.Rules.PolicyVersion) || c.Reason == "" || len([]rune(c.Reason)) > 500 ||
+		c.Rules.Requirements == "" || len([]rune(c.Rules.Requirements)) > 4000 ||
+		c.Rules.Benefits == "" || len([]rune(c.Rules.Benefits)) > 4000 {
+		return c, "", xiangwanadmin.ErrInvalidCatalogRequest
 	}
 	// Ignore server-owned receipt fields when digesting the supplied policy.
 	c.Rules.Version = 0
-	at := catalog.now().UTC()
 	digest, err := commandDigest(struct {
 		Expected                                      int64
 		Cycle, Policy, Requirements, Benefits, Reason string
 		Enabled                                       bool
 	}{c.ExpectedVersion, c.Rules.ApplicationCycle, c.Rules.PolicyVersion, c.Rules.Requirements, c.Rules.Benefits, c.Reason, c.Rules.Enabled})
+	return c, digest, err
+}
+
+func (catalog *Catalog) beginHostRulesWrite(ctx context.Context, c xiangwanadmin.PublishHostRulesCommand) (*activityWriteTransaction, error) {
+	tx, err := catalog.beginActivityWrite(ctx, c.ActorID, c.IdentityLinkID, c.OperationID)
+	if err != nil {
+		return nil, err
+	}
+	if err := catalog.authorizer.RequireSuperAdminIdentity(ctx, tx, c.ActorID, c.IdentityLinkID); err != nil {
+		return nil, errors.Join(err, tx.Rollback())
+	}
+	return tx, nil
+}
+
+func (catalog *Catalog) readHostRulesReceipt(ctx context.Context, tx *activityWriteTransaction, c xiangwanadmin.PublishHostRulesCommand, digest string) (xiangwanadmin.HostRuleVersion, bool, error) {
+	receipt, found, err := readOperation[operationResult[xiangwanadmin.HostRuleVersion]](
+		ctx, tx, catalog.tenantID, c.ActorID, c.OperationID, hostRulesPublishKind, digest,
+	)
+	if err != nil || !found {
+		return xiangwanadmin.HostRuleVersion{}, false, err
+	}
+	value := receipt.Value
+	if value.Version < 1 || value.Version != c.ExpectedVersion+1 || value.ApprovedAt.IsZero() ||
+		value.ApplicationCycle != c.Rules.ApplicationCycle || value.PolicyVersion != c.Rules.PolicyVersion ||
+		value.Requirements != c.Rules.Requirements || value.Benefits != c.Rules.Benefits ||
+		value.Enabled != c.Rules.Enabled {
+		return xiangwanadmin.HostRuleVersion{}, false, xiangwanadmin.ErrOperationConflict
+	}
+	return value, true, nil
+}
+
+// LookupHostRulesReceipt releases the transaction and operation lock before
+// a caller can moderate a previously unseen request.
+func (catalog *Catalog) LookupHostRulesReceipt(ctx context.Context, c xiangwanadmin.PublishHostRulesCommand) (result xiangwanadmin.HostRuleVersion, found bool, resultErr error) {
+	defer func() {
+		resultErr = catalog.auditRejectedCommand(ctx, c.ActorID, c.IdentityLinkID, c.OperationID, hostRulesPublishKind, "host_rules", catalog.tenantID, c.RequestID, resultErr)
+	}()
+	c, digest, err := catalog.prepareHostRulesPublish(ctx, c)
+	if err != nil {
+		return result, false, err
+	}
+	tx, err := catalog.beginHostRulesWrite(ctx, c)
+	if err != nil {
+		return result, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, found, err = catalog.readHostRulesReceipt(ctx, tx, c, digest)
+	if err != nil {
+		return result, false, err
+	}
+	return result, found, tx.Commit()
+}
+
+func (catalog *Catalog) PublishHostRules(ctx context.Context, c xiangwanadmin.PublishHostRulesCommand) (result xiangwanadmin.HostRuleVersion, resultErr error) {
+	defer func() {
+		resultErr = catalog.auditRejectedCommand(ctx, c.ActorID, c.IdentityLinkID, c.OperationID, hostRulesPublishKind, "host_rules", catalog.tenantID, c.RequestID, resultErr)
+	}()
+	c, digest, err := catalog.prepareHostRulesPublish(ctx, c)
 	if err != nil {
 		return result, err
 	}
-	tx, err := catalog.beginActivityWrite(ctx, c.ActorID, c.IdentityLinkID, c.OperationID)
+	tx, err := catalog.beginHostRulesWrite(ctx, c)
 	if err != nil {
 		return result, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err = catalog.authorizer.RequireSuperAdminIdentity(ctx, tx, c.ActorID, c.IdentityLinkID); err != nil {
+	if receipt, found, err := catalog.readHostRulesReceipt(ctx, tx, c, digest); err != nil {
 		return result, err
-	}
-	if receipt, replay, err := readOperation[operationResult[xiangwanadmin.HostRuleVersion]](ctx, tx, catalog.tenantID, c.ActorID, c.OperationID, "host_rules.publish", digest); err != nil {
-		return result, err
-	} else if replay {
-		return receipt.Value, tx.Commit()
+	} else if found {
+		return receipt, tx.Commit()
 	}
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "xiangwan:host-rules:"+catalog.tenantID.String()); err != nil {
 		return result, err
@@ -89,11 +146,12 @@ func (catalog *Catalog) PublishHostRules(ctx context.Context, c xiangwanadmin.Pu
 	}
 	result = c.Rules
 	result.Version = current.Version + 1
+	at := catalog.now().UTC()
 	result.ApprovedAt = at
 	if _, err = tx.ExecContext(ctx, `INSERT INTO xiangwan_host_rule_versions(id,tenant_id,version,application_cycle,policy_version,requirements,benefits,enabled,approved_by,identity_link_id,approval_reason,approved_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, c.OperationID, catalog.tenantID, result.Version, result.ApplicationCycle, result.PolicyVersion, result.Requirements, result.Benefits, result.Enabled, c.ActorID, c.IdentityLinkID, c.Reason, at); err != nil {
 		return result, err
 	}
-	if err = writeOperationAndAudit(ctx, tx, catalog.tenantID, c.ActorID, c.IdentityLinkID, c.OperationID, "host_rules.publish", digest, operationResult[xiangwanadmin.HostRuleVersion]{Value: result}, catalog.tenantID, result.Version, c.RequestID, at); err != nil {
+	if err = writeOperationAndAudit(ctx, tx, catalog.tenantID, c.ActorID, c.IdentityLinkID, c.OperationID, hostRulesPublishKind, digest, operationResult[xiangwanadmin.HostRuleVersion]{Value: result}, catalog.tenantID, result.Version, c.RequestID, at); err != nil {
 		return result, err
 	}
 	return result, tx.Commit()
@@ -166,7 +224,8 @@ func (catalog *Catalog) GetHostApplication(ctx context.Context, p xiangwanadmin.
 		return result, err
 	}
 	result = xiangwanadmin.HostApplicationDetail{HostApplicationItem: hostApplicationItem(a), PersonalIntroduction: a.PersonalIntroduction, RelevantExperience: a.RelevantExperience, Availability: a.Availability, ContactMethod: a.ContactMethod}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO xiangwan_admin_audit_events(id,tenant_id,actor_id,action_code,target_type,target_id,request_id,details,occurred_at,created_at) VALUES($1,$2,$3,'host_application.detail_read','host_application',$4,$5,jsonb_build_object('purpose',$6::text,'identity_link_id',$7::text),clock_timestamp(),clock_timestamp())`, uuid.New(), catalog.tenantID, p.PrincipalID, id, request, purpose, p.IdentityLinkID.String()); err != nil {
+	at := catalog.now().UTC()
+	if _, err = tx.ExecContext(ctx, `INSERT INTO xiangwan_admin_audit_events(id,tenant_id,actor_id,action_code,target_type,target_id,request_id,details,occurred_at,created_at) VALUES($1,$2,$3,'host_application.detail_read','host_application',$4,$5,jsonb_build_object('purpose',$6::text,'identity_link_id',$7::text),$8,$8)`, uuid.New(), catalog.tenantID, p.PrincipalID, id, request, purpose, p.IdentityLinkID.String(), at); err != nil {
 		return result, err
 	}
 	return result, tx.Commit()

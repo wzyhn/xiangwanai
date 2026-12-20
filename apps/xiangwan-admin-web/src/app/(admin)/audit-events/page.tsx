@@ -1,6 +1,9 @@
 "use client";
 
-import { RefreshCw } from "lucide-react";
+import { AdminTDesignTable } from "@/components/admin-tdesign-table";
+
+import { RefreshIcon } from "tdesign-icons-react";
+import { Button } from "tdesign-react";
 import { useEffect, useRef, useState } from "react";
 import { api, displayError } from "@/lib/api";
 import { formatShanghaiDateTime } from "@/lib/time";
@@ -51,27 +54,75 @@ export default function AuditEventsPage() {
     setRefreshKey((value) => value + 1);
   }
 
-  return <div className="page-content">
-    <section className="panel no-top-margin">
-      <div className="panel-head"><div><h2>后台审计日志</h2><p>显示操作类型、执行者和目标记录。详细请求内容及敏感字段不会在此展示。</p></div><span className="privacy-badge">仅系统管理员</span></div>
-      <div className="filter-row"><button className="secondary-button" type="button" disabled={loading} onClick={refresh}><RefreshCw /> 刷新</button></div>
-      {error && <div className="inline-message error table-message">{error}</div>}
-      <div className="table-wrap"><table>
-        <thead><tr><th>时间</th><th>操作</th><th>执行者</th><th>目标</th></tr></thead>
-        <tbody>{loading && !result ? <tr><td colSpan={4} className="empty-cell">正在读取审计日志…</td></tr> : !result?.items.length ? <tr><td colSpan={4} className="empty-cell">当前范围没有审计记录。</td></tr> : result.items.map((item) => <tr key={item.id}>
-          <td>{formatShanghaiDateTime(item.occurred_at)}</td>
-          <td><b>{actionLabels[item.action_code] || item.action_code}</b><small>{item.action_code}</small></td>
-          <td><code>{item.actor_id}</code></td>
-          <td><b>{item.target_type}</b><small><code>{item.target_id}</code></small></td>
-        </tr>)}</tbody>
-      </table></div>
-      <div className="pagination-row">
-        <span>共 {result?.total ?? 0} 条 · 第 {pageNumber} / {Math.max(1, Math.ceil((result?.total ?? 0) / pageSize))} 页</span>
-        <div>
-          <button className="secondary-button" type="button" disabled={loading || pageNumber <= 1} onClick={() => setPageNumber((value) => Math.max(1, value - 1))}>上一页</button>
-          <button className="secondary-button" type="button" disabled={loading || !result || pageNumber * pageSize >= result.total} onClick={() => setPageNumber((value) => value + 1)}>下一页</button>
+  const loadedPage = result?.page === pageNumber ? result : null;
+
+  return (
+    <div className="page-content">
+      <section className="panel no-top-margin">
+        <div className="panel-head">
+          <div>
+            <h2>后台审计日志</h2>
+            <p>显示操作类型、执行者和目标记录。详细请求内容及敏感字段不会在此展示。</p>
+          </div>
+          <span className="privacy-badge">仅系统管理员</span>
         </div>
-      </div>
-    </section>
-  </div>;
+        <div className="filter-row">
+          <Button tag="button" type="button" variant="outline" icon={<RefreshIcon aria-hidden="true" />}
+            disabled={loading} onClick={refresh}>
+            刷新
+          </Button>
+        </div>
+        {error && <div className="inline-message error table-message">{error}</div>}
+        <AdminTDesignTable<AuditEventPage["items"][number]>
+          rowKey="id"
+          data={result?.items ?? []}
+          loadingText={loading && !result ? "正在读取审计日志…" : undefined}
+          empty={error ? "审计日志读取失败，请重试。" : "当前范围没有审计记录。"}
+          columns={[
+            { colKey: "occurred_at", title: "时间", cell: ({ row }) => formatShanghaiDateTime(row.occurred_at) },
+            { colKey: "action_code", title: "操作类型", cell: ({ row }) => (
+                <>
+                  <b>{actionLabels[row.action_code] || row.action_code}</b>
+                  <small>{row.action_code}</small>
+                </>
+              ) },
+            { colKey: "actor_id", title: "执行者", cell: ({ row }) => <code>{row.actor_id}</code> },
+            { colKey: "target_type", title: "目标", cell: ({ row }) => (
+                <>
+                  <b>{row.target_type}</b>
+                  <small><code>{row.target_id}</code></small>
+                </>
+              ) },
+          ]}
+        />
+        <div className="pagination-row">
+          <span aria-live="polite">
+            {loadedPage
+              ? `共 ${loadedPage.total} 条 · 第 ${pageNumber} / ${Math.max(1, Math.ceil(loadedPage.total / pageSize))} 页`
+              : `第 ${pageNumber} 页`}
+          </span>
+          <div>
+            <Button
+              tag="button"
+              type="button"
+              variant="outline"
+              disabled={loading || pageNumber <= 1}
+              onClick={() => setPageNumber((value) => Math.max(1, value - 1))}
+            >
+              上一页
+            </Button>
+            <Button
+              tag="button"
+              type="button"
+              variant="outline"
+              disabled={loading || !loadedPage || pageNumber * pageSize >= loadedPage.total}
+              onClick={() => setPageNumber((value) => value + 1)}
+            >
+              下一页
+            </Button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
 }

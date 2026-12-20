@@ -372,7 +372,7 @@ func mustRegistrationDetailScanValues(
 	instanceReceipt *testCancellationReceipt,
 ) []any {
 	t.Helper()
-	values := mustMyRegistrationScanValues(t, facts, asOf)
+	values := append([]any{"", ""}, mustMyRegistrationScanValues(t, facts, asOf)...)
 	values = append(values, cancellationReceiptValues(sessionReceipt)...)
 	values = append(values, cancellationReceiptValues(instanceReceipt)...)
 	values = append(

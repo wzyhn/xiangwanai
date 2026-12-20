@@ -1,0 +1,753 @@
+{
+  "schemaVersion": 1,
+  "tdesignVersion": "1.15.3",
+  "iconVersion": "0.4.2",
+  "fontToolsVersion": "4.60.1",
+  "policySHA256": "5d9780221fd6077bd83ea0ad96fe39e89e4a929f827ba85a21fb1d5eb566b285",
+  "sourceFontSHA256": "0a7a50846bbfd1f7da499651af82c66d0ecf17d7fc6cab5be6cfcb7d9671eb57",
+  "sourceStylesheetSHA256": "73d786361cdd24089950d52a5cfa3112272b553bf5cef37a38d3fb294673ac18",
+  "subsetFontSHA256": "bf6a8a1365eb83f8ac10519864f0a99ffffdc7fd706d54ee84031e29a298f5f9",
+  "subsetFontBytes": 19268,
+  "stylesheetSHA256": "b0f65cf6cde56847b5a8b8bb666578c4d1608638a3371db35bd46c0e1fc72ef7",
+  "glyphsVerified": 183,
+  "outlineAndMetricsUnchanged": true,
+  "icons": [
+    {
+      "name": "activity",
+      "codepoint": 57351
+    },
+    {
+      "name": "add",
+      "codepoint": 57357
+    },
+    {
+      "name": "add-circle",
+      "codepoint": 57354
+    },
+    {
+      "name": "alpha",
+      "codepoint": 57413
+    },
+    {
+      "name": "analytics",
+      "codepoint": 57415
+    },
+    {
+      "name": "anchor",
+      "codepoint": 57416
+    },
+    {
+      "name": "app",
+      "codepoint": 57427
+    },
+    {
+      "name": "audio",
+      "codepoint": 57498
+    },
+    {
+      "name": "backtop",
+      "codepoint": 57506
+    },
+    {
+      "name": "backup",
+      "codepoint": 57508
+    },
+    {
+      "name": "book-open",
+      "codepoint": 57544
+    },
+    {
+      "name": "bookmark",
+      "codepoint": 57557
+    },
+    {
+      "name": "button",
+      "codepoint": 57605
+    },
+    {
+      "name": "calendar",
+      "codepoint": 57627
+    },
+    {
+      "name": "camera",
+      "codepoint": 57651
+    },
+    {
+      "name": "card",
+      "codepoint": 57655
+    },
+    {
+      "name": "caret-down-small",
+      "codepoint": 57658
+    },
+    {
+      "name": "catalog",
+      "codepoint": 57692
+    },
+    {
+      "name": "chart-bubble",
+      "codepoint": 57715
+    },
+    {
+      "name": "chat",
+      "codepoint": 57782
+    },
+    {
+      "name": "chat-message",
+      "codepoint": 57775
+    },
+    {
+      "name": "check",
+      "codepoint": 57788
+    },
+    {
+      "name": "check-circle",
+      "codepoint": 57784
+    },
+    {
+      "name": "check-circle-filled",
+      "codepoint": 57783
+    },
+    {
+      "name": "check-rectangle-filled",
+      "codepoint": 57786
+    },
+    {
+      "name": "chevron-down",
+      "codepoint": 57800
+    },
+    {
+      "name": "chevron-down-double",
+      "codepoint": 57796
+    },
+    {
+      "name": "chevron-left",
+      "codepoint": 57808
+    },
+    {
+      "name": "chevron-left-double",
+      "codepoint": 57804
+    },
+    {
+      "name": "chevron-right",
+      "codepoint": 57816
+    },
+    {
+      "name": "chevron-right-double",
+      "codepoint": 57812
+    },
+    {
+      "name": "chevron-up",
+      "codepoint": 57824
+    },
+    {
+      "name": "circle",
+      "codepoint": 57841
+    },
+    {
+      "name": "clear",
+      "codepoint": 57885
+    },
+    {
+      "name": "close",
+      "codepoint": 57892
+    },
+    {
+      "name": "close-circle",
+      "codepoint": 57887
+    },
+    {
+      "name": "close-circle-filled",
+      "codepoint": 57886
+    },
+    {
+      "name": "cloud",
+      "codepoint": 57896
+    },
+    {
+      "name": "cloud-download",
+      "codepoint": 57893
+    },
+    {
+      "name": "cloud-upload",
+      "codepoint": 57895
+    },
+    {
+      "name": "code",
+      "codepoint": 57909
+    },
+    {
+      "name": "command",
+      "codepoint": 57925
+    },
+    {
+      "name": "copy",
+      "codepoint": 57971
+    },
+    {
+      "name": "coupon",
+      "codepoint": 57979
+    },
+    {
+      "name": "course",
+      "codepoint": 57981
+    },
+    {
+      "name": "cursor",
+      "codepoint": 58003
+    },
+    {
+      "name": "data",
+      "codepoint": 58041
+    },
+    {
+      "name": "delete",
+      "codepoint": 58047
+    },
+    {
+      "name": "discount",
+      "codepoint": 58065
+    },
+    {
+      "name": "download",
+      "codepoint": 58085
+    },
+    {
+      "name": "draft",
+      "codepoint": 58088
+    },
+    {
+      "name": "earth",
+      "codepoint": 58102
+    },
+    {
+      "name": "edit",
+      "codepoint": 58110
+    },
+    {
+      "name": "edit-1",
+      "codepoint": 58104
+    },
+    {
+      "name": "ellipsis",
+      "codepoint": 58115
+    },
+    {
+      "name": "enter",
+      "codepoint": 58120
+    },
+    {
+      "name": "error",
+      "codepoint": 58126
+    },
+    {
+      "name": "error-circle",
+      "codepoint": 58123
+    },
+    {
+      "name": "error-circle-filled",
+      "codepoint": 58122
+    },
+    {
+      "name": "export",
+      "codepoint": 58141
+    },
+    {
+      "name": "file",
+      "codepoint": 58238
+    },
+    {
+      "name": "file-1",
+      "codepoint": 58160
+    },
+    {
+      "name": "file-add",
+      "codepoint": 58164
+    },
+    {
+      "name": "file-copy",
+      "codepoint": 58174
+    },
+    {
+      "name": "file-excel-filled",
+      "codepoint": 58181
+    },
+    {
+      "name": "file-pdf-filled",
+      "codepoint": 58208
+    },
+    {
+      "name": "file-powerpoint-filled",
+      "codepoint": 58210
+    },
+    {
+      "name": "file-word-filled",
+      "codepoint": 58232
+    },
+    {
+      "name": "file-zip-filled",
+      "codepoint": 58236
+    },
+    {
+      "name": "film",
+      "codepoint": 58246
+    },
+    {
+      "name": "filter",
+      "codepoint": 58260
+    },
+    {
+      "name": "flag",
+      "codepoint": 58276
+    },
+    {
+      "name": "focus",
+      "codepoint": 58292
+    },
+    {
+      "name": "folder",
+      "codepoint": 58336
+    },
+    {
+      "name": "folder-open",
+      "codepoint": 58325
+    },
+    {
+      "name": "form",
+      "codepoint": 58344
+    },
+    {
+      "name": "forward",
+      "codepoint": 58357
+    },
+    {
+      "name": "gift",
+      "codepoint": 58418
+    },
+    {
+      "name": "hashtag",
+      "codepoint": 58460
+    },
+    {
+      "name": "heart",
+      "codepoint": 58464
+    },
+    {
+      "name": "heart-filled",
+      "codepoint": 58463
+    },
+    {
+      "name": "help",
+      "codepoint": 58469
+    },
+    {
+      "name": "highlight",
+      "codepoint": 58474
+    },
+    {
+      "name": "history",
+      "codepoint": 58478
+    },
+    {
+      "name": "home",
+      "codepoint": 58480
+    },
+    {
+      "name": "horizontal",
+      "codepoint": 58482
+    },
+    {
+      "name": "https",
+      "codepoint": 58500
+    },
+    {
+      "name": "icon",
+      "codepoint": 58504
+    },
+    {
+      "name": "image",
+      "codepoint": 58520
+    },
+    {
+      "name": "import",
+      "codepoint": 58521
+    },
+    {
+      "name": "indicator",
+      "codepoint": 58525
+    },
+    {
+      "name": "info-circle",
+      "codepoint": 58527
+    },
+    {
+      "name": "info-circle-filled",
+      "codepoint": 58526
+    },
+    {
+      "name": "key",
+      "codepoint": 58552
+    },
+    {
+      "name": "link",
+      "codepoint": 58614
+    },
+    {
+      "name": "load",
+      "codepoint": 58621
+    },
+    {
+      "name": "loading",
+      "codepoint": 58622
+    },
+    {
+      "name": "location",
+      "codepoint": 58636
+    },
+    {
+      "name": "lock-on",
+      "codepoint": 58642
+    },
+    {
+      "name": "login",
+      "codepoint": 58645
+    },
+    {
+      "name": "logout",
+      "codepoint": 58722
+    },
+    {
+      "name": "map-route-planning",
+      "codepoint": 58775
+    },
+    {
+      "name": "menu",
+      "codepoint": 58813
+    },
+    {
+      "name": "minus",
+      "codepoint": 58832
+    },
+    {
+      "name": "minus-circle-filled",
+      "codepoint": 58828
+    },
+    {
+      "name": "minus-rectangle-filled",
+      "codepoint": 58830
+    },
+    {
+      "name": "module",
+      "codepoint": 58858
+    },
+    {
+      "name": "money",
+      "codepoint": 58860
+    },
+    {
+      "name": "more",
+      "codepoint": 58869
+    },
+    {
+      "name": "move",
+      "codepoint": 58879
+    },
+    {
+      "name": "multiply",
+      "codepoint": 58882
+    },
+    {
+      "name": "music",
+      "codepoint": 58900
+    },
+    {
+      "name": "next",
+      "codepoint": 58904
+    },
+    {
+      "name": "notification",
+      "codepoint": 58918
+    },
+    {
+      "name": "order",
+      "codepoint": 58958
+    },
+    {
+      "name": "pause",
+      "codepoint": 58999
+    },
+    {
+      "name": "pause-circle",
+      "codepoint": 58998
+    },
+    {
+      "name": "pending",
+      "codepoint": 59021
+    },
+    {
+      "name": "placeholder",
+      "codepoint": 59035
+    },
+    {
+      "name": "play-circle-filled",
+      "codepoint": 59040
+    },
+    {
+      "name": "plus",
+      "codepoint": 59051
+    },
+    {
+      "name": "previous",
+      "codepoint": 59061
+    },
+    {
+      "name": "print",
+      "codepoint": 59063
+    },
+    {
+      "name": "qrcode",
+      "codepoint": 59070
+    },
+    {
+      "name": "queue",
+      "codepoint": 59077
+    },
+    {
+      "name": "quote",
+      "codepoint": 59079
+    },
+    {
+      "name": "rectangle",
+      "codepoint": 59093
+    },
+    {
+      "name": "refresh",
+      "codepoint": 59094
+    },
+    {
+      "name": "remove",
+      "codepoint": 59100
+    },
+    {
+      "name": "rename",
+      "codepoint": 59102
+    },
+    {
+      "name": "replay",
+      "codepoint": 59104
+    },
+    {
+      "name": "round",
+      "codepoint": 59128
+    },
+    {
+      "name": "saturation",
+      "codepoint": 59139
+    },
+    {
+      "name": "save",
+      "codepoint": 59143
+    },
+    {
+      "name": "search",
+      "codepoint": 59165
+    },
+    {
+      "name": "send",
+      "codepoint": 59171
+    },
+    {
+      "name": "send-filled",
+      "codepoint": 59170
+    },
+    {
+      "name": "sequence",
+      "codepoint": 59177
+    },
+    {
+      "name": "server",
+      "codepoint": 59181
+    },
+    {
+      "name": "service",
+      "codepoint": 59183
+    },
+    {
+      "name": "setting",
+      "codepoint": 59187
+    },
+    {
+      "name": "share",
+      "codepoint": 59191
+    },
+    {
+      "name": "share-1",
+      "codepoint": 59189
+    },
+    {
+      "name": "smile",
+      "codepoint": 59240
+    },
+    {
+      "name": "space",
+      "codepoint": 59259
+    },
+    {
+      "name": "star",
+      "codepoint": 59265
+    },
+    {
+      "name": "star-filled",
+      "codepoint": 59264
+    },
+    {
+      "name": "stop",
+      "codepoint": 59274
+    },
+    {
+      "name": "subtitle",
+      "codepoint": 59283
+    },
+    {
+      "name": "summary",
+      "codepoint": 59287
+    },
+    {
+      "name": "support",
+      "codepoint": 59296
+    },
+    {
+      "name": "swap",
+      "codepoint": 59303
+    },
+    {
+      "name": "tab",
+      "codepoint": 59347
+    },
+    {
+      "name": "table",
+      "codepoint": 59357
+    },
+    {
+      "name": "tag",
+      "codepoint": 59361
+    },
+    {
+      "name": "task",
+      "codepoint": 59389
+    },
+    {
+      "name": "text",
+      "codepoint": 59408
+    },
+    {
+      "name": "textbox",
+      "codepoint": 59410
+    },
+    {
+      "name": "thumb-down",
+      "codepoint": 59426
+    },
+    {
+      "name": "thumb-down-filled",
+      "codepoint": 59425
+    },
+    {
+      "name": "thumb-up",
+      "codepoint": 59432
+    },
+    {
+      "name": "thumb-up-filled",
+      "codepoint": 59431
+    },
+    {
+      "name": "time",
+      "codepoint": 59442
+    },
+    {
+      "name": "tips",
+      "codepoint": 59446
+    },
+    {
+      "name": "tools",
+      "codepoint": 59452
+    },
+    {
+      "name": "translate",
+      "codepoint": 59477
+    },
+    {
+      "name": "trending-up",
+      "codepoint": 59490
+    },
+    {
+      "name": "typography",
+      "codepoint": 59498
+    },
+    {
+      "name": "upload",
+      "codepoint": 59524
+    },
+    {
+      "name": "user",
+      "codepoint": 59591
+    },
+    {
+      "name": "user-add",
+      "codepoint": 59531
+    },
+    {
+      "name": "user-avatar",
+      "codepoint": 59541
+    },
+    {
+      "name": "user-checked",
+      "codepoint": 59549
+    },
+    {
+      "name": "user-circle",
+      "codepoint": 59551
+    },
+    {
+      "name": "usergroup",
+      "codepoint": 59603
+    },
+    {
+      "name": "verified",
+      "codepoint": 59607
+    },
+    {
+      "name": "vertical",
+      "codepoint": 59611
+    },
+    {
+      "name": "video",
+      "codepoint": 59629
+    },
+    {
+      "name": "video-filled",
+      "codepoint": 59626
+    },
+    {
+      "name": "view-list",
+      "codepoint": 59639
+    },
+    {
+      "name": "web",
+      "codepoint": 59664
+    },
+    {
+      "name": "window",
+      "codepoint": 59678
+    },
+    {
+      "name": "work",
+      "codepoint": 59688
+    }
+  ],
+  "aliases": {
+    "pound": "hashtag",
+    "inbox": "folder-open",
+    "fire": "trending-up"
+  }
+}

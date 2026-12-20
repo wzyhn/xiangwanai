@@ -94,7 +94,7 @@ func (handler *ConsumerIdentityHandler) UpdateRegistrationContact(c *gin.Context
 		writeError(c, errx.NewBadRequest("invalid contact request"))
 		return
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder := json.NewDecoder(uniqueJSONBody(bytes.NewReader(body)))
 	decoder.DisallowUnknownFields()
 	var input RegistrationContactHTTPRequest
 	if err := decoder.Decode(&input); err != nil {
@@ -138,6 +138,8 @@ func (handler *ConsumerIdentityHandler) UpdateRegistrationContact(c *gin.Context
 
 func writeRegistrationContactError(c *gin.Context, err error) {
 	switch {
+	case isCurrentPolicyConflict(err):
+		writeError(c, errx.NewConflict("contact information or policy changed; refresh before saving"))
 	case errors.Is(err, identitypostgres.ErrInvalidRegistrationContact):
 		writeError(c, errx.NewBadRequest("invalid contact information"))
 	case errors.Is(err, identitypostgres.ErrRegistrationContactConflict), errors.Is(err, identitypostgres.ErrRegistrationContactPolicyConflict):

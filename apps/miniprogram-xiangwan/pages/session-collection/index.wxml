@@ -5,29 +5,61 @@
     <view class="detail-instance">{{heading.subtitle}}</view>
   </view>
 
-  <view class="state-panel" wx:if="{{loading}}"><t-loading theme="circular" size="40rpx" text="正在加载活动场次…" /></view>
+  <view class="state-panel" wx:if="{{loading}}"
+    ><t-loading theme="circular" size="40rpx" text="正在加载活动场次…"
+  /></view>
   <view class="state-panel state-error" wx:elif="{{errorMessage}}">
     <view>{{errorMessage}}</view>
-    <t-button block theme="primary" variant="text" size="small" t-class="text-button" wx:if="{{canRetry}}" bindtap="retry">重新加载</t-button>
+    <t-button
+      block
+      theme="primary"
+      variant="text"
+      size="small"
+      t-class="text-button"
+      wx:if="{{canRetry}}"
+      bindtap="retry"
+      >重新加载</t-button
+    >
+    <t-link
+      theme="default"
+      content="返回活动首页"
+      t-class="state-tab-link"
+      navigator-props="{{ {url: '/pages/index/index', openType: 'switchTab'} }}"
+    />
   </view>
-  <view class="state-panel" wx:elif="{{emptyMessage}}"><t-empty description="{{emptyMessage}}" /></view>
+  <view class="state-panel" wx:elif="{{emptyMessage}}"
+    ><t-empty
+      icon="{{ {name: 'info-circle', size: '80rpx', color: '#b8c6d6'} }}"
+      description="{{emptyMessage}}"
+    /><t-link
+      theme="primary"
+      content="去看看活动"
+      t-class="state-tab-link"
+      navigator-props="{{ {url: '/pages/index/index', openType: 'switchTab'} }}"
+    /></view
+  >
 
   <view class="session-choice-list" wx:elif="{{collection}}">
+    <view class="state-panel state-error" wx:if="{{navigationError}}">{{navigationError}}</view>
     <view
       wx:for="{{collection.sessions}}"
       wx:key="sessionId"
       class="session-choice-row"
+      aria-role="button"
+      aria-label="查看场次：{{item.label}}"
       data-session-id="{{item.sessionId}}"
       bindtap="openSession"
       hover-class="session-choice-pressed"
     >
-      <view class="meta-icon"><t-icon name="calendar" size="28rpx" /></view>
+      <view class="choice-number">{{index + 1}}</view>
       <view class="session-choice-copy">
+        <view class="session-choice-status">{{item.statusLabel}}</view>
+        <view class="session-choice-time">{{item.scheduleText}}</view>
         <view class="session-choice-title">{{item.label}}</view>
-        <view class="session-choice-time">{{item.startAt}}</view>
+        <view class="session-choice-action"
+          >{{item.actionLabel}} <t-icon name="chevron-right" size="24rpx"
+        /></view>
       </view>
-      <view class="session-choice-status">{{item.statusLabel}}</view>
-      <view class="menu-row-arrow"><t-icon name="chevron-right" size="32rpx" /></view>
     </view>
   </view>
 </view>

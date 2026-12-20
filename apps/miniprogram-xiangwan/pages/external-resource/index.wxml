@@ -1,12 +1,55 @@
-<view class="page" wx:if="{{loading}}">
-  <view class="state-panel">正在核验外部资源…</view>
+<view class="page external-resource-page" wx:if="{{loading}}">
+  <view class="state-panel"><t-loading theme="circular" text="正在打开活动资料…" /></view>
 </view>
-<view class="page" wx:elif="{{errorMessage}}">
-  <view class="state-panel state-error">{{errorMessage}}</view>
-  <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry">重新核验</t-button>
+<view class="page external-resource-page" wx:elif="{{errorMessage}}">
+  <view class="resource-state-card">
+    <t-result
+      icon="file"
+      title="资料暂时无法打开"
+      description="{{errorMessage}}"
+      t-class-description="resource-state-copy"
+    />
+    <view class="resource-actions">
+      <t-button id="resource-return" block theme="primary" shape="round" bindtap="returnToSource"
+        >{{returnLabel}}</t-button
+      >
+      <t-button
+        id="resource-retry"
+        block
+        theme="primary"
+        variant="text"
+        wx:if="{{canRetry}}"
+        bindtap="retry"
+        >重新打开资料</t-button
+      >
+    </view>
+  </view>
 </view>
-<view class="page" wx:elif="{{videoChannel}}">
-  <view class="state-panel">本期视频回顾</view>
-  <t-button block theme="primary" bindtap="openVideoChannel">打开本期视频号回顾</t-button>
+<view class="page external-resource-page" wx:elif="{{videoChannel}}">
+  <view class="resource-state-card">
+    <t-result icon="film" title="{{resourceLabel}}" t-class-title="resource-state-copy" />
+    <view class="resource-actions">
+      <t-button
+        id="resource-open-channel"
+        block
+        theme="primary"
+        shape="round"
+        bindtap="openVideoChannel"
+        >打开视频号</t-button
+      >
+      <t-button id="resource-return" block theme="primary" variant="text" bindtap="returnToSource"
+        >{{returnLabel}}</t-button
+      >
+    </view>
+  </view>
 </view>
-<web-view wx:else src="{{url}}"></web-view>
+<block wx:elif="{{url}}">
+  <web-view
+    wx:for="{{[webViewVersion]}}"
+    wx:for-item="version"
+    wx:key="*this"
+    src="{{url}}"
+    data-version="{{version}}"
+    binderror="handleWebViewError"
+  />
+</block>

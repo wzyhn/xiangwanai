@@ -1,5 +1,5 @@
 {
-  "appid": "wx05ff9791f73fe3bd",
+  "appid": "wx53bc6cde603394ce",
   "projectname": "miniprogram-xiangwan",
   "miniprogramRoot": "./",
   "compileType": "miniprogram",
@@ -43,27 +43,11 @@
       },
       {
         "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/avatar"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/avatar-group"
-      },
-      {
-        "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/back-top"
       },
       {
         "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/badge"
-      },
-      {
-        "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/cascader"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/cell"
       },
       {
         "type": "folder",
@@ -103,10 +87,6 @@
       },
       {
         "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/check-tag"
-      },
-      {
-        "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/col"
       },
       {
@@ -131,23 +111,11 @@
       },
       {
         "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/dialog"
-      },
-      {
-        "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/divider"
       },
       {
         "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/drawer"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/dropdown-item"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/dropdown-menu"
       },
       {
         "type": "folder",
@@ -191,10 +159,6 @@
       },
       {
         "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/link"
-      },
-      {
-        "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/message"
       },
       {
@@ -208,10 +172,6 @@
       {
         "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/navbar"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/notice-bar"
       },
       {
         "type": "folder",
@@ -244,10 +204,6 @@
       {
         "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/rate"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/result"
       },
       {
         "type": "folder",
@@ -295,10 +251,6 @@
       },
       {
         "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/sticky"
-      },
-      {
-        "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/swipe-cell"
       },
       {
@@ -315,27 +267,7 @@
       },
       {
         "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/tab-bar"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/tab-bar-item"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/tab-panel"
-      },
-      {
-        "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/table"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/tabs"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/tag"
       },
       {
         "type": "folder",
@@ -344,10 +276,6 @@
       {
         "type": "folder",
         "value": "miniprogram_npm/tdesign-miniprogram/title"
-      },
-      {
-        "type": "folder",
-        "value": "miniprogram_npm/tdesign-miniprogram/toast"
       },
       {
         "type": "folder",

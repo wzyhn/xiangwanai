@@ -2,6 +2,7 @@
 
 // createDefaultClient — 把 community / study / schedule 三个 app 之前各自
 // copy-paste 的 32 行 http boot 收敛到此。封装:
+//   - 固定部署时只读同一个 sessionStore，空 token 也不退回旧会话
 //   - 从 getApp().globalData (apiBaseUrl / accessToken) 读运行时态
 //   - fallback 到 mp-auth-session 的 sessionStore
 //   - onAuthRequired 默认走 mp-weconq-auth-guard 的 promptCurrentPageWeconqLogin
@@ -57,12 +58,46 @@ function createDefaultClient(options = {}) {
     return sessionStore;
   }
 
+  function fixedSessionStore() {
+    if (sessionStore && sessionStore.fixedApiBaseUrl) return sessionStore;
+    const app = safeGetApp(getAppRef);
+    const runtime = app && (app.weconqAuth || app.__weconqAuthRuntime);
+    const current = runtime && runtime.sessionStore;
+    return current && current.fixedApiBaseUrl ? current : null;
+  }
+
   function readApiBaseUrl() {
+    const current = fixedSessionStore();
+    if (current) return current.readApiBaseUrl();
     return readAppValue(getAppRef, "apiBaseUrl") || ensureSessionStore().readApiBaseUrl();
   }
 
   function readAccessToken() {
+    const current = fixedSessionStore();
+    if (current) return current.readAccessToken();
     return readAppValue(getAppRef, "accessToken") || ensureSessionStore().readAccessToken();
+  }
+
+  function readSessionContext() {
+    const app = safeGetApp(getAppRef);
+    const runtime = app && (app.weconqAuth || app.__weconqAuthRuntime);
+    const fixed = fixedSessionStore();
+    const current = fixed || (runtime && runtime.sessionStore) || ensureSessionStore();
+    const principalId = fixed
+      ? typeof fixed.readPrincipalId === "function"
+        ? fixed.readPrincipalId()
+        : ""
+      : readAppValue(getAppRef, "principalId") ||
+        (typeof current.readPrincipalId === "function" ? current.readPrincipalId() : "");
+    const ownsStore = runtime && runtime.sessionStore === current;
+    return {
+      principalId: String(principalId || "").trim(),
+      source: current,
+      generation:
+        ownsStore && typeof runtime.getSessionGeneration === "function"
+          ? runtime.getSessionGeneration()
+          : 0,
+    };
   }
 
   let onAuthRequired = options.onAuthRequired;
@@ -77,9 +112,11 @@ function createDefaultClient(options = {}) {
     };
   }
 
+  const sessionContext = options.sessionContext || (options.token ? undefined : readSessionContext);
   const baseRequest = createClient({
     baseUrl: options.baseUrl || readApiBaseUrl,
     token: options.token || readAccessToken,
+    sessionContext,
     onAuthRequired,
     isAuthRequiredError: options.isAuthRequiredError,
     // Pass-through: optional hook for callers that need response headers / statusCode.
@@ -143,6 +180,7 @@ function createDefaultClient(options = {}) {
     request,
     readApiBaseUrl,
     readAccessToken,
+    readSessionContext: sessionContext || (() => null),
   };
 }
 

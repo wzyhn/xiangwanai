@@ -35,6 +35,111 @@ function order(overrides = {}) {
   };
 }
 
+test("order presentation keeps missing actual payment separate from payable and zero settlement", () => {
+  const pending = projectOrderDetail({ order: order() }).order;
+  assert.equal(pending.heroTitle, "待付款");
+  assert.equal(pending.mainAmountLabel, "应付金额");
+  assert.equal(pending.mainAmountText, "¥88.00");
+  assert.equal(pending.actualPaidAmountText, "");
+  assert.equal(pending.hasPaymentDeadline, true, "active is the server's held-capacity status");
+  const zero = projectOrderDetail({
+    order: order({
+      actual_paid_cents: 0,
+      payable_cents: 0,
+      payment_status: "settled_zero",
+      outcome: "settled_zero",
+      state: "paid",
+      can_continue_payment: false,
+    }),
+  }).order;
+  assert.equal(zero.mainAmountLabel, "实付金额");
+  assert.equal(zero.mainAmountText, "¥0.00");
+  assert.equal(zero.payableAmountText, "¥0.00");
+  assert.equal(zero.heroTitle, "优惠后零元结算");
+});
+
+test("unknown payment presentation takes precedence over a stale pending outcome", () => {
+  const unknown = projectOrderDetail({
+    order: order({
+      payment_status: "unknown",
+      payment_confirmation_pending: true,
+      can_continue_payment: false,
+    }),
+  }).order;
+  assert.equal(unknown.heroTitle, "支付结果确认中");
+  assert.match(unknown.guidanceText, /勿重复付款/);
+  assert.equal(unknown.canPay, false);
+});
+
+test("a completed partial refund never presents the requested amount as received", () => {
+  const refunded = projectOrderDetail({
+    order: order({
+      state: "refunded",
+      outcome: "refunded",
+      actual_paid_cents: 8800,
+      can_continue_payment: false,
+      refund: {
+        refund_status: "refunded",
+        requested_refund_cents: 8800,
+        successful_refund_cents: 4400,
+      },
+    }),
+  }).order;
+  assert.equal(refunded.heroTitle, "已部分退款");
+  assert.equal(refunded.mainAmountLabel, "已退金额");
+  assert.equal(refunded.mainAmountText, "¥44.00");
+  assert.equal(refunded.actualPaidAmountText, "¥88.00");
+});
+
+test("pending, failed and rejected refund cases keep actual payment as the headline", () => {
+  for (const status of ["pending_manual", "processing", "failed", "rejected"]) {
+    const projected = projectOrderDetail({
+      order: order({
+        actual_paid_cents: 8800,
+        can_continue_payment: false,
+        refund: {
+          refund_status: status,
+          requested_refund_cents: 4400,
+          successful_refund_cents: 0,
+        },
+      }),
+    }).order;
+    assert.equal(projected.mainAmountLabel, "实付金额", status);
+    assert.equal(projected.mainAmountText, "¥88.00", status);
+    assert.equal(projected.refund.requestedRefundText, "¥44.00", status);
+    assert.equal(projected.refund.successfulRefundText, "¥0.00", status);
+  }
+});
+
+test("zero or missing completed refund amounts never claim money was returned", () => {
+  for (const amount of [0, null, undefined]) {
+    const projected = projectOrderDetail({
+      order: order({
+        actual_paid_cents: 8800,
+        refund: {
+          refund_status: "refunded",
+          requested_refund_cents: 8800,
+          successful_refund_cents: amount,
+        },
+      }),
+    }).order;
+    assert.equal(projected.mainAmountLabel, "实付金额");
+    assert.equal(projected.mainAmountText, "¥88.00");
+  }
+});
+
+test("unknown payment remains pending confirmation when the redundant flag is absent", () => {
+  const projected = projectOrderDetail({
+    order: order({
+      payment_status: "unknown",
+      payment_confirmation_pending: undefined,
+      can_continue_payment: false,
+    }),
+  }).order;
+  assert.equal(projected.paymentConfirmationPending, true);
+  assert.match(projected.guidanceText, /勿重复付款/);
+});
+
 test("orders page projects payment facts without inventing a payment action", () => {
   const page = projectOrdersPage({
     active_state: "pending_payment",
@@ -46,7 +151,7 @@ test("orders page projects payment facts without inventing a payment action", ()
   assert.equal(page.items[0].payableText, "¥88.00");
   assert.equal(page.items[0].title, "第二期");
   assert.equal(page.items[0].sessionTitle, "周末场");
-  assert.equal(page.items[0].stateLabel, "待支付");
+  assert.equal(page.items[0].stateLabel, "待确认");
   assert.match(page.items[0].paymentNotice, /支付入口尚未开放/);
   assert.equal(page.items[0].actualPaidText, "");
   assert.equal(page.nextCursor, "next");

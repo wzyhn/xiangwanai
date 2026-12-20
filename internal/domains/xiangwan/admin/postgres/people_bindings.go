@@ -124,7 +124,8 @@ func (catalog *Catalog) GetPeopleBinding(ctx context.Context, p xiangwanadmin.Pr
 		return result, err
 	}
 	result = xiangwanadmin.PeopleBindingDetail{ID: b.ID, PeopleProfileID: b.PeopleProfileID, Status: string(b.BindingStatus), Version: b.Version}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO xiangwan_admin_audit_events(id,tenant_id,actor_id,action_code,target_type,target_id,request_id,details,occurred_at,created_at) VALUES($1,$2,$3,'people_binding.read','people_binding',$4,$5,'{}',clock_timestamp(),clock_timestamp())`, uuid.New(), catalog.tenantID, p.PrincipalID, b.ID, requestID); err != nil {
+	at := catalog.now().UTC()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO xiangwan_admin_audit_events(id,tenant_id,actor_id,action_code,target_type,target_id,request_id,details,occurred_at,created_at) VALUES($1,$2,$3,'people_binding.read','people_binding',$4,$5,'{}',$6,$6)`, uuid.New(), catalog.tenantID, p.PrincipalID, b.ID, requestID, at); err != nil {
 		return result, err
 	}
 	return result, tx.Commit()

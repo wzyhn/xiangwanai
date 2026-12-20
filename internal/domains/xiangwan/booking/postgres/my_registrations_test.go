@@ -19,6 +19,37 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestCancellationHistoryCursorRetainsStateAndOwnership(t *testing.T) {
+	at := time.Date(2026, time.October, 9, 4, 0, 0, 0, time.UTC)
+	facts := myRegistrationFacts(at, at.Add(time.Hour))
+	filter := booking.MyRegistrationFilter{TenantID: facts.Registration.TenantID, PrincipalID: facts.Registration.PrincipalID,
+		State: booking.MyRegistrationFilterCancelledAny, Limit: 1, At: at}
+	if booking.ValidMyRegistrationState(filter.State) || !booking.ValidMyRegistrationFilterState(filter.State) {
+		t.Fatal("combined filter became a projected business state")
+	}
+	for _, state := range []booking.MyRegistrationState{booking.MyRegistrationStateCancelled, booking.MyRegistrationStateRefundProcessing, booking.MyRegistrationStateRefunded} {
+		item := booking.MyRegistrationItem{RegistrationID: facts.Registration.ID, State: state, SortRank: booking.MyRegistrationStateSortRank(state), SortAt: at}
+		cursor, err := encodeMyRegistrationsCursor(filter, item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pageFilter := filter
+		pageFilter.Cursor = cursor
+		if _, decoded, err := normalizeMyRegistrationsFilter(pageFilter); err != nil || decoded.ItemState != state {
+			t.Fatalf("cancellation pagination %s: %v", state, err)
+		}
+		pageFilter.PrincipalID = uuid.New()
+		if _, _, err := normalizeMyRegistrationsFilter(pageFilter); !errors.Is(err, ErrStaleMyRegistrationsCursor) {
+			t.Fatalf("foreign owner cursor: %v", err)
+		}
+	}
+	if booking.MyRegistrationMatchesFilter(filter.State, booking.MyRegistrationStateRegistered) ||
+		booking.MyRegistrationMatchesFilter(filter.State, booking.MyRegistrationStatePendingPayment) ||
+		booking.MyRegistrationMatchesFilter(filter.State, booking.MyRegistrationStateEnded) {
+		t.Fatal("unrelated registration entered cancellation history")
+	}
+}
+
 func TestListUsesOwnedStableMixedDirectionKeyset(t *testing.T) {
 	t.Parallel()
 
@@ -83,7 +114,7 @@ func TestListUsesOwnedStableMixedDirectionKeyset(t *testing.T) {
 		"refund_case.principal_id = registration_record.principal_id",
 		"checkin_record.registration_id = registration_record.id",
 		"checkin_record.principal_id = registration_record.principal_id",
-		"($4 = 'all' OR view_state = $4)",
+		"($4 = 'cancelled_any' AND view_state IN ('cancelled', 'refund_processing', 'refunded'))",
 		"CASE WHEN sort_rank IN (1, 2) THEN sort_at END ASC",
 		"CASE WHEN sort_rank NOT IN (1, 2) THEN sort_at END DESC",
 		"LIMIT $5",
@@ -528,20 +559,21 @@ func myRegistrationFacts(
 			UpdatedAt: confirmedAt,
 		},
 		Session: activity.Session{
-			ID:             sessionID,
-			TenantID:       tenantID,
-			InstanceID:     instanceID,
-			Title:          "AI Roundtable",
-			Status:         activity.SessionStatusPublished,
-			SessionStartAt: &start,
-			SessionEndAt:   &end,
-			DeliveryMode:   &deliveryMode,
-			Area:           &area,
-			VenueName:      &venueName,
-			Address:        &address,
-			Version:        3,
-			CreatedAt:      confirmedAt.Add(-time.Hour),
-			UpdatedAt:      confirmedAt,
+			ID:                sessionID,
+			TenantID:          tenantID,
+			InstanceID:        instanceID,
+			Title:             "AI Roundtable",
+			Status:            activity.SessionStatusPublished,
+			RegistrationEndAt: &start,
+			SessionStartAt:    &start,
+			SessionEndAt:      &end,
+			DeliveryMode:      &deliveryMode,
+			Area:              &area,
+			VenueName:         &venueName,
+			Address:           &address,
+			Version:           3,
+			CreatedAt:         confirmedAt.Add(-time.Hour),
+			UpdatedAt:         confirmedAt,
 		},
 	}
 }
@@ -653,6 +685,7 @@ func mustMyRegistrationScanValues(
 		facts.Session.Status,
 		nullTime(facts.Session.SessionStartAt),
 		nullTime(facts.Session.SessionEndAt),
+		nullTime(facts.Session.RegistrationEndAt),
 		nullDeliveryMode(facts.Session.DeliveryMode),
 		nullArea(facts.Session.Area),
 		nullString(facts.Session.VenueName),

@@ -202,8 +202,9 @@ type ConsumerProfilePublishedResponse struct {
 
 type ConsumerProfilePendingResponse struct {
 	ConsumerProfileFieldsResponse
-	CandidateVersion int64  `json:"candidate_version"`
-	SubmittedAt      string `json:"submitted_at"`
+	CandidateVersion int64                              `json:"candidate_version"`
+	SubmittedAt      string                             `json:"submitted_at"`
+	ModerationState  consumerprofile.ModerationProgress `json:"moderation_state"`
 }
 
 type ConsumerProfileResponse struct {
@@ -232,7 +233,7 @@ func decodeConsumerProfileUpdate(
 		c.Request.Body,
 		maxConsumerProfileBodyBytes,
 	)
-	decoder := json.NewDecoder(c.Request.Body)
+	decoder := json.NewDecoder(uniqueJSONBody(c.Request.Body))
 	decoder.DisallowUnknownFields()
 	var payload ConsumerProfileUpdateHTTPRequest
 	if err := decoder.Decode(&payload); err != nil {
@@ -260,6 +261,8 @@ func decodeConsumerProfileUpdate(
 
 func writeConsumerProfileError(c *gin.Context, err error) {
 	switch {
+	case isCurrentPolicyConflict(err):
+		writeError(c, errx.NewConflict("ConsumerProfile changed; refresh and retry"))
 	case errors.Is(err, ErrInvalidConsumerProfileRequest),
 		errors.Is(err, consumerprofile.ErrInvalidFields),
 		errors.Is(err, consumerprofile.ErrInvalidPatch),
@@ -319,9 +322,13 @@ func projectConsumerProfile(
 				value.Pending.Fields,
 			),
 			CandidateVersion: value.Pending.CandidateVersion,
+			ModerationState:  value.Pending.ModerationState,
 			SubmittedAt: formatMyRegistrationTime(
 				value.Pending.SubmittedAt,
 			),
+		}
+		if result.PendingUpdate.ModerationState == "" {
+			result.PendingUpdate.ModerationState = consumerprofile.ProgressQueued
 		}
 	}
 	return result
@@ -370,7 +377,7 @@ func projectConsumerProfileFields(
 	return ConsumerProfileFieldsResponse{
 		Occupation:   value.Occupation,
 		Introduction: value.Introduction,
-		Tags:         append([]string(nil), value.Tags...),
+		Tags:         append([]string{}, value.Tags...),
 		Visibility: ConsumerProfileVisibilityResponse{
 			Occupation:   value.Visibility.Occupation,
 			Introduction: value.Visibility.Introduction,

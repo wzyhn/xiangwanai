@@ -119,6 +119,7 @@ const (
 	CodeCommunityShareTargetExpired Code = 30005 // applink share token 过期/不存在
 	CodeCommunityContactRateLimit   Code = 30006 // 联系频率限制(content.contact.intended)
 	CodeCommunityModerationRejected Code = 30007 // 内容被 moderation 驳回
+	CodeCommunityTreeUnavailable    Code = 30008 // Tree 发布桥接不可用，可重试
 )
 
 // Study segment (30101-30199).
@@ -183,11 +184,20 @@ const (
 
 // Billing segment (40101-40199).
 const (
-	CodeBillingQuotaExceeded      Code = 40101 // 通用配额超限(与 AIQuotaExceeded 区分)
-	CodeBillingEntitlementMissing Code = 40102 // 权益未授予(Lite/Pro/ai_pack)
-	CodeBillingCreditInsufficient Code = 40103 // AI 信用账本不足
-	CodeBillingUndoExpired        Code = 40104 // 24h 撤销已过期
-	CodeBillingLedgerConflict     Code = 40105 // 账本写入冲突(并发 + idempotency)
+	CodeBillingQuotaExceeded        Code = 40101 // 通用配额超限(与 AIQuotaExceeded 区分)
+	CodeBillingEntitlementMissing   Code = 40102 // 权益未授予(Lite/Pro/ai_pack)
+	CodeBillingCreditInsufficient   Code = 40103 // AI 信用账本不足
+	CodeBillingUndoExpired          Code = 40104 // 24h 撤销已过期
+	CodeBillingLedgerConflict       Code = 40105 // 账本写入冲突(并发 + idempotency)
+	CodeBillingSaleClosed           Code = 40106 // 停止新销售；不影响已付款恢复
+	CodeBillingProductUnavailable   Code = 40107 // 商品开放条件未满足
+	CodeBillingPurchasePending      Code = 40108 // 原购买槽位仍待核对
+	CodeBillingAlreadyOwned         Code = 40109 // 已有目标权益
+	CodeBillingPlatformUnverified   Code = 40110 // 无可信终端或升级平台不匹配
+	CodeBillingUpgradeSourceMissing Code = 40111 // 无可信原购买订单
+	CodeBillingRefundHold           Code = 40112 // 退款保留阻止新使用/购买
+	CodeBillingRefundIneligible     Code = 40113 // 产品退款资格不成立
+	CodeBillingProviderPending      Code = 40114 // Provider结果未知/处理中
 )
 
 // Sync package segment (40201-40299).

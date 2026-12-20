@@ -1,5 +1,13 @@
 {
-  "navigationBarTitleText": "我的收藏",
+  "navigationBarTitleText": "我的想去",
   "enablePullDownRefresh": true,
-  "backgroundColor": "#ffffff"
+  "backgroundColor": "#ffffff",
+  "usingComponents": {
+    "t-avatar": "/miniprogram_npm/tdesign-miniprogram/avatar/avatar",
+    "t-avatar-group": "/miniprogram_npm/tdesign-miniprogram/avatar-group/avatar-group",
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-dialog": "/miniprogram_npm/tdesign-miniprogram/dialog/dialog",
+    "t-empty": "/miniprogram_npm/tdesign-miniprogram/empty/empty",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading"
+  }
 }

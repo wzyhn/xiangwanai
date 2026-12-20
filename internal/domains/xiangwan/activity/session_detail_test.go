@@ -200,6 +200,7 @@ func validSessionDetailFacts(now time.Time) SessionDetailFacts {
 		SeriesStatus:                     SeriesStatusActive,
 		CurrentPublicInstance:            true,
 		SuccessfulPublishedInstanceCount: 3,
+		CompletedInstanceCount:           1,
 		HistoricalRegistrationCount:      28,
 		InstanceID:                       uuid.New(),
 		InstanceTitle:                    "AI makers",

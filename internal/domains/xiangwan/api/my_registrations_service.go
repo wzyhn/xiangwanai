@@ -64,7 +64,7 @@ func (service *MyRegistrationsService) Read(
 			ErrInvalidMyRegistrationsService
 	}
 	if ctx == nil || principalID == uuid.Nil ||
-		(request.State != "" && !booking.ValidMyRegistrationState(request.State)) ||
+		(request.State != "" && !booking.ValidMyRegistrationFilterState(request.State)) ||
 		request.Limit < 0 || request.Limit > booking.MaxMyRegistrationsLimit ||
 		len(request.Cursor) > 2048 {
 		return booking.MyRegistrationsPage{},

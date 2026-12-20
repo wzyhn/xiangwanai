@@ -4,6 +4,7 @@ const { syncTabBar } = require("../../utils/tab-bar");
 
 const { projectHomePage } = require("../../features/catalog/model");
 const { xiangwanApi } = require("../../services/xiangwan-api");
+const { readActivityPage } = require("../../utils/activity-page-read");
 const { getUserMessage } = require("../../utils/errors");
 
 function currentApiBaseUrl() {
@@ -16,16 +17,9 @@ function currentApiBaseUrl() {
   }
 }
 
-const ACTIVITY_FILTERS = Object.freeze([
-  { value: "all", label: "全部" },
-  { value: "ai_roundtable", label: "AI圆桌派" },
-  { value: "special_event", label: "专题活动" },
-  { value: "course", label: "课程" },
-  { value: "competition", label: "赛事" },
-  { value: "custom", label: "自定义活动" },
-]);
+const ACTIVITY_FILTERS = Object.freeze([{ value: "all", label: "全部活动" }]);
 const AREA_FILTERS = Object.freeze([
-  { value: "all", label: "全部" },
+  { value: "all", label: "全部区域" },
   { value: "heping", label: "和平区" },
   { value: "hexi", label: "河西区" },
   { value: "nankai", label: "南开区" },
@@ -85,6 +79,8 @@ function createHomePageDefinition(api = xiangwanApi) {
   return {
     data: {
       activityFilters: ACTIVITY_FILTERS,
+      activityTypesLoading: false,
+      activityTypesError: "",
       areaFilters: AREA_FILTERS,
       timeFilters: TIME_FILTERS,
       filter: {
@@ -98,7 +94,6 @@ function createHomePageDefinition(api = xiangwanApi) {
       activityFilterLabel: "全部",
       areaFilterLabel: "全部",
       timeFilterLabel: "全部时间",
-      activeFilterMenu: "",
       today,
       calendarVisible: false,
       calendarValue: calendarMinDate,
@@ -118,6 +113,7 @@ function createHomePageDefinition(api = xiangwanApi) {
       nextCursor: "",
       loading: true,
       loadingMore: false,
+      loadMoreError: "",
       errorMessage: "",
       emptyMessage: "",
     },
@@ -127,41 +123,148 @@ function createHomePageDefinition(api = xiangwanApi) {
       void this.loadHome(false);
     },
 
+    onShow() {
+      this._active = true;
+      syncTabBar(this, "pages/index/index");
+      if (this._refreshOnShow) {
+        this._refreshOnShow = false;
+        void this.loadHome(false, { preserveWindow: true });
+      }
+    },
+
+    onHide() {
+      this._active = false;
+      this._refreshOnShow = true;
+      this._requestVersion = Number(this._requestVersion || 0) + 1;
+      this._typeReadVersion = Number(this._typeReadVersion || 0) + 1;
+      this.setData({ activityTypesLoading: false });
+      this.closeFilterMenu();
+      this.setData({ calendarVisible: false });
+    },
+
+    closeFilterMenu() {
+      for (const id of ["activity-filter", "area-filter", "time-filter"]) {
+        const item = typeof this.selectComponent === "function" && this.selectComponent("#" + id);
+        if (item && typeof item.closeDropdown === "function") item.closeDropdown();
+      }
+    },
+
     onUnload() {
       this._active = false;
       this._requestVersion = Number(this._requestVersion || 0) + 1;
     },
 
+    async refreshActivityTypes() {
+      if (!this._active || typeof api.getActivityTypes !== "function") return;
+      const version = (this._typeReadVersion = Number(this._typeReadVersion || 0) + 1);
+      const isCurrent = () => this._active && version === this._typeReadVersion;
+      this.setData({ activityTypesLoading: true, activityTypesError: "" });
+      try {
+        const types = await api.getActivityTypes(true);
+        if (!isCurrent()) return;
+        const activityFilters = [
+          { value: "all", label: "全部活动" },
+          ...types.map((item) => ({ value: item.code, label: item.name })),
+        ];
+        const selected = activityFilters.find(
+          (item) => item.value === this.data.filter.activityType,
+        );
+        const typeNames = new Map(types.map((item) => [item.code, item.name]));
+        this.setData({
+          activityFilters,
+          cards: this.data.cards.map((card) => ({
+            ...card,
+            activityType: typeNames.get(card.activityTypeCode) || card.activityType,
+          })),
+          activityTypesError: "",
+          activityFilterLabel: selected ? selected.label : "全部活动",
+          "filter.activityType": selected ? selected.value : "all",
+        });
+        if (!selected) {
+          this.closeFilterMenu();
+          await this.loadHome(false, { refreshTypes: false });
+        }
+      } catch (error) {
+        if (isCurrent())
+          this.setData({ activityTypesError: getUserMessage(error, "分类暂未更新，请重试") });
+      } finally {
+        if (this._active && version === this._typeReadVersion)
+          this.setData({ activityTypesLoading: false });
+      }
+    },
+
     onPullDownRefresh() {
-      return this.loadHome(false);
+      return this.loadHome(false, { preserveWindow: true });
     },
 
     onReachBottom() {
-      if (this.data.nextCursor && !this.data.loadingMore) {
+      if (this.data.nextCursor && !this.data.loadingMore && !this.data.loadMoreError) {
         void this.loadHome(true);
       }
     },
 
-    async loadHome(append) {
-      if (append && (!this.data.nextCursor || this.data.loadingMore)) return;
+    async loadHome(append, options = {}) {
+      if (
+        append &&
+        (!this.data.nextCursor ||
+          this.data.loading ||
+          this.data.loadingMore ||
+          this.data.errorMessage)
+      )
+        return;
       const version = Number(this._requestVersion || 0) + 1;
       this._requestVersion = version;
+      const isCurrent = () => this._active && version === this._requestVersion;
+      const filterKey = JSON.stringify(this.data.filter);
+      const retainedCount =
+        options.preserveWindow && this._loadedFilterKey === filterKey ? this.data.cards.length : 0;
+      if (!append) {
+        // Metadata has its own owner: an appended page must not discard a
+        // pending catalogue, while a replacement query invalidates old reads.
+        this._typeReadVersion = Number(this._typeReadVersion || 0) + 1;
+        this.setData({ activityTypesLoading: false });
+      }
       this.setData(
         append
-          ? { loadingMore: true, errorMessage: "" }
-          : { loading: true, errorMessage: "", emptyMessage: "" },
+          ? { loadingMore: true, loadMoreError: "" }
+          : {
+              loading: true,
+              loadingMore: false,
+              errorMessage: "",
+              loadMoreError: "",
+              emptyMessage: "",
+            },
       );
       const filter = {
         ...this.data.filter,
         cursor: append ? this.data.nextCursor : "",
       };
       try {
-        const page = projectHomePage(await api.getHomeSessions(filter), {
+        if (!append && options.refreshTypes !== false) void this.refreshActivityTypes();
+
+        const response = await readActivityPage(
+          (query) => api.getHomeSessions(query, { hydrateTypes: false }),
+          filter,
+          "cards",
+          retainedCount,
+          isCurrent,
+        );
+        if (!isCurrent()) return;
+        const page = projectHomePage(response, {
           apiBaseUrl: currentApiBaseUrl(),
           now: Date.now(),
         });
-        if (!this._active || version !== this._requestVersion) return;
-        const cards = append ? mergeCardsBySession(this.data.cards, page.cards) : page.cards;
+        const cards = (append ? mergeCardsBySession(this.data.cards, page.cards) : page.cards).map(
+          (card) => ({
+            ...card,
+            activityType: filterLabel(
+              this.data.activityFilters,
+              card.activityTypeCode,
+              card.activityType,
+            ),
+          }),
+        );
+        this._loadedFilterKey = filterKey;
         this.setData({
           communityName: page.communityName,
           brandIntro: page.brandIntro,
@@ -181,19 +284,25 @@ function createHomePageDefinition(api = xiangwanApi) {
           emptyMessage: cards.length ? "" : "暂时没有符合条件的活动",
         });
       } catch (error) {
-        if (!this._active || version !== this._requestVersion) return;
+        if (!isCurrent()) return;
         if (append && Number(error && error.statusCode) === 409) {
-          this.setData({ nextCursor: "" });
-          return this.loadHome(false);
+          return this.loadHome(false, { preserveWindow: true });
         }
         this.setData({
-          errorMessage: getUserMessage(error, "活动列表加载失败，请稍后重试"),
+          [append ? "loadMoreError" : "errorMessage"]: getUserMessage(
+            error,
+            "活动列表加载失败，请稍后重试",
+          ),
         });
       } finally {
         if (this._active && version === this._requestVersion) {
           this.setData({ loading: false, loadingMore: false });
         }
-        if (typeof wx !== "undefined" && typeof wx.stopPullDownRefresh === "function") {
+        if (
+          version === this._requestVersion &&
+          typeof wx !== "undefined" &&
+          typeof wx.stopPullDownRefresh === "function"
+        ) {
           wx.stopPullDownRefresh();
         }
       }
@@ -211,7 +320,7 @@ function createHomePageDefinition(api = xiangwanApi) {
       const value = selectedValue(event);
       if (value === "local_date") {
         // 打开日历时同步收起筛选菜单:取消选择后菜单不应停留在展开态。
-        this.setData({ calendarVisible: true, activeFilterMenu: "" });
+        this.openDatePicker();
         return;
       }
       this.updateFilter("timeWindow", value);
@@ -225,7 +334,8 @@ function createHomePageDefinition(api = xiangwanApi) {
         this.data.filter.timeWindow === "local_date" &&
         this.data.filter.localDate === localDate
       ) {
-        this.setData({ activeFilterMenu: "", calendarVisible: false });
+        this.closeFilterMenu();
+        this.setData({ calendarVisible: false });
         return;
       }
       this.setData({
@@ -237,7 +347,6 @@ function createHomePageDefinition(api = xiangwanApi) {
             ? { ...option, label: formatLocalDateLabel(localDate) }
             : option,
         ),
-        activeFilterMenu: "",
         calendarVisible: false,
         calendarValue: new Date(`${localDate}T00:00:00+08:00`).getTime(),
       });
@@ -248,10 +357,9 @@ function createHomePageDefinition(api = xiangwanApi) {
       this.setData({ calendarVisible: false });
     },
 
-    toggleFilterMenu(event) {
-      const key = String(event.currentTarget.dataset.key || "").trim();
-      if (!new Set(["activity", "area", "time"]).has(key)) return;
-      this.setData({ activeFilterMenu: this.data.activeFilterMenu === key ? "" : key });
+    openDatePicker() {
+      this.closeFilterMenu();
+      this.setData({ calendarVisible: true });
     },
 
     toggleQuickTag(event) {
@@ -260,13 +368,40 @@ function createHomePageDefinition(api = xiangwanApi) {
       const selected = new Set(this.data.filter.quickTags);
       if (selected.has(code)) selected.delete(code);
       else if (selected.size < 5) selected.add(code);
-      this.setData({ "filter.quickTags": [...selected] });
+      this.setData({
+        "filter.quickTags": [...selected],
+        quickTags: this.data.quickTags.map((tag) => ({ ...tag, selected: selected.has(tag.code) })),
+      });
       void this.loadHome(false);
+    },
+
+    resetFilters() {
+      this.closeFilterMenu();
+      this.setData({
+        filter: {
+          activityType: "all",
+          area: "all",
+          timeWindow: "all",
+          localDate: "",
+          quickTags: [],
+          limit: 20,
+        },
+        activityFilterLabel: "全部",
+        areaFilterLabel: "全部",
+        timeFilterLabel: "全部时间",
+        timeFilters: TIME_FILTERS,
+        calendarVisible: false,
+        quickTags: this.data.quickTags.map((tag) => ({ ...tag, selected: false })),
+      });
+      return this.loadHome(false);
     },
 
     clearQuickTags() {
       if (!this.data.filter.quickTags.length) return;
-      this.setData({ "filter.quickTags": [] });
+      this.setData({
+        "filter.quickTags": [],
+        quickTags: this.data.quickTags.map((tag) => ({ ...tag, selected: false })),
+      });
       void this.loadHome(false);
     },
 
@@ -274,15 +409,14 @@ function createHomePageDefinition(api = xiangwanApi) {
       const normalized = String(value || "").trim();
       if (!normalized) return;
       if (this.data.filter[key] === normalized) {
-        this.setData({ activeFilterMenu: "" });
+        this.closeFilterMenu();
         return;
       }
       const changes = {
         [`filter.${key}`]: normalized,
-        activeFilterMenu: "",
       };
       if (key === "activityType") {
-        changes.activityFilterLabel = filterLabel(ACTIVITY_FILTERS, normalized, "全部");
+        changes.activityFilterLabel = filterLabel(this.data.activityFilters, normalized, "全部");
       } else if (key === "area") {
         changes.areaFilterLabel = filterLabel(AREA_FILTERS, normalized, "全部");
       } else if (key === "timeWindow") {
@@ -293,8 +427,12 @@ function createHomePageDefinition(api = xiangwanApi) {
       void this.loadHome(false);
     },
 
+    retryMore() {
+      return this.loadHome(true);
+    },
+
     retry() {
-      void this.loadHome(false);
+      void this.loadHome(false, { preserveWindow: true });
     },
 
     openPeople() {
@@ -302,15 +440,17 @@ function createHomePageDefinition(api = xiangwanApi) {
       wx.navigateTo({ url: "/pages/people/index" });
     },
 
-    onHeroImageError() {
+    onHeroImageError(event) {
+      const { url } = event.currentTarget.dataset;
+      if (!url || url !== this.data.heroImageUrl) return;
       this.setData({ heroImageFailed: true });
     },
 
     onCoverImageError(event) {
-      const sessionId = String(event.currentTarget.dataset.sessionId || "").trim();
-      if (!sessionId) return;
+      const { sessionId, url } = event.currentTarget.dataset;
+      if (!sessionId || !url) return;
       const index = this.data.cards.findIndex((card) => card.sessionId === sessionId);
-      if (index < 0 || !this.data.cards[index].coverImageUrl) return;
+      if (index < 0 || this.data.cards[index].coverImageUrl !== url) return;
       this.setData({ [`cards[${index}].coverImageUrl`]: "" });
     },
 

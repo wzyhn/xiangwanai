@@ -290,10 +290,6 @@ func AssessInstanceCancellation(
 		assessment.SessionImpacts = append(assessment.SessionImpacts, impact)
 		canonicalSessions = append(canonicalSessions, canonical)
 	}
-	if assessment.TargetSessionCount == 0 {
-		return InstanceCancellationAssessment{}, "", ErrInstanceNotCancellable
-	}
-
 	canonical := canonicalInstanceCancellationSnapshot{
 		TenantID:          snapshot.TenantID.String(),
 		SeriesID:          snapshot.SeriesID.String(),
@@ -394,12 +390,13 @@ func validateInstanceCancellation(
 	case command.At.IsZero() || command.At.Before(current.UpdatedAt):
 	case command.RecordedAt.IsZero() || command.RecordedAt.Before(command.At):
 	case assessment.SessionCount < 1:
-	case assessment.TargetSessionCount < 1:
+	case assessment.TargetSessionCount < 0:
 	case assessment.AlreadyCancelledSessionCount < 0:
 	case assessment.SessionCount !=
 		assessment.TargetSessionCount+assessment.AlreadyCancelledSessionCount:
 	case len(assessment.SessionImpacts) != assessment.SessionCount:
 	case assessment.CancelledRegistrationCount < 0:
+	case assessment.TargetSessionCount == 0 && assessment.CancelledRegistrationCount != 0:
 	case assessment.ConfirmedRegistrationCount < 0:
 	case assessment.ActiveHoldCount < 0:
 	case assessment.CancelledRegistrationCount !=

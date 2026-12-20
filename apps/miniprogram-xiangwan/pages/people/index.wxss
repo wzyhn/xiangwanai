@@ -1,50 +1,40 @@
 .people-page {
-  padding-top: 24rpx;
+  background: #fff;
+  padding-top: 8rpx;
 }
-
 .person-row {
-  display: flex;
-  padding: 32rpx 0;
-  border-bottom: 1rpx solid #e6ebf1;
+  --td-cell-horizontal-padding: 0;
+  --td-cell-vertical-padding: 28rpx;
+  --td-cell-right-icon-size: 32rpx;
 }
-
-.person-row-pressed {
-  background: #f8fafc;
-}
-
 .person-avatar {
-  width: 86rpx;
-  height: 86rpx;
-  font-size: 34rpx;
+  --td-avatar-bg-color: #eaf1fa;
+  --td-avatar-content-color: #526d89;
 }
-
-.person-content {
-  min-width: 0;
-  margin-left: 24rpx;
-  flex: 1;
-}
-
 .person-name {
   color: #10233f;
   font-size: 31rpx;
-  font-weight: 750;
+  font-weight: 650;
+  line-height: 1.4;
 }
-
-.person-headline,
-.person-intro {
-  margin-top: 10rpx;
-  color: #607087;
+.person-headline {
+  margin-top: 8rpx;
+  color: #526d89;
   font-size: 24rpx;
   line-height: 1.55;
 }
-
 .person-intro {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  margin-top: 12rpx;
   color: #7b899c;
+  font-size: 24rpx;
+  line-height: 1.6;
 }
-
-.person-link {
-  display: flex;
-  align-items: center;
-  gap: 4rpx;
-  margin-top: 16rpx;
+.person-name,
+.person-headline,
+.person-intro {
+  overflow-wrap: anywhere;
 }

@@ -2,11 +2,58 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createMyPageDefinition, projectBookingStatus } = require("./index");
+const { createMyPageDefinition, projectBookingStatus, FEATURES } = require("./index");
 
 function flush() {
   return new Promise((resolve) => setImmediate(resolve));
 }
+
+function ownedApp(app) {
+  app.globalData = { ...app.globalData, principalId: "11111111-1111-4111-8111-111111111111" };
+  return app;
+}
+
+test("My hub exposes a single booking entry and its cancellation count uses the matching combined filter", (t) => {
+  assert.equal(FEATURES.filter((item) => ["registrations", "orders"].includes(item.key)).length, 1);
+  const calls = [];
+  global.wx = { navigateTo: (options) => calls.push(options.url) };
+  t.after(() => delete global.wx);
+  const page = createMyPageDefinition();
+  page.data.authenticated = true;
+  page.openBookingStatus({ currentTarget: { dataset: { key: "cancelled" } } });
+  assert.deepEqual(calls, ["/pages/my-registrations/index?state=cancelled_any"]);
+});
+
+test("My hub clears previous profile before hydration and rejects another account's late counts", async (t) => {
+  let finish;
+  const app = ownedApp({
+    runtimeReady: Promise.resolve(),
+    weconqAuth: { hasValidSession: () => true },
+  });
+  global.getApp = () => app;
+  global.wx = {};
+  t.after(() => {
+    delete global.getApp;
+    delete global.wx;
+  });
+  const page = createMyPageDefinition({
+    getMyRegistrations: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  });
+  page.setData = (changes) => Object.assign(page.data, changes);
+  page.data.profileBadge = { displayName: "previous account", avatarUrl: "private" };
+  page.onLoad();
+  page.onShow();
+  assert.equal(page.data.profileBadge.avatarUrl, "");
+  await flush();
+  app.globalData.principalId = "22222222-2222-4222-8222-222222222222";
+  finish({ items: [{ registration_id: "r1", state: "registered" }] });
+  await flush();
+  assert.equal(page.data.authenticated, false);
+  assert.equal(page.data.bookingStatus.find((item) => item.key === "all").value, "—");
+});
 
 test("My hub projects appointment counts from authoritative registration states", () => {
   const counts = projectBookingStatus(
@@ -25,6 +72,34 @@ test("My hub projects appointment counts from authoritative registration states"
     cancelled: "2",
     all: "4",
   });
+});
+
+test("pending payment stays reachable within the single reservation entry", async (t) => {
+  const app = ownedApp({ weconqAuth: { hasValidSession: () => true } });
+  global.getApp = () => app;
+  const calls = [];
+  global.wx = { navigateTo: ({ url }) => calls.push(url) };
+  t.after(() => {
+    delete global.getApp;
+    delete global.wx;
+  });
+  const page = createMyPageDefinition({
+    getMyRegistrations: async () => ({
+      items: [
+        { registration_id: "pending", state: "pending_payment" },
+        { registration_id: "confirmed", state: "registered" },
+      ],
+    }),
+  });
+  page.setData = (patch) => Object.assign(page.data, patch);
+  page.onLoad();
+  page.onShow();
+  await flush();
+  await flush();
+  assert.equal(page.data.pendingPaymentCount, 1);
+  assert.equal(page.data.bookingStatus.find((item) => item.key === "pending").value, "1");
+  page.openBookingStatus({ currentTarget: { dataset: { key: "pending_payment" } } });
+  assert.deepEqual(calls, ["/pages/my-registrations/index?state=pending_payment"]);
 });
 
 test("My hub keeps a registered session pending until the server marks it ended", () => {
@@ -48,7 +123,7 @@ test("My hub waits for hydration and never triggers login on tab entry", async (
       loginCalls += 1;
     },
   };
-  global.getApp = () => app;
+  global.getApp = () => ownedApp(app);
   t.after(() => delete global.getApp);
   const page = createMyPageDefinition();
   page.setData = (changes) => {
@@ -79,7 +154,7 @@ test("My hub opens only its fixed feature routes after authentication", async (t
   page.openFeature({ currentTarget: { dataset: { key: "../../unsafe" } } });
 
   assert.deepEqual(calls, [
-    { url: "/pages/my-orders/index" },
+    { url: "/pages/my-registrations/index" },
     { url: "/pages/my-coupons/index" },
     { url: "/pages/my-favorites/index" },
     { url: "/pages/my-benefits/index" },
@@ -112,7 +187,7 @@ test("My hub renders cached profile immediately and refreshes it on every return
       return this.globalData.profile;
     },
   };
-  global.getApp = () => app;
+  global.getApp = () => ownedApp(app);
   t.after(() => delete global.getApp);
   const page = createMyPageDefinition();
   page.setData = (changes) => {
@@ -151,7 +226,7 @@ test("My hub falls back to the setup hint and gradient initial without a profile
       return null;
     },
   };
-  global.getApp = () => app;
+  global.getApp = () => ownedApp(app);
   t.after(() => delete global.getApp);
   const page = createMyPageDefinition();
   page.setData = (changes) => {
@@ -188,7 +263,7 @@ test("My hub never renders a profile returned for another principal", async (t) 
       return null;
     },
   };
-  global.getApp = () => app;
+  global.getApp = () => ownedApp(app);
   t.after(() => delete global.getApp);
   const page = createMyPageDefinition();
   page.setData = (changes) => {

@@ -1,4 +1,13 @@
 {
   "navigationBarTitleText": "活动详情",
-  "enablePullDownRefresh": true
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-icon": "/miniprogram_npm/tdesign-miniprogram/icon/icon",
+    "t-image": "/miniprogram_npm/tdesign-miniprogram/image/image",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-popup": "/miniprogram_npm/tdesign-miniprogram/popup/popup",
+    "t-tag": "/miniprogram_npm/tdesign-miniprogram/tag/tag",
+    "t-toast": "/miniprogram_npm/tdesign-miniprogram/toast/toast"
+  }
 }

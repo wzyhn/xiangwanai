@@ -269,6 +269,7 @@ func myRegistrationFacts(now time.Time) MyRegistrationFacts {
 	principalID := uuid.New()
 	start := now.Add(2 * time.Hour)
 	end := now.Add(4 * time.Hour)
+	registrationEnd := start.Add(-time.Hour)
 	deliveryMode := activity.DeliveryModeOffline
 	area := activity.AreaCodeHeping
 	venue := "Tianjin AI Hub"
@@ -301,20 +302,21 @@ func myRegistrationFacts(now time.Time) MyRegistrationFacts {
 			UpdatedAt: confirmedAt,
 		},
 		Session: activity.Session{
-			ID:             sessionID,
-			TenantID:       tenantID,
-			InstanceID:     instanceID,
-			Title:          "AI Roundtable",
-			Status:         activity.SessionStatusPublished,
-			SessionStartAt: &start,
-			SessionEndAt:   &end,
-			DeliveryMode:   &deliveryMode,
-			Area:           &area,
-			VenueName:      &venue,
-			Address:        &address,
-			Version:        3,
-			CreatedAt:      confirmedAt.Add(-time.Hour),
-			UpdatedAt:      confirmedAt,
+			ID:                sessionID,
+			TenantID:          tenantID,
+			InstanceID:        instanceID,
+			Title:             "AI Roundtable",
+			Status:            activity.SessionStatusPublished,
+			RegistrationEndAt: &registrationEnd,
+			SessionStartAt:    &start,
+			SessionEndAt:      &end,
+			DeliveryMode:      &deliveryMode,
+			Area:              &area,
+			VenueName:         &venue,
+			Address:           &address,
+			Version:           3,
+			CreatedAt:         confirmedAt.Add(-time.Hour),
+			UpdatedAt:         confirmedAt,
 		},
 	}
 }

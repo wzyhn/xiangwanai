@@ -1,6 +1,7 @@
 package identitypostgres
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"context"
 	"database/sql"
 	"errors"
@@ -93,8 +94,8 @@ func (store *RegistrationContactStore) Update(ctx context.Context, principalID u
 		!registrationPhonePattern.MatchString(input.PhoneE164) || input.PrincipalProfileETag == "" || input.ExpectedVersion < 0 {
 		return RegistrationContact{}, ErrInvalidRegistrationContact
 	}
-	if !store.enabled || store.privacyVersion == "" || store.contactVersion == "" ||
-		input.PrivacyPolicyVersion != store.privacyVersion || input.ContactPolicyVersion != store.contactVersion {
+	if !store.enabled || activity.CurrentPolicyVersion(ctx, "privacy", store.privacyVersion) == "" || activity.CurrentPolicyVersion(ctx, "manual_contact", store.contactVersion) == "" ||
+		input.PrivacyPolicyVersion != activity.CurrentPolicyVersion(ctx, "privacy", store.privacyVersion) || input.ContactPolicyVersion != activity.CurrentPolicyVersion(ctx, "manual_contact", store.contactVersion) {
 		return RegistrationContact{}, ErrRegistrationContactPolicyConflict
 	}
 	tx, err := store.database.BeginTx(ctx, nil)

@@ -5,6 +5,32 @@ const { formatMoney, maskPhone } = require("../../utils/format");
 
 const CHOICE_TYPES = new Set(["single_choice", "multiple_choice", "area"]);
 const TEXT_TYPES = new Set(["single_line", "multiline"]);
+const DEFAULT_ACTIVITY_NOTICE =
+  "请核对活动时间、地点和报名信息，按活动安排参加。取消、退款及联系人使用规则请查看当前公布的政策。支付结果以服务端订单状态为准。";
+
+function activityNoticeVersionForDetail(detail) {
+  const notice = detail && detail.registration_notice;
+  if (!notice) return 0;
+  if (
+    !Number.isSafeInteger(notice.version) ||
+    notice.version < 1 ||
+    typeof notice.text !== "string" ||
+    !notice.text.trim()
+  )
+    throw new Error("活动须知暂时无法核对，请刷新后重试");
+  return notice.version;
+}
+function activityNoticeForDetail(detail) {
+  if (activityNoticeVersionForDetail(detail)) return normalizeText(detail.registration_notice.text);
+  const blocks = Array.isArray(detail && detail.content_blocks) ? detail.content_blocks : [];
+  for (let index = 0; index < blocks.length; index++) {
+    const block = blocks[index];
+    if (!block || normalizeText(block.title) !== "活动须知") continue;
+    const text = block.type === "text" ? block : block.type === "title" ? blocks[index + 1] : null;
+    if (text && text.type === "text" && normalizeText(text.body)) return normalizeText(text.body);
+  }
+  return DEFAULT_ACTIVITY_NOTICE;
+}
 
 function normalizeText(value) {
   return String(value == null ? "" : value).trim();
@@ -109,10 +135,7 @@ function validateQuestionnaire(questionnaire, rawAnswers = {}) {
     const values = normalizeAnswerValues({ type }, rawAnswers[fieldId]);
     const options = Array.isArray(field && field.options) ? field.options : [];
     const allowed = new Map(
-      options.map((option) => [
-        normalizeText(option && option.code),
-        normalizeText(option && option.label),
-      ]),
+      options.map((option) => [normalizeText(option && option.code), option]),
     );
     let error = "";
 
@@ -127,8 +150,25 @@ function validateQuestionnaire(questionnaire, rawAnswers = {}) {
       (!Number.isInteger(field.max_selections) || values.length > field.max_selections)
     ) {
       error = `最多选择 ${Number(field.max_selections) || 0} 项`;
-    } else if (CHOICE_TYPES.has(type) && values.some((value) => !allowed.has(value))) {
-      error = "选项已变化，请重新选择";
+    } else if (
+      CHOICE_TYPES.has(type) &&
+      values.some((value) => {
+        const { code, input, hasInput } = choiceValue(value);
+        const option = allowed.get(code);
+        return (
+          !option ||
+          (option.allow_input === true
+            ? !hasInput || !input.trim() || runeLength(input) > 200 || type === "area"
+            : hasInput)
+        );
+      })
+    ) {
+      error = "选项已变化或其他内容无效；请重新选择，选择其他后填写 1–200 字";
+    } else if (
+      CHOICE_TYPES.has(type) &&
+      new Set(values.map((v) => choiceValue(v).code)).size !== values.length
+    ) {
+      error = "不能重复选择同一选项";
     } else if (TEXT_TYPES.has(type) && values.length === 1) {
       const minimum = Number.isInteger(field.min_length) ? field.min_length : 0;
       const maximum = Number.isInteger(field.max_length) ? field.max_length : 0;
@@ -151,7 +191,12 @@ function validateQuestionnaire(questionnaire, rawAnswers = {}) {
       fieldId,
       label: normalizeText(field.label),
       value: CHOICE_TYPES.has(type)
-        ? values.map((value) => allowed.get(value) || value).join("、")
+        ? values
+            .map((value) => {
+              const { code, input, hasInput } = choiceValue(value);
+              return `${allowed.get(code).label}${hasInput ? `：${input}` : ""}`;
+            })
+            .join("、")
         : values[0],
     });
   });
@@ -170,6 +215,7 @@ function buildRegistrationDraft(input = {}) {
   const policyVersion = contactPolicy ? contactPolicy.version : "";
   const privacyPolicyVersion = findPublishedPolicyVersion(policies, "privacy");
   const capabilities = policies.capabilities || {};
+  const cancellationPolicy = findCancellationPolicy(policies);
   const errors = {};
 
   if (!UUID_PATTERN.test(sessionId) || !Number.isSafeInteger(detail.publication_version)) {
@@ -184,7 +230,11 @@ function buildRegistrationDraft(input = {}) {
   if (!detail.cta || detail.cta.action !== "start_registration") {
     errors.session = "当前场次暂不可报名";
   }
-  if (detail.price_cents > 0 && capabilities.wechat_payment_available !== true) {
+  if (
+    detail.price_cents > 0 &&
+    (capabilities.wechat_payment_available !== true ||
+      capabilities.new_paid_registration_available === false)
+  ) {
     errors.session = "微信支付尚未开放，当前不会创建待支付订单";
   }
   if (!capabilities.manual_registration_contact_available || !contactPolicy) {
@@ -258,8 +308,14 @@ function buildRegistrationDraft(input = {}) {
         privacyPolicyVersion,
         contactPolicyVersion: policyVersion,
         contactPolicyText: contactPolicy.content,
+        activityNotice: activityNoticeForDetail(detail),
+        activityNoticeVersion: activityNoticeVersionForDetail(detail),
+        cancellationPolicyContent: cancellationPolicy ? cancellationPolicy.content : "",
+        cancellationPolicyVersion: cancellationPolicy ? cancellationPolicy.version : "",
         contactName: name,
         contactPhoneMasked: maskPhone(phoneE164),
+        questionnaireConfigured: !!input.questionnaire,
+        questionnaireScope: (input.questionnaire && input.questionnaire.scope) || "instance",
         questionnaireAnswers: questionnaireResult.summaries,
       },
     },
@@ -295,15 +351,33 @@ function questionnairePrefillAnswers(questionnaire, prefill) {
   return validateQuestionnaire(questionnaire, answers).ok ? answers : empty;
 }
 
+// Option codes cannot contain a colon; input is bound to the immutable option snapshot.
+function choiceValue(value) {
+  const text = String(value || "");
+  const at = text.indexOf(":");
+  return {
+    code: at < 0 ? text : text.slice(0, at),
+    input: at < 0 ? "" : text.slice(at + 1),
+    hasInput: at >= 0,
+  };
+}
+
 function questionnaireFieldsForView(questionnaire, rawAnswers = {}) {
   const fields = Array.isArray(questionnaire && questionnaire.fields) ? questionnaire.fields : [];
-  return fields.map((field) => {
+  return fields.map((field, index) => {
     const fieldId = normalizeText(field && field.field_id).toLowerCase();
     const rawValue = rawAnswers[fieldId];
-    const selectedValues = Array.isArray(rawValue) ? rawValue : rawValue ? [rawValue] : [];
+    const values = Array.isArray(rawValue) ? rawValue : rawValue ? [rawValue] : [];
+    const selectedValues = values.map((v) => choiceValue(v).code);
+    const inputOption = (field.options || []).find((o) => o.allow_input === true);
+    const other = inputOption && values.find((v) => choiceValue(v).code === inputOption.code);
     return {
       ...field,
+      displayLabel: `${index + 1}、${normalizeText(field.label)}`,
       selectedValues,
+      otherSelected: !!other,
+      otherCode: inputOption ? inputOption.code : "",
+      otherText: other ? choiceValue(other).input : "",
       selectedValue: selectedValues[0] || "",
       options: (Array.isArray(field.options) ? field.options : []).map((option) => ({
         ...option,
@@ -320,6 +394,8 @@ function questionnaireFieldsForView(questionnaire, rawAnswers = {}) {
 }
 
 module.exports = {
+  activityNoticeForDetail,
+  activityNoticeVersionForDetail,
   buildRegistrationDraft,
   contactCollectionPolicyBlockMessage,
   findManualContactPolicy,

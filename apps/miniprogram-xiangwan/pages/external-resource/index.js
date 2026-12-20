@@ -1,6 +1,10 @@
 "use strict";
 
-const { canonicalUUID, xiangwanApi } = require("../../services/xiangwan-api");
+const {
+  canonicalUUID,
+  isValidReviewVideoChannel: validVideoChannel,
+  xiangwanApi,
+} = require("../../services/xiangwan-api");
 const { getUserMessage } = require("../../utils/errors");
 
 function normalizeResolvedExternalUrl(value) {
@@ -42,63 +46,90 @@ function resolveExternalResourceBlock(review, blockId) {
   return block;
 }
 
-function validVideoChannel(value) {
-  return (
-    value &&
-    typeof value.finder_user_name === "string" &&
-    /^sph[^\s\x00-\x20\x7f-\uffff]{1,125}$/.test(value.finder_user_name) &&
-    typeof value.feed_id === "string" &&
-    /^[^\s\x00-\x20\x7f-\uffff]{1,512}$/.test(value.feed_id)
-  );
-}
-
 function createExternalResourcePageDefinition(api = xiangwanApi) {
   return {
-    data: { url: "", videoChannel: null, loading: true, errorMessage: "" },
+    data: {
+      url: "",
+      webViewVersion: 0,
+      videoChannel: null,
+      loading: true,
+      errorMessage: "",
+      canRetry: false,
+      returnLabel: "浏览往期活动",
+      resourceLabel: "活动资料",
+    },
 
     onLoad(options = {}) {
       this._active = true;
+      this._context = null;
       try {
-        this._instanceId = canonicalUUID(options.instance_id, "活动期次");
-        this._sessionId = options.session_id ? canonicalUUID(options.session_id, "活动场次") : "";
-        this._blockId = canonicalUUID(options.block_id, "外部资源");
-      } catch (error) {
+        const workId = options.work_id ? canonicalUUID(options.work_id, "作品") : "";
+        if (workId && (options.instance_id || options.session_id))
+          throw new Error("ambiguous context");
+        const instanceId = workId ? "" : canonicalUUID(options.instance_id, "活动期次");
+        const sessionId = options.session_id ? canonicalUUID(options.session_id, "活动场次") : "";
+        const blockId = canonicalUUID(options.block_id, "外部资源");
+        this._context = { workId, instanceId, sessionId, blockId };
+      } catch (_) {
         this.setData({
-          url: "",
           loading: false,
-          errorMessage: getUserMessage(error, "外部资源链接无效或已失效"),
+          errorMessage: "资料链接已失效，请从原页面重新打开",
         });
         return;
       }
+      this.setData({
+        canRetry: true,
+        returnLabel: this._context.workId ? "返回作品详情" : "返回活动回顾",
+      });
+      this._skipShowRefresh = true;
       void this.loadResource();
     },
 
-    onUnload() {
+    onShow() {
+      this._active = true;
+      if (this._skipShowRefresh) {
+        this._skipShowRefresh = false;
+        return;
+      }
+      if (this._context) void this.loadResource();
+    },
+
+    onHide() {
       this._active = false;
+      this._skipShowRefresh = false;
       this._requestVersion = Number(this._requestVersion || 0) + 1;
+      if (this._context) this.setData({ url: "", videoChannel: null, loading: true });
+    },
+
+    onUnload() {
+      this.onHide();
     },
 
     async loadResource() {
+      if (!this._active || !this._context) return;
+      const { workId, instanceId, sessionId, blockId } = this._context;
       const version = Number(this._requestVersion || 0) + 1;
       this._requestVersion = version;
       this.setData({ url: "", videoChannel: null, loading: true, errorMessage: "" });
       try {
-        const review = await api.getPublicReview(this._instanceId, this._sessionId);
+        const review = workId
+          ? await api.getPublicWork(workId)
+          : await api.getPublicReview(instanceId, sessionId);
         if (!this._active || version !== this._requestVersion) return;
-        const block = resolveExternalResourceBlock(review, this._blockId);
+        const block = resolveExternalResourceBlock(review, blockId);
+        if (block) this.setData({ resourceLabel: String(block.label || "").trim() || "活动资料" });
         if (block && validVideoChannel(block.video_channel) && !block.external_url) {
-          this.setData({ videoChannel: { ...block.video_channel }, url: "", errorMessage: "" });
+          this.setData({ videoChannel: { ...block.video_channel } });
           return;
         }
         const url =
           block && !block.video_channel ? normalizeResolvedExternalUrl(block.external_url) : "";
         this.setData(
-          url ? { url, errorMessage: "" } : { url: "", errorMessage: "外部资源链接无效或已失效" },
+          url ? { url, webViewVersion: version } : { errorMessage: "外部资源链接无效或已失效" },
         );
       } catch (error) {
         if (this._active && version === this._requestVersion) {
           this.setData({
-            url: "",
             errorMessage: getUserMessage(error, "外部资源链接无效或已失效"),
           });
         }
@@ -110,12 +141,49 @@ function createExternalResourcePageDefinition(api = xiangwanApi) {
     },
 
     retry() {
-      if (this._instanceId && this._blockId) void this.loadResource();
+      void this.loadResource();
+    },
+
+    returnToSource() {
+      if (typeof wx === "undefined") return;
+      if (!this._context) {
+        if (wx.switchTab) wx.switchTab({ url: "/pages/past-activities/index" });
+        return;
+      }
+      const { workId, instanceId } = this._context;
+      const route = workId ? "pages/work-detail/index" : "pages/activity-review/index";
+      const parameter = workId ? "work_id" : "instance_id";
+      const id = workId || instanceId;
+      const redirect = () => {
+        if (wx.redirectTo)
+          wx.redirectTo({ url: `/${route}?${parameter}=${encodeURIComponent(id)}` });
+      };
+      const pages = typeof getCurrentPages === "function" ? getCurrentPages() : [];
+      const previous = pages[pages.length - 2];
+      if (previous?.route === route && previous.options?.[parameter] === id && wx.navigateBack)
+        wx.navigateBack({ delta: 1, fail: redirect });
+      else redirect();
+    },
+
+    handleWebViewError(event) {
+      const version = Number(event?.currentTarget?.dataset?.version);
+      if (!this._active || !this.data.url || version !== this.data.webViewVersion) return;
+      this.setData({
+        url: "",
+        errorMessage: `资料页面暂时无法打开，请重试或${this.data.returnLabel}`,
+      });
     },
 
     openVideoChannel() {
       const channel = this.data.videoChannel;
-      if (!this._active || !validVideoChannel(channel)) return;
+      if (
+        !this._active ||
+        this.data.loading ||
+        this.data.errorMessage ||
+        !validVideoChannel(channel)
+      )
+        return;
+      const version = this._requestVersion;
       if (typeof wx === "undefined" || typeof wx.openChannelsActivity !== "function") {
         this.setData({ errorMessage: "当前微信版本暂不支持视频号回顾，请更新微信后重新打开" });
         return;
@@ -124,7 +192,7 @@ function createExternalResourcePageDefinition(api = xiangwanApi) {
         finderUserName: channel.finder_user_name,
         feedId: channel.feed_id,
         fail: () => {
-          if (this._active)
+          if (this._active && version === this._requestVersion)
             this.setData({ errorMessage: "视频号回顾暂时无法打开，请重新核验后重试" });
         },
       });

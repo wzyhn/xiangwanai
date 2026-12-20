@@ -4,8 +4,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {execFileSync} from 'node:child_process';
+import {readOfflineAsset} from './tdesign-offline-icons-model.mjs';
+import {enforceOfflineIcons} from './enforce-miniprogram-offline-icons.mjs';
 const root=path.resolve(import.meta.dirname,'..');
 const read=p=>fs.readFileSync(path.join(root,p),'utf8');
+
+test('standalone install contains verified offline glyphs for the Xiangwan consumer',()=>{
+ const {manifest}=readOfflineAsset({workspaceRoot:root});
+ assert.ok(manifest.icons.some(icon=>icon.name==='history'));
+ enforceOfflineIcons({workspaceRoot:root,apps:['xiangwan'],check:true,logger:{log(){}}});
+});
 test('registered SQL is complete and unchanged',()=>{
  const {files}=JSON.parse(read('deploy/sql/manifest.json'));
  const names=fs.readdirSync(path.join(root,'deploy/sql')).filter(f=>f.endsWith('.sql')).sort();

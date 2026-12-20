@@ -37,6 +37,8 @@ export type BrandProfile = {
 export type Series = {
   id: string;
   title: string;
+  activity_type?: ActivityType;
+  activity_type_locked?: boolean;
   status: "draft" | "active" | "archived";
   is_recurring: boolean;
   home_visible: boolean;
@@ -48,9 +50,23 @@ export type Series = {
   updated_at: string;
 };
 
+export type ActivityType = string;
+
+export type ManagedActivityType = {
+  code: ActivityType;
+  name: string;
+  version: number;
+  series_count: number;
+  reference_count: number;
+};
+
 export type InstanceDetailBlock =
-  | { type: "text"; title: string; body: string }
-  | { type: "image"; url: string; caption?: string };
+  | { type: "title"; title: string }
+  | { type: "text"; title?: string; body: string }
+  | { type: "image"; images?: DetailBlockImage[]; url?: string; caption?: string }
+  | { type: "link"; title: string; url: string };
+
+export type DetailBlockImage = { url: string; caption?: string };
 
 export type QuestionnaireFieldType =
   | "single_choice"
@@ -62,6 +78,7 @@ export type QuestionnaireFieldType =
 export type QuestionnaireOption = {
   code: string;
   label: string;
+  allow_input?: boolean;
 };
 
 export type QuestionnaireField = {
@@ -72,9 +89,9 @@ export type QuestionnaireField = {
   help_text: string;
   required: boolean;
   sort_order: number;
-  min_length?: number;
-  max_length?: number;
-  max_selections?: number;
+  min_length?: number | null;
+  max_length?: number | null;
+  max_selections?: number | null;
   options: QuestionnaireOption[];
 };
 
@@ -129,14 +146,96 @@ export type InstanceRole = {
   revoked_at?: string;
 };
 
+export type LeaderAssignment = {
+  user_id: string;
+  role: string;
+  role_name?: string;
+  description: string;
+  tags: string[];
+};
+export type InstanceLeader = LeaderAssignment & {
+  nickname: string;
+  avatar_url: string;
+  available: boolean;
+};
+export type InstanceLeaders = { version: number; items: InstanceLeader[] };
+export type ConsumerUser = {
+  id: string;
+  nickname: string;
+  avatar_url: string;
+  phone_masked: string;
+  occupation: string;
+  introduction: string;
+  tags: string[];
+  activity_summary?: ConsumerUserActivityOverview;
+};
+export type ConsumerUserActivityOverview = {
+  confirmed_registrations: number;
+  latest_attended_activity?: string;
+  roles: { label: string; current: boolean }[];
+  additional_role_count: number;
+};
+export type ConsumerUserPage = {
+  items: ConsumerUser[];
+  page: number;
+  page_size: number;
+  total: number;
+};
+export type UserActivityPage = {
+  user: ConsumerUser;
+  page: number;
+  page_size: number;
+  total: number;
+  summary: {
+    confirmed_registrations: number;
+    attended_sessions: number;
+    current_roles: { role: string; count: number }[];
+  };
+  items: {
+    id: string;
+    instance_id: string;
+    session_id?: string;
+    title: string;
+    kind: "registration" | "identity";
+    status: string;
+    role?: string;
+    role_name?: string;
+    occurred_at: string;
+  }[];
+};
+
+export type ConsumerUserCouponPage = {
+  user_id: string;
+  as_of: string;
+  next_cursor: string;
+  items: {
+    id: string;
+    state: string;
+    face_value_cents: string;
+    minimum_order_cents: string;
+    valid_from: string;
+    expires_at: string;
+    scope_type: string;
+    scope_label: string;
+  }[];
+};
+
+export type RegistrationSettings = {
+  notice_text: string;
+  notice_version: number;
+  group_join_enabled: boolean;
+  group_join_hint: string;
+};
 export type Instance = {
+  registration_settings?: RegistrationSettings;
   id: string;
   series_id: string;
   issue_no: number;
   title: string;
   status: "draft" | "pending_publish" | "published" | "completed" | "cancelled" | "archived";
-  activity_type?: "ai_roundtable" | "special_event" | "course" | "competition" | "custom";
+  activity_type?: string;
   cover_image_url?: string;
+  group_join_image_url?: string;
   detail_blocks?: InstanceDetailBlock[];
   quick_tag_codes: string[];
   publication_version: number;
@@ -148,6 +247,9 @@ export type Instance = {
 };
 
 export type Session = {
+  operational_editable?: boolean;
+  operational_edit_reason?: string;
+  operational_reference_count?: number;
   id: string;
   instance_id: string;
   title: string;
@@ -174,6 +276,11 @@ export type Session = {
 };
 
 export type InstanceListItem = {
+  review?: {
+    status: "not_started" | "draft" | "published" | "unpublished_changes";
+    updated_at?: string;
+  };
+  past_eligible?: boolean;
   instance: Instance;
   series_title: string;
   session_count: number;
@@ -230,6 +337,8 @@ export type Page<T> = {
 };
 
 export type Registration = {
+  session_start_at?: string;
+  session_end_at?: string;
   id: string;
   series_id: string;
   instance_id: string;
@@ -288,7 +397,7 @@ export type RegistrationAnswerDetailSet = {
     field_label: string;
     required: boolean;
     sort_order: number;
-    options: Array<{ code: string; label: string }>;
+    options: QuestionnaireOption[];
     answer_values: string[];
     created_at: string;
   }>;
@@ -321,6 +430,7 @@ export type CouponCorrectionPage = {
     recorded_at: string;
     handling_status: "pending" | "processing" | "resolved";
     handling_version: number;
+    can_register_result?: boolean;
     evidence_kind?: "financial" | "entitlement";
     adjustment_cents: string;
   }>;
@@ -331,31 +441,36 @@ export type CouponCorrectionPage = {
 };
 
 export type RefundCaseItem = {
-    case_id: string;
-    order_id: string;
-    registration_id: string;
-    instance_id: string;
-    session_id: string;
-    series_title: string;
-    instance_title: string;
-    session_title: string;
-    status: "pending_manual" | "processing" | "failed" | "refunded" | "rejected";
-    reason_code: string;
-    requested_refund_cents: string;
-    successful_refund_cents: string;
-    version: number;
-    created_at: string;
-    updated_at: string;
+  contact_name: string;
+  contact_phone: string;
+  case_id: string;
+  order_id: string;
+  registration_id: string;
+  instance_id: string;
+  session_id: string;
+  series_title: string;
+  instance_title: string;
+  session_title: string;
+  status: "pending_manual" | "processing" | "failed" | "refunded" | "rejected";
+  reason_code: string;
+  requested_refund_cents: string;
+  successful_refund_cents: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
 };
 
 export type RefundQueuePage = {
   items: RefundCaseItem[];
-  status: "pending_manual" | "processing" | "failed";
+  status: "all" | RefundCaseItem["status"];
   next_cursor: string;
 };
 
 export type RefundCaseDetail = {
   case: RefundCaseItem;
+  manual_actions_allowed?: boolean;
+  coupon_adjustment_pending?: boolean;
+  original_payment_merchant_suffix?: string;
   events: Array<{
     sequence: number;
     type: "processing_started" | "refund_completed" | "refund_failed" | "refund_rejected";
@@ -368,6 +483,8 @@ export type RefundCaseDetail = {
 };
 
 export type OrderListItem = {
+  contact_name: string;
+  contact_phone: string;
   order_id: string;
   registration_id: string;
   instance_id: string;

@@ -125,6 +125,20 @@ func (repository *Repository) GetLedgerForUpdate(
 	principalID uuid.UUID,
 	couponID uuid.UUID,
 ) (Ledger, error) {
+	return repository.readLedger(ctx, tenantID, principalID, couponID, true)
+}
+
+// ReadLedger reads an owner-fenced ledger in the caller's repeatable snapshot.
+func (repository *Repository) ReadLedger(ctx context.Context, tenantID, principalID, couponID uuid.UUID) (Ledger, error) {
+	return repository.readLedger(ctx, tenantID, principalID, couponID, false)
+}
+
+func (repository *Repository) readLedger(ctx context.Context, tenantID, principalID, couponID uuid.UUID, lock bool) (Ledger, error) {
+	lockClause := ""
+	if lock {
+		lockClause = "FOR UPDATE\n"
+	}
+
 	if repository == nil || repository.db == nil ||
 		tenantID == uuid.Nil || principalID == uuid.Nil ||
 		couponID == uuid.Nil {
@@ -140,8 +154,7 @@ SELECT
     granted_by, grant_reason, grant_context, granted_at, created_at
 FROM xiangwan_coupons
 WHERE tenant_id = $1 AND principal_id = $2 AND id = $3
-FOR UPDATE
-`, tenantID, principalID, couponID))
+`+lockClause, tenantID, principalID, couponID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Ledger{}, ErrCouponNotFound
 	}
@@ -157,8 +170,7 @@ SELECT
 FROM xiangwan_coupon_entries
 WHERE tenant_id = $1 AND coupon_id = $2
 ORDER BY entry_sequence
-FOR UPDATE
-`, tenantID, couponID)
+`+lockClause, tenantID, couponID)
 	if err != nil {
 		return Ledger{}, fmt.Errorf(`lock xiangwan Coupon ledger: %w`, err)
 	}

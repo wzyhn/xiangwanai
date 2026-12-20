@@ -47,6 +47,73 @@ function harness(api) {
   return page;
 }
 
+for (const accountChanged of [false, true]) {
+  test(`contact completion waits for the visible owner after a saved response: accountChanged=${accountChanged}`, async (t) => {
+    let resolveSave;
+    let completes = 0,
+      backs = 0,
+      writes = 0;
+    const owner = { principalId: "user", generation: 1 };
+    global.wx = {
+      openPrivacyContract() {},
+      navigateBack() {
+        backs++;
+      },
+    };
+    global.getApp = () => ({
+      getXiangwanAuthBinding: () => ({ ...owner }),
+      getContactSetupId: () => 1,
+      completeContactSetup: () => {
+        completes++;
+        return true;
+      },
+    });
+    t.after(() => {
+      delete global.wx;
+      delete global.getApp;
+    });
+    const page = harness({
+      getPublicPolicies: async () => policies(),
+      updateRegistrationContact: (payload) => {
+        writes++;
+        return new Promise((resolve) => {
+          resolveSave = () => resolve({ ...payload, configured: true, version: 1 });
+        });
+      },
+    });
+    page.onLoad({ setup_id: "1" });
+    page.onShow?.();
+    await new Promise((resolve) => setImmediate(resolve));
+    page.updateName({ detail: { value: "测试用户" } });
+    page.updatePhone({ detail: { value: "13800000000" } });
+    page.updateAcknowledgement({ detail: { value: ["acknowledged"] } });
+    const pending = page.save();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(writes, 1);
+    page.onHide?.();
+    resolveSave();
+    await pending;
+    assert.equal(
+      completes,
+      0,
+      "a hidden form must not resolve the caller and navigate its foreground page",
+    );
+    assert.equal(backs, 0);
+    if (accountChanged) owner.generation++;
+    page.onShow?.();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(completes, accountChanged ? 0 : 1);
+    assert.equal(backs, accountChanged ? 0 : 1);
+    assert.equal(writes, 1, "resuming completion must not write contact data twice");
+    if (accountChanged) {
+      assert.match(page.data.formError, /登录状态已变化/);
+      assert.equal(page.data.contactName, "");
+      assert.equal(page.data.contactPhone, "");
+      assert.equal(page.data.invalidEntry, true);
+    }
+  });
+}
+
 test("contact save reconciles a lost response before unlocking login and never blindly resubmits", async (t) => {
   let contact = {
     configured: false,
@@ -330,4 +397,147 @@ test("account switch while checking policy stops optional profile and contact wr
   assert.equal(writes, 0);
   assert.equal(completes, 0);
   assert.match(page.data.formError, /登录状态已变化/);
+});
+
+test("contact fields and consent stay frozen while the save reads current policies", async (t) => {
+  const previousWx = global.wx,
+    previousApp = global.getApp;
+  t.after(() => {
+    global.wx = previousWx;
+    global.getApp = previousApp;
+  });
+  global.wx = { openPrivacyContract() {}, navigateBack() {} };
+  const app = {
+    getXiangwanAuthBinding: () => ({ principalId: "user", generation: 1 }),
+    getContactSetupId: () => 1,
+    completeContactSetup: () => true,
+  };
+  global.getApp = () => app;
+  let reads = 0,
+    resume;
+  const page = harness({
+    getPublicPolicies: () =>
+      ++reads === 1
+        ? Promise.resolve(policies())
+        : new Promise((resolve) => {
+            resume = () => resolve(policies());
+          }),
+  });
+  page.onLoad({ setup_id: "1" });
+  await new Promise((resolve) => setImmediate(resolve));
+  page.updateName({ detail: { value: "原昵称" } });
+  page.updatePhone({ detail: { value: "13800000000" } });
+  page.updateAcknowledgement({ detail: { value: ["acknowledged"] } });
+  const saving = page.save();
+  assert.equal(page.data.saving, true);
+  page.updateName({ detail: { value: "迟到修改" } });
+  page.clearPhone();
+  page.updateAcknowledgement({ detail: { value: [] } });
+  page.updateTags({ detail: { value: "迟到标签" } });
+  page.updateIntroduction({ detail: { value: "迟到简介" } });
+  assert.equal(page.data.contactName, "原昵称");
+  assert.equal(page.data.contactPhone, "13800000000");
+  assert.equal(page.data.acknowledged, true);
+  assert.equal(page.data.tagsText, "");
+  assert.equal(page.data.introduction, "");
+  resume();
+  await saving;
+  assert.equal(page._completed, true);
+});
+
+test("expired setup entry cannot reopen the form by retrying policy reads", async () => {
+  let reads = 0;
+  const page = harness({
+    getPublicPolicies: async () => {
+      reads++;
+      return policies();
+    },
+  });
+  page.onLoad({ setup_id: "invalid" });
+  await page.loadPolicies();
+  assert.equal(page.data.invalidEntry, true);
+  assert.equal(reads, 0);
+});
+
+test("suggested tags preserve a typed draft and use the existing tag validation", async (t) => {
+  global.wx = { openPrivacyContract() {} };
+  global.getApp = () => ({
+    getXiangwanAuthBinding: () => ({ principalId: "user", generation: 1 }),
+    getContactSetupId: () => 1,
+  });
+  t.after(() => {
+    delete global.wx;
+    delete global.getApp;
+  });
+  const page = harness({
+    getPublicPolicies: async () => policies(),
+    getMyProfile: async () => ({
+      profile: {
+        version: 0,
+        occupation: "",
+        introduction: "",
+        tags: [],
+        visibility: { occupation: false, introduction: false, tags: false },
+      },
+    }),
+  });
+  page.onLoad({ setup_id: "1" });
+  await new Promise((resolve) => setImmediate(resolve));
+  page.updateTagDraft({ detail: { value: "未添加的自定义标签" } });
+  page.selectSuggestedTag({ currentTarget: { dataset: { value: "创作者" } } });
+  assert.deepEqual(page.data.tags, ["创作者"]);
+  assert.equal(page.data.tagDraft, "未添加的自定义标签");
+  assert.ok(!page.data.tagSuggestions.includes("创作者"));
+  page.removeTag({ currentTarget: { dataset: { index: 0 } } });
+  assert.ok(page.data.tagSuggestions.includes("创作者"));
+  page.updateTags({ detail: { value: "一，二，三，四，五，六，七，八" } });
+  page.selectSuggestedTag({ currentTarget: { dataset: { value: "创作者" } } });
+  assert.equal(page.data.tags.length, 8);
+  assert.ok(page.data.tagError);
+});
+
+test("optional profile loading can recover without blocking basic contact save", async (t) => {
+  let reads = 0,
+    completed = false;
+  global.wx = { openPrivacyContract() {}, navigateBack() {} };
+  global.getApp = () => ({
+    getXiangwanAuthBinding: () => ({ principalId: "user", generation: 1 }),
+    getContactSetupId: () => 1,
+    completeContactSetup: () => {
+      completed = true;
+      return true;
+    },
+  });
+  t.after(() => {
+    delete global.wx;
+    delete global.getApp;
+  });
+  const page = harness({
+    getPublicPolicies: async () => policies(),
+    getMyProfile: async () => {
+      reads++;
+      if (reads === 1) throw new Error("offline");
+      return {
+        profile: {
+          version: 1,
+          occupation: "",
+          introduction: "原简介",
+          tags: ["旅行"],
+          visibility: { occupation: false, introduction: false, tags: false },
+        },
+      };
+    },
+  });
+  page.onLoad({ setup_id: "1" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(page.data.optionalLoadError);
+  assert.equal(page.data.optionalLoading, false);
+  await page.retryOptionalProfile();
+  assert.equal(page.data.optionalLoadError, "");
+  assert.equal(page.data.introduction, "原简介");
+  page.updateName({ detail: { value: "小鱼" } });
+  page.updatePhone({ detail: { value: "13812345678" } });
+  page.updateAcknowledgement({ detail: { value: ["acknowledged"] } });
+  await page.save();
+  assert.equal(completed, true);
 });

@@ -36,6 +36,8 @@ type ExpiredCapacityHold struct {
 type CapacityHoldExpirer struct {
 	transactions paidRegistrationTransactionStarter
 	now          func() time.Time
+	tenantID     uuid.UUID
+	generationID uuid.UUID
 }
 
 func NewCapacityHoldExpirer(db *sql.DB) *CapacityHoldExpirer {
@@ -46,6 +48,23 @@ func NewCapacityHoldExpirer(db *sql.DB) *CapacityHoldExpirer {
 		transactions: sqlPaidRegistrationTransactionStarter{db: db},
 		now:          time.Now,
 	}
+}
+
+// NewCapacityHoldExpirerForGeneration binds production expiry to one tenant and
+// deployment. The generation row is locked before finding or changing a hold,
+// so a retired worker cannot release capacity after a generation handoff.
+func NewCapacityHoldExpirerForGeneration(
+	db *sql.DB,
+	tenantID uuid.UUID,
+	generationID uuid.UUID,
+) (*CapacityHoldExpirer, error) {
+	if db == nil || tenantID == uuid.Nil || generationID == uuid.Nil {
+		return nil, ErrInvalidCapacityHoldExpirer
+	}
+	expirer := NewCapacityHoldExpirer(db)
+	expirer.tenantID = tenantID
+	expirer.generationID = generationID
+	return expirer, nil
 }
 
 func (expirer *CapacityHoldExpirer) ExpireDue(
@@ -63,6 +82,11 @@ func (expirer *CapacityHoldExpirer) ExpireDue(
 	for len(expired) < limit {
 		result, err := expirer.expireNext(ctx)
 		if err != nil {
+			var postgresError *pgconn.PgError
+			if errors.As(err, &postgresError) &&
+				(postgresError.Code == "40001" || postgresError.Code == "40P01") {
+				return expired, fmt.Errorf("%w: %v", ErrCapacityHoldExpiryTransaction, err)
+			}
 			return expired, err
 		}
 		if result == nil {
@@ -92,7 +116,12 @@ func (expirer *CapacityHoldExpirer) expireNext(
 		}
 	}()
 
-	candidate, err := findDueCapacityHold(ctx, tx, cutoff)
+	if expirer.generationID != uuid.Nil {
+		if err := tx.lockActiveGeneration(ctx, expirer.tenantID, expirer.generationID); err != nil {
+			return nil, err
+		}
+	}
+	candidate, err := findDueCapacityHold(ctx, tx, cutoff, expirer.tenantID)
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := tx.Commit(); err != nil {
 			return nil, classifyCapacityHoldExpiryCommitError(err)
@@ -302,9 +331,10 @@ func findDueCapacityHold(
 	ctx context.Context,
 	tx paidRegistrationTransaction,
 	cutoff time.Time,
+	tenantID uuid.UUID,
 ) (dueCapacityHold, error) {
 	var candidate dueCapacityHold
-	err := tx.queryRowContext(ctx, `
+	query := `
 SELECT
     capacity_hold.tenant_id,
     capacity_hold.id,
@@ -319,9 +349,17 @@ JOIN xiangwan_orders AS activity_order
  AND activity_order.id = capacity_hold.order_id
 WHERE capacity_hold.hold_status = 'active'
   AND capacity_hold.expires_at <= $1
+`
+	args := []any{cutoff}
+	if tenantID != uuid.Nil {
+		query += "  AND capacity_hold.tenant_id = $2\n"
+		args = append(args, tenantID)
+	}
+	query += `
 ORDER BY capacity_hold.expires_at, capacity_hold.tenant_id, capacity_hold.id
 LIMIT 1
-`, cutoff).Scan(
+`
+	err := tx.queryRowContext(ctx, query, args...).Scan(
 		&candidate.tenantID,
 		&candidate.holdID,
 		&candidate.orderID,

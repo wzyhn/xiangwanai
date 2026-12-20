@@ -10,8 +10,7 @@ import (
 // SeriesManagementCatalog is the optional administrator surface for editing
 // long-lived Series facts.  It stays separate from Catalog so existing
 // read-only test fakes and integrations do not gain a write method by
-// accident.  Instance titles are immutable snapshots; changing a Series title
-// affects only future periods created from the Series.
+// accident. Changing a Series title does not rewrite any Instance title.
 type SeriesManagementCatalog interface {
 	UpdateSeries(context.Context, UpdateSeriesCommand) (activity.Series, error)
 }
@@ -29,4 +28,5 @@ type UpdateSeriesCommand struct {
 	ExpectedVersion int64
 	Title           *string
 	HomeVisible     *bool
+	ActivityType    *activity.ActivityType
 }

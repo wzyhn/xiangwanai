@@ -1,4 +1,10 @@
 "use strict";
+const {
+  showPageDialog,
+  resolvePageDialog,
+  dialogPageMethods,
+} = require("../../utils/tdesign-feedback");
+const { readOwner, sameOwner } = require("../../utils/owned-list");
 const { xiangwanApi } = require("../../services/xiangwan-api");
 const { projectMyBenefits } = require("../../features/benefits/model");
 const { findPublishedPolicyVersion } = require("../../features/registration/model");
@@ -10,108 +16,155 @@ function runtime() {
     return null;
   }
 }
-function owner(app) {
-  return app && typeof app.getXiangwanAuthBinding === "function"
-    ? app.getXiangwanAuthBinding()
-    : null;
-}
-function same(a, b) {
-  return !!(
-    a &&
-    b &&
-    a.principalId &&
-    a.principalId === b.principalId &&
-    a.generation === b.generation
+function isSubmitDisabled(state) {
+  return Boolean(
+    state.loading ||
+      state.submitting ||
+      !state.benefits?.canApplyForHost ||
+      !state.privacyVersion ||
+      (!state.consent && !state.pending),
   );
 }
-function isSubmitDisabled(state) {
-  return Boolean(state.submitting || !state.privacyVersion || (!state.consent && !state.pending));
-}
+const EMPTY_APPLICATION_DRAFT = {
+  personal_introduction: "",
+  relevant_experience: "",
+  availability: "",
+  contact_method: "",
+};
 function createHostApplicationPageDefinition(api = xiangwanApi) {
   return {
+    ...dialogPageMethods,
     data: {
+      uiDialog: null,
       benefits: null,
       loading: false,
       submitting: false,
       consent: false,
       privacyVersion: "",
       submitDisabled: true,
-      personal_introduction: "",
-      relevant_experience: "",
-      availability: "",
-      contact_method: "",
+      ...EMPTY_APPLICATION_DRAFT,
       errorMessage: "",
       notice: "",
       pending: false,
     },
     onLoad() {
       this._active = true;
+      this._unloaded = false;
       this._revision = 0;
     },
     onShow() {
       this._active = true;
+      if (this._owner) this.hasCurrentOwner(this._owner);
+      if (this._working) {
+        this._reloadAfterWork = true;
+        this.setData({ loading: true, errorMessage: "" });
+        return;
+      }
       void this.load();
     },
     onHide() {
       this.clear();
     },
     onUnload() {
+      this._unloaded = true;
+      this._receipt = null;
       this.clear();
     },
     clear() {
       this._active = false;
+      this._reloadAfterWork = false;
+      this.clearApplicant();
+    },
+    clearApplicant(errorMessage = "") {
+      resolvePageDialog(this, false);
       this._revision++;
       this._pending = null;
       this._owner = null;
       this.setData({
         benefits: null,
         consent: false,
-        personal_introduction: "",
-        relevant_experience: "",
-        availability: "",
-        contact_method: "",
+        privacyVersion: "",
+        ...EMPTY_APPLICATION_DRAFT,
         pending: false,
         submitting: false,
         submitDisabled: true,
         loading: false,
+        notice: "",
+        errorMessage,
       });
     },
+    hasCurrentOwner(owner = this._owner) {
+      if (!this._active || !sameOwner(owner, this._owner)) return false;
+      if (sameOwner(owner, readOwner(runtime()))) return true;
+      this._receipt = null;
+      this.clearApplicant("登录状态已变化，请重新加载");
+      return false;
+    },
     async load() {
+      if (!this._active) return;
+      if (this._owner) this.hasCurrentOwner(this._owner);
       if (this._working || this._pending) return;
       this._working = true;
       const rev = ++this._revision;
       this.setData({ loading: true, errorMessage: "", consent: false, submitDisabled: true });
+      let owner;
       try {
         const app = runtime();
         if (!app || typeof app.ensureAuthenticated !== "function") throw new Error("请重新登录");
         await app.ensureAuthenticated();
-        const binding = owner(app);
-        if (!binding) throw new Error("请重新登录");
+        if (!this._active || rev !== this._revision) return;
+        owner = readOwner(app);
+        if (this._owner && !sameOwner(this._owner, owner)) {
+          this.hasCurrentOwner(this._owner);
+          this._reloadAfterWork = true;
+          return;
+        }
+        if (!owner) throw new Error("请重新登录");
+        this._owner = owner;
+        const receipt = sameOwner(this._receipt?.owner, owner) ? this._receipt : null;
+        this._receipt = receipt;
+        if (receipt) this.setData({ notice: receipt.notice });
         const [raw, policies] = await Promise.all([api.getMyBenefits(), api.getPublicPolicies()]);
-        if (!this._active || rev !== this._revision || !same(binding, owner(app))) return;
-        this._owner = binding;
+        if (rev !== this._revision || !this.hasCurrentOwner(owner)) return;
+        const benefits = projectMyBenefits(raw);
+        if (
+          receipt &&
+          ![benefits.currentApplication, ...benefits.applicationHistory].some(
+            (application) =>
+              application?.applicationId === receipt.id && application.version >= receipt.version,
+          )
+        ) {
+          this.setData({
+            benefits: null,
+            errorMessage: "操作已确认，最新申请状态尚未同步，请重新加载",
+          });
+          return;
+        }
+        this._receipt = null;
         const privacy = findPublishedPolicyVersion(policies, "privacy");
         this.setData({
-          benefits: projectMyBenefits(raw),
+          benefits,
           privacyVersion: privacy,
-          submitDisabled: isSubmitDisabled({
-            ...this.data,
-            consent: false,
-            pending: false,
-            submitting: false,
-            privacyVersion: privacy,
-          }),
         });
       } catch (e) {
-        if (this._active && rev === this._revision)
+        if (this._active && rev === this._revision && (!owner || this.hasCurrentOwner(owner)))
           this.setData({ errorMessage: getUserMessage(e, "申请信息加载失败，请重试") });
       } finally {
         this._working = false;
-        if (this._active && rev === this._revision) this.setData({ loading: false });
+        if (this._active && this._reloadAfterWork) {
+          this._reloadAfterWork = false;
+          await this.load();
+        } else if (this._active && rev === this._revision) this.setData({ loading: false });
       }
     },
     onInput(e) {
-      if (this._pending || this._working) return;
+      if (
+        this._pending ||
+        this._working ||
+        !this.hasCurrentOwner() ||
+        !this.data.benefits?.canApplyForHost
+      )
+        return;
       const field = e.currentTarget.dataset.field;
       if (
         ["personal_introduction", "relevant_experience", "availability", "contact_method"].includes(
@@ -121,7 +174,12 @@ function createHostApplicationPageDefinition(api = xiangwanApi) {
         this.setData({ [field]: String(e.detail.value || "") });
     },
     onConsent(e) {
-      if (!this._pending && !this._working) {
+      if (
+        !this._pending &&
+        !this._working &&
+        this.hasCurrentOwner() &&
+        this.data.benefits?.canApplyForHost
+      ) {
         const consent = (e.detail.value || []).includes("consent");
         this.setData({
           consent,
@@ -130,14 +188,20 @@ function createHostApplicationPageDefinition(api = xiangwanApi) {
       }
     },
     openPrivacy() {
+      const owner = this._owner;
+      if (!this.hasCurrentOwner(owner)) return;
+      const rev = this._revision;
       if (typeof wx !== "undefined" && typeof wx.openPrivacyContract === "function")
         wx.openPrivacyContract({
-          fail: () => this.setData({ errorMessage: "隐私指引暂时无法打开" }),
+          fail: () => {
+            if (rev === this._revision && this.hasCurrentOwner(owner))
+              this.setData({ errorMessage: "隐私指引暂时无法打开" });
+          },
         });
       else this.setData({ errorMessage: "请更新微信后查看隐私指引" });
     },
     async submit() {
-      if (this._working) return;
+      if (this._working || !this.hasCurrentOwner()) return;
       const benefits = this.data.benefits;
       if (!this._pending) {
         if (
@@ -174,13 +238,12 @@ function createHostApplicationPageDefinition(api = xiangwanApi) {
       await this.runPending();
     },
     async withdraw() {
-      if (this._working || this._pending) return;
+      if (this._working || this._pending || !this.hasCurrentOwner()) return;
       const a = this.data.benefits && this.data.benefits.currentApplication;
       if (!a || a.status !== "pending") return;
-      if (typeof wx === "undefined" || typeof wx.showModal !== "function") return;
       const rev = this._revision,
         binding = this._owner;
-      wx.showModal({
+      showPageDialog(this, {
         title: "撤回申请",
         content: "确认撤回当前待审核申请？申请记录将保留。",
         success: (res) => {
@@ -190,7 +253,7 @@ function createHostApplicationPageDefinition(api = xiangwanApi) {
             rev === this._revision &&
             !this._working &&
             !this._pending &&
-            same(binding, owner(runtime()))
+            this.hasCurrentOwner(binding)
           ) {
             this._pending = { kind: "withdraw", id: a.applicationId, version: a.version };
             void this.runPending();
@@ -199,19 +262,12 @@ function createHostApplicationPageDefinition(api = xiangwanApi) {
       });
     },
     async runPending() {
-      if (this._working || !this._pending) return;
-      if (!this._active || !same(this._owner, owner(runtime()))) {
-        this._pending = null;
-        this.setData({
-          benefits: null,
-          pending: false,
-          errorMessage: "登录状态已变化，请重新加载",
-        });
-        return;
-      }
+      const owner = this._owner;
+      if (this._working || !this._pending || !this.hasCurrentOwner(owner)) return;
       this._working = true;
       const rev = this._revision,
         pending = this._pending;
+      const isCurrent = () => rev === this._revision && this.hasCurrentOwner(owner);
       this.setData({
         submitting: true,
         pending: true,
@@ -224,25 +280,33 @@ function createHostApplicationPageDefinition(api = xiangwanApi) {
           pending.kind === "apply"
             ? await api.applyHostApplication(pending.payload)
             : await api.withdrawHostApplication(pending.id, pending.version);
-        if (!this._active || rev !== this._revision || !same(this._owner, owner(runtime()))) return;
+        const application = result.application;
+        const notice =
+          application.application_status === "pending"
+            ? "申请已提交"
+            : application.application_status === "withdrawn"
+              ? "申请已撤回"
+              : "申请已有审核结果，请查看记录";
+        if (!this._unloaded && sameOwner(owner, readOwner(runtime()))) {
+          this._receipt = {
+            owner,
+            id: application.application_id,
+            version: application.version,
+            notice,
+          };
+        }
+        if (!isCurrent()) return;
         this._pending = null;
         this.setData({
+          benefits: null,
           pending: false,
           consent: false,
           submitDisabled: true,
-          personal_introduction: "",
-          relevant_experience: "",
-          availability: "",
-          contact_method: "",
-          notice:
-            result.application.application_status === "pending"
-              ? "申请已提交，请等待审核"
-              : result.application.application_status === "withdrawn"
-                ? "申请已撤回"
-                : "申请已有审核结果，请查看记录",
+          ...EMPTY_APPLICATION_DRAFT,
+          notice,
         });
       } catch (e) {
-        if (this._active && rev === this._revision) {
+        if (isCurrent()) {
           if (
             [400, 401, 403, 404, 409, 413, 415, 422].includes(
               Number((e && e.status) || (e && e.statusCode)),
@@ -260,7 +324,10 @@ function createHostApplicationPageDefinition(api = xiangwanApi) {
         }
       } finally {
         this._working = false;
-        if (this._active && rev === this._revision) {
+        if (this._active && this._reloadAfterWork) {
+          this._reloadAfterWork = false;
+          await this.load();
+        } else if (isCurrent()) {
           this.setData({
             submitting: false,
             submitDisabled: isSubmitDisabled({ ...this.data, submitting: false }),

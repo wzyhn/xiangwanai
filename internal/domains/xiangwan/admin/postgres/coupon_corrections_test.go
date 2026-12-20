@@ -96,18 +96,19 @@ func (conn *couponCorrectionConn) QueryContext(
 		return &couponCorrectionRows{columns: []string{"count"}, values: [][]driver.Value{{int64(1)}}}, nil
 	case strings.Contains(query, "FROM xiangwan_coupon_entries AS correction"):
 		probe.steps = append(probe.steps, "list")
-		if len(args) != 4 || fmt.Sprint(args[0].Value) != probe.tenantID.String() ||
+		if len(args) != 5 || fmt.Sprint(args[0].Value) != probe.tenantID.String() ||
 			args[1].Value != probe.cutoff || args[2].Value != int64(0) || args[3].Value != int64(50) ||
+			fmt.Sprint(args[4].Value) != probe.principalID.String() ||
 			!strings.Contains(query, "related.coupon_id = correction.coupon_id") ||
 			!strings.Contains(query, "ORDER BY correction.recorded_at DESC, correction.id DESC") ||
 			!strings.Contains(query, "correction.entry_type = 'correction_required'") {
 			return nil, errors.New("coupon correction list lost ledger relation or bounded ordering")
 		}
 		return &couponCorrectionRows{
-			columns: []string{"id", "coupon_id", "face_value_cents", "source_checkin_event_id", "entry_type", "order_id", "registration_id", "recorded_at", "handling_status", "handling_version", "evidence_kind", "adjustment_cents"},
+			columns: []string{"id", "coupon_id", "face_value_cents", "source_checkin_event_id", "entry_type", "order_id", "registration_id", "recorded_at", "handling_status", "handling_version", "evidence_kind", "adjustment_cents", "independent_reviewer", "latest_entry_type", "redeemed"},
 			values: [][]driver.Value{{probe.entryID.String(), probe.couponID.String(), int64(500), probe.checkinEventID.String(),
 				"redeemed", probe.orderID.String(), probe.registrationID.String(), probe.recordedAt,
-				"pending", int64(0), "", int64(0)}},
+				"pending", int64(0), "", int64(0), false, "", false}},
 		}, nil
 	default:
 		return nil, fmt.Errorf("unexpected coupon correction query: %s", query)
@@ -206,6 +207,7 @@ func TestCouponCorrectionListAuditsSnapshotBeforeReturning(t *testing.T) {
 		xiangwanadmin.CouponCorrectionFilter{Page: 1, PageSize: 50})
 	if err != nil || page.Total != 1 || len(page.Items) != 1 ||
 		page.Items[0].EntryID != probe.entryID || page.Items[0].CouponID != probe.couponID ||
+		page.Items[0].CanRegisterResult ||
 		page.Items[0].OrderID == nil || *page.Items[0].OrderID != probe.orderID ||
 		page.Items[0].RegistrationID == nil || *page.Items[0].RegistrationID != probe.registrationID ||
 		!page.AsOf.Equal(probe.cutoff) || strings.Join(probe.steps, ",") != "grant,count,list,audit,commit" {

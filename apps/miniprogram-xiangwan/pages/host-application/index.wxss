@@ -1,22 +1,54 @@
 .host-application-page {
-  display: flex;
-  flex-direction: column;
-  gap: 24rpx;
+  background: #ffffff;
+  font-size: 28rpx;
+  line-height: 1.65;
 }
-.host-application-page textarea {
-  width: 100%;
-  min-height: 160rpx;
-  background: #fff;
-  padding: 16rpx;
-  box-sizing: border-box;
-}
-.host-application-page input {
-  background: #fff;
-  padding: 16rpx;
+.host-rule-label {
+  margin-top: 24rpx;
+  color: #10233f;
+  font-weight: 600;
 }
 .host-copy {
+  margin-top: 12rpx;
+  padding: 24rpx;
+  border-radius: 16rpx;
+  background: #f5f8fb;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #526174;
+}
+.host-history {
+  padding: 24rpx 0;
+  border-bottom: 1rpx solid #e6ebf1;
+  overflow-wrap: anywhere;
 }
 .required-mark {
-  color: #b91c1c;
+  color: #a7484c;
+}
+
+.application-first-title {
+  margin-top: 0;
+}
+.application-field {
+  margin: 28rpx 0;
+}
+.application-field .field-label {
+  margin: 0 0 10rpx;
+}
+.host-copy {
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  font-size: 26rpx;
+  line-height: 1.75;
+}
+.host-current {
+  padding: 24rpx 0;
+  margin-top: 24rpx;
+  border-top: 1rpx solid #e6ebf1;
+  border-bottom: 1rpx solid #e6ebf1;
+}
+.host-current .host-rule-label {
+  margin-top: 0;
+  margin-bottom: 8rpx;
 }

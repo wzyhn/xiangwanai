@@ -1,17 +1,69 @@
 <view class="page policies-page">
-  <view class="state-panel" wx:if="{{loading}}"><t-loading theme="circular" text="正在加载政策…" /></view>
-  <view class="state-panel state-error" wx:elif="{{errorMessage}}"><view>{{errorMessage}}</view><t-button block theme="primary" variant="text" t-class="text-button" bindtap="loadPolicies">重新加载</t-button></view>
+  <view class="state-panel" wx:if="{{loading}}">
+    <t-loading theme="circular" text="正在加载政策…" />
+  </view>
+  <view class="state-panel state-error" wx:elif="{{errorMessage}}">
+    <t-notice-bar visible theme="error" content="{{errorMessage}}" />
+    <t-button theme="primary" variant="text" bindtap="loadPolicies">重新加载</t-button>
+  </view>
   <block wx:else>
-    <view class="section-heading">微信隐私保护指引</view>
-    <view class="field-help">版本 {{privacyVersion || '尚未发布'}}</view>
-    <t-button block theme="primary" variant="outline" t-class="secondary-button form-submit" bindtap="openPrivacyContract">查看微信隐私保护指引</t-button>
-    <view class="section-heading">报名联系人政策</view>
-    <view class="field-help">版本 {{contactVersion || '尚未发布'}}</view>
-    <text class="policy-content" user-select="{{true}}">{{contactText}}</text>
-    <view class="section-heading">取消报名与退款规则</view>
-    <view class="field-help">版本 {{cancellationVersion || '尚未发布'}}</view>
-    <text class="policy-content" user-select="{{true}}">{{cancellationText}}</text>
-    <view class="section-heading">签到凭证</view>
-    <view class="content-text">二维码和备份码仅供现场工作人员核验。离开页面后会清除本地显示；重新生成会使旧凭证失效。请勿截图或转发。</view>
+    <view class="policy-directory">
+      <view wx:for="{{sectionLinks}}" wx:key="section">
+        <t-button
+          id="policy-toc-{{item.section}}"
+          data-section="{{item.section}}"
+          block
+          theme="primary"
+          variant="text"
+          size="small"
+          custom-style="width:100%;padding:0 6rpx;"
+          bindtap="jumpToSection"
+        >{{item.title}}</t-button>
+      </view>
+    </view>
+    <view id="policy-privacy" class="policy-section">
+      <view class="section-heading">微信隐私保护指引</view>
+      <view class="policy-explanation">微信提供的隐私保护指引，可通过底部按钮打开查看。</view>
+    </view>
+    <view
+      class="policy-section"
+      wx:for="{{managedPolicies}}"
+      wx:key="section"
+      id="policy-{{item.section}}"
+    >
+      <view class="section-heading">{{item.title}}</view>
+      <view class="policy-version" wx:if="{{item.version}}">版本 {{item.version}}</view>
+      <text class="policy-content" user-select="{{true}}">{{item.content}}</text>
+    </view>
+    <view id="policy-contact" class="policy-section">
+      <view class="section-heading">报名联系人政策</view>
+      <view class="policy-version">版本 {{contactVersion || '尚未发布'}}</view>
+      <text class="policy-content" user-select="{{true}}">{{contactText}}</text>
+    </view>
+    <view id="policy-cancellation" class="policy-section">
+      <view class="section-heading">取消报名与退款规则</view>
+      <view class="policy-version">版本 {{cancellationVersion || '尚未发布'}}</view>
+      <view class="policy-explanation" wx:if="{{cancellationSupplementOnly}}">活动方补充说明</view>
+      <text class="policy-content" user-select="{{true}}">{{cancellationText}}</text>
+    </view>
+    <view id="policy-checkin" class="policy-section">
+      <view class="section-heading">签到凭证</view>
+      <text class="policy-content">二维码和备份码仅供现场工作人员核验。离开页面后会清除本地显示。重新生成会使旧凭证失效。请勿截图或转发。</text>
+    </view>
   </block>
+  <view id="policy-privacy-error" class="policies-read-error" wx:if="{{privacyError}}">
+    <t-notice-bar visible theme="warning" content="{{privacyError}}" />
+  </view>
+  <view class="policies-actions">
+    <view class="policies-action-row">
+      <view class="policies-return">
+        <t-button block theme="primary" variant="outline" bindtap="goBack">返回</t-button>
+      </view>
+      <view class="policies-open">
+        <t-button id="policy-native-privacy" block theme="primary" bindtap="openPrivacyContract">
+          查看微信隐私指引
+        </t-button>
+      </view>
+    </view>
+  </view>
 </view>

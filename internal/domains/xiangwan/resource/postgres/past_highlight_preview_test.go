@@ -72,6 +72,10 @@ func TestListPastHighlightPhotoReferencesUsesExactPublicContext(
 		"stored_file.delete_after IS NULL",
 		"relation.session_id = $4",
 		"activity_session.version = relation.expected_target_version",
+		"activity_instance.version - 1 = relation.expected_target_version",
+		"activity_session.version - 1 = relation.expected_target_version",
+		"archive_receipt.action_code = 'instance.archive'",
+		"archive_receipt.action_code = 'session.archive'",
 		"PARTITION BY stored_file.id",
 		"LIMIT 3",
 	} {

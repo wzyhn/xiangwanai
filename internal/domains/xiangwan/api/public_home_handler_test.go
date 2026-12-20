@@ -250,8 +250,8 @@ func TestPublicHomeHandlerRegistersCanonicalRoute(t *testing.T) {
 		engine.Group("/api/v1/xiangwan"),
 	)
 	routes := engine.Routes()
-	if len(routes) != 1 || routes[0].Method != http.MethodGet ||
-		routes[0].Path != "/api/v1/xiangwan/home-sessions" {
+	if len(routes) != 2 || routes[0].Method != http.MethodGet ||
+		routes[0].Path != "/api/v1/xiangwan/home-sessions" || routes[1].Path != "/api/v1/xiangwan/activity-types" {
 		t.Fatalf("registered routes = %+v", routes)
 	}
 }

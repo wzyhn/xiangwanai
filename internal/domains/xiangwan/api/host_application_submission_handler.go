@@ -120,7 +120,7 @@ func decodeHostApplicationSubmission(
 		c.Request.Body,
 		maxHostApplicationSubmissionBodyBytes,
 	)
-	decoder := json.NewDecoder(c.Request.Body)
+	decoder := json.NewDecoder(uniqueJSONBody(c.Request.Body))
 	decoder.DisallowUnknownFields()
 	var payload HostApplicationSubmissionHTTPRequest
 	if err := decoder.Decode(&payload); err != nil {
@@ -150,6 +150,8 @@ func decodeHostApplicationSubmission(
 
 func writeHostApplicationSubmissionError(c *gin.Context, err error) {
 	switch {
+	case isCurrentPolicyConflict(err):
+		writeError(c, errx.NewConflict("Host Application facts changed; refresh and retry"))
 	case errors.Is(err, ErrInvalidHostApplicationSubmissionRequest),
 		errors.Is(err, peoplepostgres.ErrInvalidHostApplicationCommand),
 		errors.Is(err, people.ErrInvalidHostApplication):
@@ -224,7 +226,7 @@ func (handler *HostApplicationSubmissionHandler) Withdraw(c *gin.Context) {
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
-	d := json.NewDecoder(c.Request.Body)
+	d := json.NewDecoder(uniqueJSONBody(c.Request.Body))
 	d.DisallowUnknownFields()
 	var payload HostApplicationWithdrawalRequest
 	if d.Decode(&payload) != nil || payload.ExpectedVersion < 1 || d.Decode(new(any)) != io.EOF {

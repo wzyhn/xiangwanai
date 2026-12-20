@@ -31,6 +31,8 @@ function checkedRecord(record, principalId, orderId) {
     record.order_version < 1 ||
     !Number.isSafeInteger(record.payable_cents) ||
     record.payable_cents < 1 ||
+    (record.may_have_opened_cashier !== undefined &&
+      typeof record.may_have_opened_cashier !== "boolean") ||
     canonicalUUID(record.operation_key, "支付操作")[14] !== "4"
   ) {
     throw new Error("payment recovery record invalid");
@@ -54,20 +56,51 @@ function savePaymentOperation(storage, principal, order, orderVersion, payableCe
     order_version: orderVersion,
     payable_cents: payableCents,
     operation_key: canonicalUUID(key, "支付操作"),
+    may_have_opened_cashier: false,
   };
+  return persistPaymentOperation(storage, record);
+}
+
+function samePaymentOperation(left, right) {
+  return Boolean(
+    left &&
+      right &&
+      left.operation_key === right.operation_key &&
+      left.order_version === right.order_version &&
+      left.payable_cents === right.payable_cents &&
+      left.may_have_opened_cashier === right.may_have_opened_cashier,
+  );
+}
+
+function persistPaymentOperation(storage, record) {
   checkedRecord(record, record.principal_id, record.order_id);
   const target = checkedStorage(storage);
   target.setStorageSync(storageKey(record.order_id), record);
-  checkedRecord(
+  const persisted = checkedRecord(
     target.getStorageSync(storageKey(record.order_id)),
     record.principal_id,
     record.order_id,
   );
+  if (!samePaymentOperation(persisted, record)) {
+    throw new Error("payment recovery storage readback mismatch");
+  }
   return record;
+}
+
+function markPaymentCashierInvocation(storage, operation) {
+  const current = readPaymentOperation(storage, operation.principal_id, operation.order_id);
+  if (!samePaymentOperation(current, operation)) throw new Error("payment recovery record changed");
+  if (current.may_have_opened_cashier === true) return;
+  persistPaymentOperation(storage, { ...current, may_have_opened_cashier: true });
 }
 
 function clearPaymentOperation(storage, order) {
   checkedStorage(storage).removeStorageSync(storageKey(order));
 }
 
-module.exports = { readPaymentOperation, savePaymentOperation, clearPaymentOperation };
+module.exports = {
+  readPaymentOperation,
+  savePaymentOperation,
+  markPaymentCashierInvocation,
+  clearPaymentOperation,
+};

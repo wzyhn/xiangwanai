@@ -1,5 +1,12 @@
 {
   "navigationBarTitleText": "社区人物",
   "enablePullDownRefresh": true,
-  "onReachBottomDistance": 120
+  "onReachBottomDistance": 120,
+  "usingComponents": {
+    "t-avatar": "/miniprogram_npm/tdesign-miniprogram/avatar/avatar",
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-cell": "/miniprogram_npm/tdesign-miniprogram/cell/cell",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-empty": "/miniprogram_npm/tdesign-miniprogram/empty/empty"
+  }
 }

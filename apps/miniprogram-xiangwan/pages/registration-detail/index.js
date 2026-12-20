@@ -1,4 +1,9 @@
 "use strict";
+const {
+  showPageDialog,
+  resolvePageDialog,
+  dialogPageMethods,
+} = require("../../utils/tdesign-feedback");
 
 const {
   applyCancellationReceiptToDetail,
@@ -24,13 +29,36 @@ function resolveApp() {
   }
 }
 
-function defaultConfirmCancellation(detail = {}) {
+function readDetailOwner(app = resolveApp()) {
+  try {
+    const value = app && app.getXiangwanAuthBinding && app.getXiangwanAuthBinding();
+    if (!value || !value.principalId || !Number.isSafeInteger(value.generation)) return null;
+    return {
+      principalId: String(value.principalId).trim().toLowerCase(),
+      generation: value.generation,
+    };
+  } catch (_error) {
+    return null;
+  }
+}
+
+function sameDetailOwner(left, right) {
+  return Boolean(
+    left &&
+      right &&
+      left.principalId &&
+      left.principalId === right.principalId &&
+      left.generation === right.generation,
+  );
+}
+
+function defaultConfirmCancellation(detail = {}, page) {
   return new Promise((resolve, reject) => {
-    if (typeof wx === "undefined" || typeof wx.showModal !== "function") {
+    if (!page || page._uiDialogOptions) {
       reject(new Error("confirmation unavailable"));
       return;
     }
-    wx.showModal({
+    showPageDialog(page, {
       title: "确认取消报名？",
       content:
         "取消成功后，参与资格、签到凭证和私密访问将立即失效，名额会同步释放。" +
@@ -57,16 +85,39 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
   // the registration detail page so the user can scan as soon as this page
   // opens. The old standalone route remains available for old deep links.
   const createController = (hostPage) =>
-    createCheckinCredentialPageDefinition(api, {
-      ...dependencies.checkin,
-      autoRefresh: true,
-      renderQr: (_controller, token, done) =>
-        (dependencies.renderQr || defaultRenderQr)(hostPage, token, done),
-      clearQr: () => (dependencies.clearQr || defaultClearQr)(hostPage),
-    });
+    createCheckinCredentialPageDefinition(
+      {
+        async issueCheckinCredential(registrationId) {
+          const owner = hostPage && hostPage._detailOwner;
+          if (!hostPage || !hostPage._ownsDetail(owner)) throw new Error("登录状态已变化");
+          if (!hostPage._canShowCheckinCredential()) throw new Error("请先确认报名状态");
+          const credential = await api.issueCheckinCredential(registrationId);
+          if (!hostPage._ownsDetail(owner) || !hostPage._canShowCheckinCredential()) {
+            credential.qr_token = "";
+            credential.backup_code = "";
+            throw new Error("登录状态已变化");
+          }
+          return credential;
+        },
+      },
+      {
+        ...dependencies.checkin,
+        autoRefresh: true,
+        renderQr: (_controller, token, done, isCurrent, failed) => {
+          const owner = hostPage._detailOwner;
+          const current = () => hostPage._ownsDetail(owner) && isCurrent();
+          (dependencies.renderQr || defaultRenderQr)(hostPage, token, done, current, () => {
+            if (current()) failed();
+          });
+        },
+        clearQr: () => (dependencies.clearQr || defaultClearQr)(hostPage),
+      },
+    );
 
   return {
+    ...dialogPageMethods,
     data: {
+      uiDialog: null,
       loading: true,
       errorMessage: "",
       successMessage: "",
@@ -84,10 +135,13 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
 
     onLoad(options = {}) {
       this._active = true;
-      this._checkinController = createController(this);
-      this._checkinController.setData = (changes, callback) => {
-        this._checkinController.data = { ...this._checkinController.data, ...changes };
-        this.setData({ checkin: this._checkinController.data }, callback);
+      this._unloaded = false;
+      this._detailOwner = readDetailOwner();
+      const controller = (this._checkinController = createController(this));
+      controller.setData = (changes, callback) => {
+        if (this._unloaded || this._checkinController !== controller) return;
+        controller.data = { ...controller.data, ...changes };
+        this.setData({ checkin: controller.data }, callback);
       };
       try {
         this._registrationId = canonicalUUID(options.registration_id, "报名记录");
@@ -109,7 +163,15 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
     },
 
     onShow() {
+      if (this._unloaded) return;
       this._active = true;
+      this._syncDetailOwner();
+      this.setData({
+        cancelling: Boolean(
+          this._cancellationOperation &&
+            sameDetailOwner(this._cancellationOperation.owner, this._detailOwner),
+        ),
+      });
       if (!this._openingOrder) this.setData({ openingOrder: false });
       if (this._skipNextShowRefresh) {
         this._skipNextShowRefresh = false;
@@ -119,26 +181,53 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
     },
 
     onHide() {
+      if (this._unloaded) return;
       this._active = false;
+      resolvePageDialog(this, false);
       this._detailGeneration = (this._detailGeneration || 0) + 1;
       if (this._checkinController) this._checkinController.onHide();
     },
 
     onUnload() {
       this._active = false;
+      resolvePageDialog(this, false);
       this._detailGeneration = (this._detailGeneration || 0) + 1;
       this._confirmingCancellation = false;
       if (this._checkinController) this._checkinController.onUnload();
       this._checkinController = null;
+      this._unloaded = true;
+      this._detailOwner = null;
+      this._cancellationReceiptOwner = null;
+      this._cancellationOperation = null;
+      // Destroyed Pages cannot retain private presentation or receive setData.
+      // Hiding the same live Page still preserves a confirmed cancellation.
+      this.data = {
+        ...this.data,
+        detail: null,
+        checkin: { ...createController(null).data },
+        successMessage: "",
+        cancellationResult: null,
+        cancellationOutcomeUnknown: false,
+        cancellationError: "",
+        cancellationNotice: "",
+        cancellationPolicyText: "",
+        cancelling: false,
+        openingOrder: false,
+        orderError: "",
+        loading: false,
+        errorMessage: "",
+      };
     },
 
     async loadDetail() {
+      if (this._unloaded) return null;
+      this._syncDetailOwner();
       const generation = this._beginDetailRequest();
       const refreshingUnknownOutcome = this.data.cancellationOutcomeUnknown === true;
       this.setData({ loading: true, errorMessage: "" });
       try {
         const [detail, policies] = await Promise.all([
-          this._fetchAuthoritativeDetail(),
+          this._fetchAuthoritativeDetail(generation),
           typeof api.getPublicPolicies === "function"
             ? Promise.resolve()
                 .then(() => api.getPublicPolicies())
@@ -163,7 +252,7 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
           },
           () => {
             if (!this._checkinController || !this._isCurrentDetailRequest(generation)) return;
-            if (reconciled.detail.checkinCredentialEligible === true) {
+            if (this._canShowCheckinCredential()) {
               this._checkinController.onShow();
             } else {
               this._checkinController.onHide();
@@ -183,19 +272,29 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
       }
     },
 
-    async _fetchAuthoritativeDetail() {
+    async _fetchAuthoritativeDetail(generation, expectedOwner) {
       const app = resolveApp();
       if (!app || typeof app.ensureAuthenticated !== "function") {
         throw new Error("runtime unavailable");
       }
       await app.ensureAuthenticated();
-      return projectRegistrationDetail(await api.getMyRegistrationDetail(this._registrationId));
+      const owner = this._syncDetailOwner();
+      if (
+        !owner ||
+        !this._isCurrentDetailRequest(generation) ||
+        (expectedOwner && !sameDetailOwner(owner, expectedOwner))
+      )
+        throw new Error("登录状态已变化，请重新加载报名详情");
+      const raw = await api.getMyRegistrationDetail(this._registrationId);
+      if (!this._ownsDetail(owner) || !this._isCurrentDetailRequest(generation))
+        throw new Error("登录状态已变化，请重新加载报名详情");
+      return projectRegistrationDetail(raw);
     },
 
-    async _refreshAfterCancellation() {
+    async _refreshAfterCancellation(owner) {
       const generation = this._beginDetailRequest();
       try {
-        const detail = await this._fetchAuthoritativeDetail();
+        const detail = await this._fetchAuthoritativeDetail(generation, owner);
         if (!this._isCurrentDetailRequest(generation)) {
           return { status: "superseded", detail: null };
         }
@@ -228,12 +327,57 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
     },
 
     _isCurrentDetailRequest(generation) {
+      this._syncDetailOwner();
       return Boolean(this._active && generation === this._detailGeneration);
+    },
+
+    _syncDetailOwner() {
+      if (this._unloaded) return null;
+      const current = readDetailOwner();
+      const previous = this._detailOwner;
+      if (sameDetailOwner(previous, current) || (!previous && !current)) return current;
+      this._detailOwner = current;
+      // Initial authentication may finish after onLoad. Only an existing owner
+      // or private presentation needs invalidation; the first read can bind here.
+      if (
+        !previous &&
+        !this.data.detail &&
+        !this.data.cancellationResult &&
+        !this.data.successMessage
+      )
+        return current;
+      this._detailGeneration = (this._detailGeneration || 0) + 1;
+      this._cancellationReceiptOwner = null;
+      resolvePageDialog(this, false);
+      if (this._checkinController) this._checkinController.onHide();
+      this.setData({
+        detail: null,
+        successMessage: "",
+        cancellationResult: null,
+        cancellationOutcomeUnknown: false,
+        cancellationError: "",
+        cancellationNotice: "",
+        cancellationPolicyText: "",
+        cancelling: false,
+        openingOrder: false,
+        orderError: "",
+        loading: false,
+        errorMessage: "登录状态已变化，请重新加载报名详情",
+      });
+      return current;
+    },
+
+    _ownsDetail(owner) {
+      return !this._unloaded && sameDetailOwner(owner, this._syncDetailOwner());
     },
 
     _reconcileDetailWithReceipt(detail) {
       const receipt = this.data.cancellationResult;
-      if (!receipt || detailReflectsCancellationReceipt(detail, receipt)) {
+      if (
+        !receipt ||
+        !sameDetailOwner(this._cancellationReceiptOwner, this._detailOwner) ||
+        detailReflectsCancellationReceipt(detail, receipt)
+      ) {
         return { detail, awaitingSync: false };
       }
       const reconciled = applyCancellationReceiptToDetail(detail, receipt);
@@ -249,6 +393,8 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
     },
 
     async openExistingOrder() {
+      if (this._unloaded) return;
+      this._syncDetailOwner();
       if (this._openingOrder || this.data.cancelling || this.data.cancellationOutcomeUnknown)
         return;
       this._openingOrder = true;
@@ -303,13 +449,17 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
     },
 
     refreshCancellationStatus() {
+      this._syncDetailOwner();
       if (this.data.cancelling) return;
       void this.loadDetail();
     },
 
     async requestCancellation() {
+      const owner = this._syncDetailOwner();
       const detail = this.data.detail;
       if (
+        !owner ||
+        this._cancellationOperation ||
         !detail ||
         detail.canSelfCancel !== true ||
         detail.registrationId !== this._registrationId ||
@@ -324,9 +474,9 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
       this.setData({ cancellationError: "" });
       let confirmed = false;
       try {
-        confirmed = await confirmCancellation(this.data.detail);
+        confirmed = await confirmCancellation(this.data.detail, this);
       } catch (error) {
-        if (this._active) {
+        if (this._active && this._ownsDetail(owner)) {
           this.setData({
             cancellationError: getUserMessage(error, "暂时无法打开取消确认，请稍后重试"),
           });
@@ -334,13 +484,18 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
       } finally {
         this._confirmingCancellation = false;
       }
-      if (!confirmed || !this._active) return null;
-      return this._submitCancellation(detail);
+      if (!confirmed || !this._active || !this._ownsDetail(owner)) return null;
+      return this._submitCancellation(detail, owner);
     },
 
-    async _submitCancellation(detailAtConfirmation) {
-      if (this.data.cancelling) return null;
+    async _submitCancellation(detailAtConfirmation, owner) {
+      if (this._cancellationOperation || !this._ownsDetail(owner)) return null;
+      const operation = { owner };
+      this._cancellationOperation = operation;
+      const isOwner = () => this._cancellationOperation === operation && this._ownsDetail(owner);
+      const isCurrent = () => this._active && isOwner();
       if (this._checkinController) this._checkinController.onHide();
+      this._cancellationReceiptOwner = null;
       this.setData({
         cancelling: true,
         cancellationError: "",
@@ -353,21 +508,26 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
           throw new Error("runtime unavailable");
         }
         await app.ensureAuthenticated();
+        if (!isCurrent()) return null;
         const result = projectRegistrationCancellation(
           await api.cancelRegistration(this._registrationId),
           this._registrationId,
           detailAtConfirmation.sessionId,
         );
-        if (!this._active) return null;
+        if (!isOwner()) return null;
 
         const reconciledDetail = applyCancellationReceiptToDetail(this.data.detail, result);
+        this._cancellationReceiptOwner = owner;
         this.setData({
           cancellationResult: result,
-          successMessage: result.title,
+          // Keep the receipt as a cancellation fence, while payment/refund
+          // progress comes from the current detail rather than a past banner.
+          successMessage: "",
           detail: reconciledDetail,
         });
-        const refresh = await this._refreshAfterCancellation();
-        if (refresh.status === "failed" && this._active) {
+        if (!this._active) return result;
+        const refresh = await this._refreshAfterCancellation(owner);
+        if (refresh.status === "failed" && isCurrent()) {
           this.setData({
             cancellationNotice: "取消已受理，但最新报名状态加载失败，请点击刷新后核对。",
             cancellationOutcomeUnknown: true,
@@ -375,15 +535,16 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
         }
         return result;
       } catch (error) {
-        if (!this._active) return null;
+        if (!isOwner()) return null;
         const statusCode = Number((error && error.statusCode) || 0);
         if (isUnknownWriteResult(error)) {
           this.setData({
             cancellationNotice: "暂时无法确认取消结果，正在刷新报名状态。",
             cancellationOutcomeUnknown: true,
           });
-          const refresh = await this._refreshAfterCancellation();
-          if (this._active && refresh.status !== "superseded") {
+          if (!this._active) return null;
+          const refresh = await this._refreshAfterCancellation(owner);
+          if (isCurrent() && refresh.status !== "superseded") {
             const refreshed = refresh.status === "applied" ? refresh.detail : null;
             this.setData({
               cancellationNotice: refreshed
@@ -395,8 +556,9 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
             });
           }
         } else if (statusCode === 409) {
-          const refresh = await this._refreshAfterCancellation();
-          if (this._active && refresh.status !== "superseded") {
+          if (!this._active) return null;
+          const refresh = await this._refreshAfterCancellation(owner);
+          if (isCurrent() && refresh.status !== "superseded") {
             const refreshed = refresh.status === "applied" ? refresh.detail : null;
             this.setData({
               cancellationNotice: refreshed
@@ -410,17 +572,37 @@ function createRegistrationDetailPageDefinition(api = xiangwanApi, dependencies 
         }
         return null;
       } finally {
-        if (this._active) this.setData({ cancelling: false });
+        if (this._cancellationOperation === operation) {
+          this._cancellationOperation = null;
+          if (this._ownsDetail(owner)) {
+            this.setData({ cancelling: false }, () => {
+              // A rejected cancellation may leave attendance eligible. Resume
+              // the controller only after the write lock is gone; accepted or
+              // still-unconfirmed cancellations remain fenced by the same gate.
+              if (this._checkinController && this._canShowCheckinCredential()) {
+                this._checkinController.onShow();
+              }
+            });
+          }
+        }
       }
     },
 
-    refreshCredential() {
-      if (this._checkinController) this._checkinController.refreshCredential();
+    _canShowCheckinCredential() {
+      return Boolean(
+        this._active &&
+          !this._cancellationOperation &&
+          !this.data.cancelling &&
+          !this.data.cancellationOutcomeUnknown &&
+          this.data.detail &&
+          this.data.detail.checkinCredentialEligible === true &&
+          this._ownsDetail(this._detailOwner),
+      );
     },
 
-    openPoliciesPage() {
-      if (typeof wx !== "undefined" && typeof wx.navigateTo === "function")
-        wx.navigateTo({ url: "/pages/policies/index" });
+    refreshCredential() {
+      if (this._canShowCheckinCredential() && this._checkinController)
+        this._checkinController.refreshCredential();
     },
 
     backToHome() {

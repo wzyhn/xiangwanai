@@ -181,7 +181,9 @@ func RetryPaymentCloseJob(
 		return PaymentCloseJob{}, ErrInvalidPaymentCloseJob
 	}
 	now := at.UTC()
-	nextAttemptAt := now.Add(PaymentCloseJobRetryDelay)
+	retryExponent := min(current.AttemptCount-1, 6)
+	retryDelay := min(PaymentCloseJobRetryDelay<<retryExponent, 5*time.Minute)
+	nextAttemptAt := now.Add(retryDelay)
 	updated := clonePaymentCloseJob(current)
 	updated.JobStatus = PaymentCloseJobStatusRetry
 	updated.OwnerToken = nil

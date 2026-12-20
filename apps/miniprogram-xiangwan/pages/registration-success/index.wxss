@@ -1,73 +1,103 @@
-/* 报名成功页级样式：公共按钮类在 app.wxss（primary-button/secondary-button） */
-
 .success-hero {
-  display: grid;
-  justify-items: center;
-  padding: 72rpx 0 44rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 40rpx 0 36rpx;
   text-align: center;
 }
-
-/* 原型成功对勾：绿色 #23a467 圆形徽标，直径 56px（112rpx） */
 .success-check {
-  display: grid;
+  display: flex;
   width: 112rpx;
   height: 112rpx;
-  place-items: center;
+  align-items: center;
+  justify-content: center;
   border-radius: 50%;
   background: #23a467;
-  color: #ffffff;
-  font-size: 52rpx;
-  font-weight: 700;
-  line-height: 1;
 }
-
 .success-title {
-  margin-top: 28rpx;
+  margin-top: 24rpx;
   color: #10233f;
   font-size: 40rpx;
-  font-weight: 800;
-  line-height: 1.3;
-}
-
-.success-subtitle {
-  margin-top: 12rpx;
-  color: #7c8796;
-  font-size: 24rpx;
-  line-height: 1.5;
-}
-
-.success-card {
-  padding: 28rpx;
-  border: 1rpx solid #e6ebf1;
-  border-radius: 16rpx;
-  background: #ffffff;
-}
-
-.success-card-title {
-  color: #10233f;
-  font-size: 28rpx;
   font-weight: 700;
   line-height: 1.4;
-  word-break: break-all;
 }
-
-.success-card-row {
-  margin-top: 12rpx;
-  color: #7c8796;
-  font-size: 22rpx;
-  line-height: 1.5;
+.success-subtitle {
+  margin-top: 10rpx;
+  color: #667386;
+  font-size: 26rpx;
+  line-height: 1.6;
 }
-
-.success-actions {
-  display: grid;
-  gap: 20rpx;
-  margin-top: 44rpx;
+.success-group-card {
+  padding: 28rpx;
+  border: 1rpx solid #dce6f0;
+  border-radius: 20rpx;
+  background: #eff5fb;
 }
-
-.success-action {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
+.success-group-title {
+  color: #10233f;
+  font-size: 30rpx;
+  font-weight: 700;
+}
+.success-group-unavailable {
+  display: flex;
+  align-items: flex-start;
+  gap: 14rpx;
+  margin: 24rpx 4rpx;
+  color: #667386;
+  font-size: 26rpx;
+  line-height: 1.7;
+}
+.success-group-unavailable text {
   min-width: 0;
-  margin: 0;
+  flex: 1;
+}
+.success-actions {
+  margin-top: 24rpx;
+}
+.success-actions-secondary {
+  display: flex;
+  align-items: center;
+  gap: 24rpx;
+}
+.success-action-item {
+  min-width: 0;
+  flex: 1;
+}
+.success-action-item + .success-action-item {
+  margin-top: 8rpx;
+}
+.success-actions-secondary .success-action-item {
+  margin-top: 0;
+}
+.success-page .journey-surface {
+  margin-bottom: 24rpx;
+}
+.group-join-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20rpx;
+  padding: 20rpx 28rpx;
+  text-align: left;
+  font-size: 32rpx;
+}
+.group-join-heading text {
+  min-width: 0;
+  flex: 1;
+}
+.group-join-links {
+  flex-wrap: nowrap;
+  gap: 16rpx;
+  margin-top: 8rpx;
+}
+.group-join-link {
+  min-width: 0;
+  flex: 1;
+}
+.group-join-state {
+  padding: 12rpx 0;
+  text-align: center;
+}
+.group-join-body {
+  padding-bottom: 20rpx;
 }

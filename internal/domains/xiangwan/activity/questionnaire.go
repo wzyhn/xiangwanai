@@ -29,8 +29,9 @@ const (
 var questionnaireCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 type QuestionnaireOption struct {
-	Code  string `json:"code"`
-	Label string `json:"label"`
+	Code       string `json:"code"`
+	Label      string `json:"label"`
+	AllowInput bool   `json:"allow_input,omitempty"`
 }
 
 type QuestionnaireField struct {
@@ -53,6 +54,8 @@ type QuestionnaireAnswer struct {
 }
 
 type SessionQuestionnaire struct {
+	Scope                  string
+	SeriesDefinitionID     *uuid.UUID
 	QuestionnaireVersionID uuid.UUID
 	InstanceID             uuid.UUID
 	SessionID              uuid.UUID
@@ -115,6 +118,10 @@ func CloneSessionQuestionnaire(
 	questionnaire SessionQuestionnaire,
 ) SessionQuestionnaire {
 	clone := questionnaire
+	if questionnaire.SeriesDefinitionID != nil {
+		id := *questionnaire.SeriesDefinitionID
+		clone.SeriesDefinitionID = &id
+	}
 	clone.Fields = make([]QuestionnaireField, len(questionnaire.Fields))
 	for index, field := range questionnaire.Fields {
 		clone.Fields[index] = field
@@ -270,23 +277,25 @@ func questionnaireChoiceAnswerViolations(
 	values []string,
 	fieldName string,
 ) []FactViolation {
-	allowed := make(map[string]struct{}, len(field.Options))
+	allowed := make(map[string]QuestionnaireOption, len(field.Options))
 	for _, option := range field.Options {
-		allowed[option.Code] = struct{}{}
+		allowed[option.Code] = option
 	}
 	seen := make(map[string]struct{}, len(values))
 	violations := make([]FactViolation, 0)
 	for _, value := range values {
-		if _, exists := allowed[value]; !exists {
+		code, input, hasInput := strings.Cut(value, ":")
+		option, exists := allowed[code]
+		if !exists || (option.AllowInput && (!hasInput || strings.TrimSpace(input) == "" || len([]rune(input)) > 200)) || (!option.AllowInput && hasInput) {
 			violations = append(violations, FactViolation{
 				Field: fieldName, Code: ViolationInvalidChoice,
 			})
-		} else if _, duplicate := seen[value]; duplicate {
+		} else if _, duplicate := seen[code]; duplicate {
 			violations = append(violations, FactViolation{
 				Field: fieldName, Code: ViolationDuplicate,
 			})
 		} else {
-			seen[value] = struct{}{}
+			seen[code] = struct{}{}
 		}
 	}
 	return violations
@@ -451,8 +460,15 @@ func questionnaireFieldShapeViolations(
 	}
 
 	seenOptions := make(map[string]struct{}, len(field.Options))
+	inputOptions := 0
 	for index, option := range field.Options {
 		optionPrefix := prefix + "options[" + strconv.Itoa(index) + "]."
+		if option.AllowInput {
+			inputOptions++
+			if field.Type == QuestionnaireFieldArea || inputOptions > 1 {
+				violations = append(violations, FactViolation{Field: optionPrefix + "allow_input", Code: ViolationInvalidChoice})
+			}
+		}
 		if !questionnaireCodePattern.MatchString(option.Code) {
 			violations = append(violations, FactViolation{
 				Field: optionPrefix + "code", Code: ViolationInvalidChoice,

@@ -2,10 +2,12 @@ package xiangwanadmin
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/payment"
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/people"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/refund"
 	"github.com/google/uuid"
 )
@@ -23,9 +25,17 @@ type SeriesPage struct {
 }
 
 type InstanceListItem struct {
+	PastEligible bool
 	Instance     activity.Instance
 	SeriesTitle  string
 	SessionCount int
+	Review       *InstanceReviewSummary
+}
+
+// InstanceReviewSummary contains publication facts, never draft body or media.
+type InstanceReviewSummary struct {
+	Status    string     `json:"status"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
 type InstancePage struct {
@@ -159,13 +169,15 @@ type ArchiveQuestionnaireTemplateCommand struct {
 }
 
 type ApplyQuestionnaireTemplateCommand struct {
-	ActorID         uuid.UUID
-	IdentityLinkID  uuid.UUID
-	OperationID     uuid.UUID
-	RequestID       string
-	TemplateID      uuid.UUID
-	InstanceID      uuid.UUID
-	ExpectedVersion int64
+	ActorID                   uuid.UUID
+	IdentityLinkID            uuid.UUID
+	OperationID               uuid.UUID
+	RequestID                 string
+	TemplateID                uuid.UUID
+	InstanceID                uuid.UUID
+	ExpectedVersion           int64
+	ExpectedTemplateVersion   *int64
+	ExpectedAssignmentVersion *int64
 }
 
 // QuestionnaireTemplateCatalog is optional on the legacy Catalog interface
@@ -221,15 +233,20 @@ type CreateSeriesCommand struct {
 	RequestID      string
 	Title          string
 	HomeVisible    bool
+	ActivityType   activity.ActivityType
 }
 
 type CreateInstanceCommand struct {
-	ActorID               uuid.UUID
-	IdentityLinkID        uuid.UUID
-	OperationID           uuid.UUID
-	RequestID             string
-	SeriesID              uuid.UUID
-	ExpectedSeriesVersion int64
+	RegistrationSettings       *activity.RegistrationSettings
+	GroupJoinImageURL          string
+	QuestionnaireConfiguration *QuestionnaireConfiguration
+	PreviousReviewInstanceID   *uuid.UUID
+	ActorID                    uuid.UUID
+	IdentityLinkID             uuid.UUID
+	OperationID                uuid.UUID
+	RequestID                  string
+	SeriesID                   uuid.UUID
+	ExpectedSeriesVersion      int64
 	// IssueNo is optional at the API boundary. Zero asks the server to allocate
 	// the next Series-scoped number under the Series row lock.
 	IssueNo       int
@@ -238,30 +255,39 @@ type CreateInstanceCommand struct {
 	QuickTagCodes []string
 	CoverImageURL string
 	DetailBlocks  []activity.DetailBlock
+	Leaders       []people.LeaderAssignment
 	// Non-zero only for POST /instances/:source_id/copies. The source is
 	// checked under the same transaction as the independent target creation.
-	SourceInstanceID                     uuid.UUID
-	ExpectedSourceVersion                int64
-	ExpectedSourcePresentationRevision   int64
-	ExpectedSourceQuestionnaireVersionID uuid.UUID
+	SourceInstanceID                             uuid.UUID
+	ExpectedSourceVersion                        int64
+	ExpectedSourcePresentationRevision           int64
+	ExpectedSourceQuestionnaireAssignmentVersion *int64
+	ExpectedSourceQuestionnaireVersionID         uuid.UUID
 }
 
-// UpdateInstanceCommand patches the presentational fields of one Instance.
+// UpdateInstanceCommand patches presentation and optionally reassigns a draft.
 // A nil pointer leaves the field untouched; a non-nil DetailBlocks replaces
 // the whole list (an empty slice clears it). The fence is the dedicated
 // presentation revision, not the operational version public review resources
-// pin: the revision advances only when cover_image_url or detail_blocks
-// actually change, so a cosmetic edit on a published/completed Instance never
-// invalidates its published review documents.
+// pin. A draft Series change also requires the operational Instance and target
+// Series versions; it advances both versions without rewriting public history.
+// Cosmetic edits on published/completed Instances preserve review versions.
 type UpdateInstanceCommand struct {
+	RegistrationSettings         *activity.RegistrationSettings
 	ActorID                      uuid.UUID
 	IdentityLinkID               uuid.UUID
 	OperationID                  uuid.UUID
 	RequestID                    string
 	InstanceID                   uuid.UUID
 	ExpectedPresentationRevision int64
+	Title                        *string
+	GroupJoinImageURL            *string
 	CoverImageURL                *string
 	DetailBlocks                 *[]activity.DetailBlock
+	// Series changes are operational edits, permitted only before publication.
+	SeriesID                *uuid.UUID
+	ExpectedInstanceVersion int64
+	ExpectedSeriesVersion   int64
 }
 
 type CreateSessionCommand struct {
@@ -576,6 +602,8 @@ type RegistrationFilter struct {
 }
 
 type RegistrationItem struct {
+	SessionStartAt      *time.Time
+	SessionEndAt        *time.Time
 	ID                  uuid.UUID
 	SeriesID            uuid.UUID
 	InstanceID          uuid.UUID
@@ -642,12 +670,13 @@ type RegistrationAnswerSummary struct {
 }
 
 type RegistrationAnswerSummaryFilter struct {
-	InstanceID     *uuid.UUID
-	SessionID      *uuid.UUID
-	RegistrationID *uuid.UUID
-	Page           int
-	PageSize       int
-	Format         string
+	ParticipationState string
+	InstanceID         *uuid.UUID
+	SessionID          *uuid.UUID
+	RegistrationID     *uuid.UUID
+	Page               int
+	PageSize           int
+	Format             string
 }
 
 type RegistrationAnswerSummaryPage struct {
@@ -664,8 +693,8 @@ type RegistrationAnswerCatalog interface {
 	ListRegistrationAnswerSummaries(context.Context, Principal, RegistrationAnswerSummaryFilter) (RegistrationAnswerSummaryPage, error)
 }
 
-// RegistrationAnswers are exposed only for an exact, purpose-bound and
-// audited operator read. List/export surfaces remain metadata-only.
+// RegistrationAnswers require an exact, purpose-bound and audited operator
+// read. Summary surfaces stay metadata-only; AnswerExportCatalog is separate.
 type RegistrationAnswerDetail struct {
 	FieldID                uuid.UUID
 	QuestionnaireVersionID uuid.UUID
@@ -684,6 +713,45 @@ type RegistrationAnswerDetailSet struct {
 	InstanceID     uuid.UUID
 	SessionID      uuid.UUID
 	Items          []RegistrationAnswerDetail
+}
+
+// RegistrationExport is one bounded repeatable-read snapshot of masked rows.
+// It never contains raw contacts or questionnaire answer values.
+const MaxRegistrationExportRows = 10000
+
+var ErrRegistrationExportTooLarge = errors.New("masked registration export selection exceeds limit")
+
+type RegistrationExport struct {
+	Items []RegistrationItem
+	Total int64
+	AsOf  time.Time
+}
+type RegistrationExportCatalog interface {
+	ExportRegistrations(context.Context, Principal, RegistrationFilter) (RegistrationExport, error)
+}
+
+// AnswerExportCatalog is separate from the metadata-only summary surface.
+// Every export requires a current activity-operator grant, an explicit purpose,
+// a consistent filtered snapshot and a content-free audit before delivery.
+type AnswerExportCatalog interface {
+	ExportRegistrationAnswers(context.Context, Principal, RegistrationFilter, string) (AnswerExport, error)
+}
+type AnswerExportRow struct {
+	RegistrationID                                      uuid.UUID
+	Name, InstanceTitle, SessionTitle, Question, Answer string
+}
+type AnswerExport struct {
+	Rows  []AnswerExportRow
+	Total int64
+	AsOf  time.Time
+}
+type RecordContact struct {
+	RegistrationID uuid.UUID `json:"registration_id"`
+	Name           string    `json:"name"`
+	Phone          string    `json:"phone"`
+}
+type RecordContactCatalog interface {
+	GetRecordContact(context.Context, Principal, string, uuid.UUID, string) (RecordContact, error)
 }
 
 type RegistrationAnswerDetailCatalog interface {
@@ -726,6 +794,8 @@ type RefundQueueFilter struct {
 }
 
 type RefundQueueItem struct {
+	ContactNameMasked     string
+	ContactPhoneMasked    string
 	CaseID                uuid.UUID
 	OrderID               uuid.UUID
 	RegistrationID        uuid.UUID
@@ -764,8 +834,11 @@ type RefundCaseEvent struct {
 }
 
 type RefundCaseDetail struct {
-	Case   RefundQueueItem
-	Events []RefundCaseEvent
+	Case                          RefundQueueItem
+	Events                        []RefundCaseEvent
+	ManualActionsAllowed          bool
+	CouponAdjustmentPending       bool
+	OriginalPaymentMerchantSuffix string
 }
 
 type RefundCaseCatalog interface {
@@ -784,6 +857,8 @@ type OrderListFilter struct {
 }
 
 type OrderListItem struct {
+	ContactNameMasked     string
+	ContactPhoneMasked    string
 	OrderID               uuid.UUID
 	RegistrationID        uuid.UUID
 	InstanceID            uuid.UUID
@@ -859,4 +934,33 @@ type Catalog interface {
 	ListRegistrations(context.Context, Principal, RegistrationFilter) (RegistrationPage, error)
 	GetRegistration(context.Context, Principal, uuid.UUID, string) (RegistrationDetail, error)
 	ListCheckinTargets(context.Context, Principal, int, int) (CheckinTargetPage, error)
+}
+
+// QuestionnaireConfiguration is an operator-owned immutable assignment command.
+type QuestionnaireConfiguration struct {
+	Inherit               bool                          `json:"inherit"`
+	ExpectedVersion       int64                         `json:"expected_version"`
+	ExpectedSeriesVersion int64                         `json:"expected_series_version"`
+	Enabled               bool                          `json:"enabled"`
+	Scope                 string                        `json:"scope"`
+	PrivacyPurpose        string                        `json:"privacy_purpose"`
+	PrivacyPolicyVersion  string                        `json:"privacy_policy_version"`
+	Fields                []activity.QuestionnaireField `json:"fields"`
+}
+type QuestionnaireSettings struct {
+	Version       int64
+	SeriesVersion int64
+	Enabled       bool
+	Scope         string
+	Questionnaire *InstanceQuestionnaire
+}
+type ConfigureQuestionnaireCommand struct {
+	ActorID, IdentityLinkID, OperationID, InstanceID uuid.UUID
+	RequestID                                        string
+	Configuration                                    QuestionnaireConfiguration
+}
+type ScopedQuestionnaireCatalog interface {
+	GetQuestionnaireSettings(context.Context, Principal, uuid.UUID) (QuestionnaireSettings, error)
+	GetSeriesQuestionnaireDefaults(context.Context, Principal, uuid.UUID) (QuestionnaireSettings, error)
+	ConfigureQuestionnaire(context.Context, ConfigureQuestionnaireCommand) (QuestionnaireSettings, error)
 }

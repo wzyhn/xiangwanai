@@ -59,3 +59,47 @@ test("People pagination de-duplicates stable profile cards", () => {
     ["one", "two", "three"],
   );
 });
+
+test("returning from a person reloads current publication without a duplicate first load", async () => {
+  let reads = 0;
+  const page = createPeoplePageDefinition({
+    getPeople: async () => ({
+      items: ++reads === 1 ? [{ people_id: PEOPLE_ID, display_name: "公开人物" }] : [],
+    }),
+  });
+  attachSetData(page);
+  page.onLoad();
+  page.onShow();
+  await flush();
+  assert.equal(reads, 1);
+  assert.equal(page.data.items.length, 1);
+  page.onHide?.();
+  page.onShow();
+  await flush();
+  assert.equal(reads, 2);
+  assert.equal(page.data.items.length, 0);
+  assert.ok(page.data.emptyMessage);
+});
+
+test("hidden people reads cannot restore withdrawn entries over the new foreground read", async () => {
+  let finish;
+  let reads = 0;
+  const page = createPeoplePageDefinition({
+    getPeople: () =>
+      ++reads === 1
+        ? new Promise((resolve) => {
+            finish = resolve;
+          })
+        : Promise.resolve({ items: [] }),
+  });
+  attachSetData(page);
+  page.onLoad();
+  page.onShow();
+  page.onHide?.();
+  page.onShow();
+  await flush();
+  finish({ items: [{ people_id: PEOPLE_ID, display_name: "已经撤下的人物" }] });
+  await flush();
+  assert.equal(page.data.items.length, 0);
+  assert.equal(page.data.loading, false);
+});

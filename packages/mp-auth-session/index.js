@@ -12,6 +12,7 @@ const {
 } = require("./lib/session");
 
 module.exports = {
+  normalizeApiOrigin: require("./lib/api-origin").normalizeApiOrigin,
   ACCESS_TOKEN_KEY,
   ACCESS_TOKEN_EXPIRES_AT_KEY,
   API_BASE_URL_KEY,

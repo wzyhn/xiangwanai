@@ -86,6 +86,9 @@ const (
 )
 
 type Submission struct {
+	// ServerPolicy permits an exact user-intent replay to retain the policy
+	// captured by the original operation. It is never accepted from HTTP input.
+	ServerPolicy         bool `json:"-"`
 	TenantID             uuid.UUID
 	PrincipalID          uuid.UUID
 	OperationKey         uuid.UUID

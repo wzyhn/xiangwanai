@@ -1,6 +1,7 @@
 package xiangwanapi
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"context"
 
 	"github.com/wzyhn/xiangwanai/internal/pkg/errx"
@@ -54,6 +55,7 @@ func (handler *PublicPoliciesHandler) GetPublicPolicies(c *gin.Context) {
 }
 
 type PublicPoliciesResponse struct {
+	PolicyTexts                     []activity.PublishedPolicy       `json:"policy_texts,omitempty"`
 	PublishedVersions               []PublicPolicyVersionResponse    `json:"published_versions"`
 	ManualRegistrationContactPolicy *PublicPolicyTextResponse        `json:"manual_registration_contact_policy,omitempty"`
 	CancellationPolicy              *PublicPolicyTextResponse        `json:"cancellation_policy,omitempty"`
@@ -71,6 +73,7 @@ type PublicPolicyTextResponse struct {
 }
 
 type PublicPolicyCapabilitiesResponse struct {
+	NewPaidRegistrationAvailable         bool `json:"new_paid_registration_available"`
 	PrivacyNoticeAvailable               bool `json:"privacy_notice_available"`
 	UserAgreementAvailable               bool `json:"user_agreement_available"`
 	PaidSelfServiceCancellationAvailable bool `json:"paid_self_service_cancellation_available"`
@@ -82,14 +85,16 @@ type PublicPolicyCapabilitiesResponse struct {
 
 func projectPublicPoliciesResponse(value PublicPolicies) PublicPoliciesResponse {
 	result := PublicPoliciesResponse{
+		PolicyTexts: value.PolicyTexts,
 		PublishedVersions: make(
 			[]PublicPolicyVersionResponse,
 			0,
 			len(value.PublishedVersions),
 		),
 		Capabilities: PublicPolicyCapabilitiesResponse{
-			PrivacyNoticeAvailable: value.Capabilities.PrivacyNoticeAvailable,
-			UserAgreementAvailable: value.Capabilities.UserAgreementAvailable,
+			NewPaidRegistrationAvailable: value.Capabilities.NewPaidRegistrationAvailable,
+			PrivacyNoticeAvailable:       value.Capabilities.PrivacyNoticeAvailable,
+			UserAgreementAvailable:       value.Capabilities.UserAgreementAvailable,
 			PaidSelfServiceCancellationAvailable: value.Capabilities.
 				PaidSelfServiceCancellationAvailable,
 			CustomerServiceAvailable: value.Capabilities.CustomerServiceAvailable,

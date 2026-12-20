@@ -15,7 +15,7 @@
 
 ## 本地开发
 
-需要 Go 1.25.13、Node.js 24 和 pnpm 10.8.0。
+需要 Go 1.26.11、Node.js 24 和 pnpm 10.8.0。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -25,9 +25,9 @@ go build ./cmd/xiangwan ./cmd/sqlmigrate
 pnpm --filter xiangwan-admin-web dev
 ```
 
-微信开发者工具导入 `apps/miniprogram-xiangwan`，执行“构建 npm”。运行配置以 `config/release.json` 为真相源，手工运行副本 `release.js` 必须逐字段一致。默认 API 为 `https://api.weconq.cn`；请使用自己的 AppID 和相应服务器配置，AppSecret 只放服务端。
+微信开发者工具导入 `apps/miniprogram-xiangwan`，执行“构建 npm”。运行配置以 `config/release.json` 为真相源，手工运行副本 `release.js` 必须逐字段一致。默认 API 为 `https://api.xiangwanai.cn`；请使用自己的 AppID 和相应服务器配置，AppSecret 只放服务端。
 
-开发者工具“构建 npm”会重写目录；每次构建后在仓库根依次执行 `node scripts/sync-miniprogram-workspace-packages.mjs` 和 `node scripts/sync-miniprogram-registry-packages.mjs`，恢复完整 workspace 包与 dayjs/tslib 子路径。
+开发者工具“构建 npm”会重写目录；每次构建后在仓库根依次执行 `pnpm sync:miniprogram-packages` 和 `node scripts/sync-miniprogram-registry-packages.mjs`，恢复完整 workspace 包、dayjs/tslib 子路径和离线图标。可运行 `node scripts/enforce-miniprogram-offline-icons.mjs --check --app xiangwan` 校验固定字体；日常安装只需要 Node，资产维护工具另见 `scripts/assets/tdesign-icons-0.4.2/README.md`，其中应用选择在本发行内使用 `--app xiangwan`。真机断网视觉仍需单独验证。
 
 ## 部署
 
@@ -37,7 +37,7 @@ pnpm --filter xiangwan-admin-web dev
 
 ## 协作与集成
 
-非程序员使用 AI 开发：从 [交接入门与可复制提示词](docs/handoff/README.md) 开始。安全约定见 [SECURITY.md](SECURITY.md)。
+非程序员使用 AI 开发可从[交接入门与可复制提示词](docs/handoff/README.md)开始。安全约定见 [SECURITY.md](SECURITY.md)。
 
 Fork 本仓库、创建功能分支并提交 PR，维护者检查后接受到 main。你无需访问平台私有仓库。产品源码的已接受改动可以通过限定目录映射生成私有集成 PR；共享依赖及发行支持文件在本仓库单独评审，不自动修改平台公共代码。冲突保留两边改动，由维护者处理。
 

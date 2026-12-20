@@ -1,115 +1,260 @@
 <view class="page registration-detail-page">
-  <view class="success-banner" wx:if="{{successMessage}}">{{successMessage}}</view>
-  <view class="state-panel" wx:if="{{loading && !detail}}"><t-loading theme="circular" size="40rpx" text="正在读取报名状态…" /></view>
-  <view class="state-panel state-error" wx:elif="{{errorMessage && !detail}}">
-    <view>{{errorMessage}}</view>
-    <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry">重新加载</t-button>
-  </view>
-
+  <view class="journey-notice" wx:if="{{successMessage}}">{{successMessage}}</view>
+  <view class="state-panel" wx:if="{{loading && !detail}}"
+    ><t-loading theme="circular" size="40rpx" text="正在读取预约…"
+  /></view>
+  <view class="state-panel state-error" wx:elif="{{errorMessage && !detail}}"
+    ><view>{{errorMessage}}</view
+    ><t-button block theme="primary" variant="text" bindtap="retry">重新加载</t-button></view
+  >
   <block wx:elif="{{detail}}">
-    <view class="status-strip" wx:if="{{loading}}">正在更新报名状态…</view>
-    <view class="state-panel state-error" wx:if="{{errorMessage}}">
-      <view>{{errorMessage}}</view>
-      <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry">重新加载</t-button>
+    <view class="list-refreshing" wx:if="{{loading}}"
+      ><t-loading theme="circular" size="28rpx" /><text>正在更新预约状态…</text></view
+    >
+    <view class="journey-notice journey-notice-alert" wx:if="{{errorMessage}}"
+      ><view>更新暂未完成，以下为上次加载的预约。{{errorMessage}}</view
+      ><t-button block theme="primary" variant="text" bindtap="retry">重新加载</t-button></view
+    >
+    <view class="journey-result journey-result-{{detail.state}}">
+      <view class="journey-result-eyebrow">预约状态</view
+      ><view class="journey-result-title">{{detail.stateLabel}}</view>
+      <view class="journey-caption" wx:if="{{detail.participationStatus === 'cancelled'}}"
+        >本次预约已取消，参与及签到资格已失效。</view
+      >
+      <view class="journey-caption" wx:elif="{{detail.paymentStatus === 'unknown'}}"
+        >支付结果确认中，请先查询结果，避免重复付款。</view
+      >
+      <view class="journey-caption" wx:elif="{{detail.canContinuePayment}}"
+        >完成付款后，报名才会确认。</view
+      >
+      <view
+        class="journey-caption"
+        wx:elif="{{detail.hasActiveAccess && detail.participationStatus === 'confirmed'}}"
+        >{{detail.checkinCredentialEligible ? '活动现场请出示下方签到凭证。' :
+        '请按活动时间安排参与。'}}</view
+      >
     </view>
-    <!-- 原型 .status-banner -->
-    <view class="status-banner">
-      <view class="state-tag">{{detail.stateLabel}}</view>
-      <view class="status-banner-title">{{detail.title}}</view>
-      <view class="status-banner-text" wx:if="{{detail.sessionTitle && detail.sessionTitle !== detail.title}}">场次：{{detail.sessionTitle}}</view>
-      <view class="status-banner-text">{{detail.startAt}} 至 {{detail.endAt}}</view>
-      <view class="status-banner-text" wx:if="{{detail.location}}">{{detail.location}}</view>
+    <view class="journey-notice journey-notice-alert" wx:if="{{cancellationOutcomeUnknown}}"
+      ><view>取消结果尚待确认，请先刷新预约状态。</view
+      ><t-button
+        block
+        theme="primary"
+        variant="text"
+        loading="{{loading}}"
+        disabled="{{loading}}"
+        bindtap="refreshCancellationStatus"
+        >刷新预约状态</t-button
+      ></view
+    >
+    <view class="journey-notice" wx:if="{{cancellationResult}}"
+      ><view>取消已生效</view
+      ><view class="journey-caption">参与资格和签到凭证已失效，名额已释放。</view
+      ><view class="journey-caption">生效时间 {{cancellationResult.cancelledAtText}}</view></view
+    >
+    <view
+      class="journey-notice journey-notice-alert"
+      wx:if="{{cancellationError || cancellationNotice}}"
+      >{{cancellationError || cancellationNotice}}</view
+    >
+    <view class="journey-surface journey-refund-surface" wx:if="{{detail.refund}}">
+      <view class="journey-heading">退款进度</view
+      ><view class="journey-money-row"
+        ><text>当前状态</text><text>{{detail.refund.statusLabel}}</text></view
+      >
+      <view class="journey-money-row"
+        ><text>申请退款</text><text>{{detail.refund.requestedRefundText}}</text></view
+      ><view class="journey-money-row"
+        ><text>成功退款</text
+        ><text class="journey-positive">{{detail.refund.successfulRefundText}}</text></view
+      >
+      <view class="journey-caption" wx:if="{{detail.refund.resolvedAt}}"
+        >处理完成 {{detail.refund.resolvedAt}}</view
+      ><view class="journey-caption" wx:elif="{{detail.refund.updatedAt}}"
+        >最近更新 {{detail.refund.updatedAt}}</view
+      >
+      <view
+        class="journey-caption"
+        wx:if="{{detail.refund.status === 'failed' || detail.refund.status === 'rejected'}}"
+        >如需核对退款处理，请联系活动方。</view
+      >
+      <t-cell
+        id="refund-customer-service"
+        title="客服与联系方式"
+        url="/pages/policies/index?section=customer_service"
+        arrow
+        hover
+        bordered="{{false}}"
+        custom-style="--td-cell-horizontal-padding: 0;"
+      />
     </view>
-
-    <!-- 签到凭证直接嵌入报名详情；首次进入会立即签发，离开页面才清除。 -->
-    <view class="checkin-preview" wx:if="{{detail.checkinCredentialEligible}}">
+    <view class="journey-surface">
+      <view class="journey-activity-title">{{detail.title}}</view
+      ><view class="journey-meta"
+        ><t-icon name="time" size="28rpx" color="#718093" /><text
+          >{{detail.scheduleText}}</text
+        ></view
+      >
+      <view class="journey-meta" wx:if="{{detail.location}}"
+        ><t-icon name="location" size="28rpx" color="#718093" /><view class="journey-meta-copy"
+          ><view>{{detail.location}}</view
+          ><view class="journey-caption" wx:if="{{detail.address}}">{{detail.address}}</view></view
+        ></view
+      >
+    </view>
+    <view
+      class="journey-surface checkin-preview"
+      wx:if="{{detail.checkinCredentialEligible && !cancelling && !cancellationOutcomeUnknown}}"
+    >
+      <view class="journey-heading">现场签到</view>
       <view class="qr-block qr-block-preview">
-        <view class="qr-shell">
-          <canvas type="2d" id="checkin-qr" canvas-id="checkin-qr" class="checkin-qr" width="260" height="260"></canvas>
-          <view class="qr-loading" wx:if="{{checkin.hasCredential && !checkin.qrReady && !checkin.qrDrawFailed}}">正在绘制二维码…</view>
-          <view class="qr-loading" wx:elif="{{checkin.loading}}">正在安全生成签到凭证…</view>
+        <view class="qr-shell" wx:if="{{(checkin.hasCredential || checkin.loading) && !checkin.qrDrawFailed}}">
+          <canvas
+            type="2d"
+            id="checkin-qr"
+            canvas-id="checkin-qr"
+            class="checkin-qr"
+            width="260"
+            height="260"
+          ></canvas>
+          <view class="qr-loading" wx:if="{{checkin.loading}}">
+            <t-loading theme="circular" text="正在生成签到凭证…" />
+          </view>
+          <view class="qr-loading" wx:elif="{{checkin.hasCredential && !checkin.qrReady}}">
+            <t-loading theme="circular" text="正在绘制二维码…" />
+          </view>
         </view>
-        <view class="qr-caption" wx:if="{{checkin.secondsRemaining > 0}}">动态凭证 · {{checkin.secondsRemaining}} 秒后失效</view>
-        <view class="qr-caption" wx:elif="{{checkin.expired}}">签到凭证已过期</view>
-        <view class="qr-note">活动现场请出示二维码，由工作人员扫码签到</view>
+        <view class="checkin-fallback" wx:if="{{checkin.qrDrawFailed}}">
+          <t-notice-bar visible theme="warning" content="{{checkin.noticeMessage}}" />
+        </view>
+        <view class="qr-caption" wx:if="{{checkin.secondsRemaining > 0}}"
+          >动态凭证 · {{checkin.secondsRemaining}} 秒后失效</view
+        ><view class="qr-caption" wx:elif="{{checkin.expired}}">签到凭证已过期，请重新生成</view>
+        <view class="qr-note" wx:if="{{checkin.qrReady}}">请由活动现场工作人员扫码签到</view>
         <view class="backup-panel" wx:if="{{checkin.hasCredential}}">
-          <view class="backup-label">无法扫码时出示备份码</view>
+          <view class="backup-label">{{checkin.qrDrawFailed ? '备份码' : '无法扫码时出示备份码'}}</view>
           <view class="backup-code">{{checkin.backupCode}}</view>
         </view>
-        <view class="status-strip" wx:if="{{checkin.errorMessage || checkin.noticeMessage}}">{{checkin.errorMessage || checkin.noticeMessage}}</view>
-        <t-button block theme="primary" shape="round" t-class="primary-button checkin-entry-button" wx:if="{{checkin.canRefresh}}" bindtap="refreshCredential">{{checkin.refreshButtonText}}</t-button>
+        <view class="journey-caption" wx:if="{{checkin.errorMessage || (checkin.noticeMessage && !checkin.qrDrawFailed)}}"
+          >{{checkin.errorMessage || checkin.noticeMessage}}</view
+        >
+        <t-button
+          block
+          theme="primary"
+          variant="light"
+          loading="{{checkin.loading}}"
+          disabled="{{!checkin.canRefresh || checkin.loading || cancelling || cancellationOutcomeUnknown}}"
+          bindtap="refreshCredential"
+          custom-style="width: 100%; height: 80rpx; margin: 24rpx 0 0; border-radius: 12rpx;"
+          >{{checkin.refreshButtonText}}</t-button
+        >
       </view>
     </view>
-
-    <view class="section-heading">报名信息</view>
-    <view class="detail-list">
-      <view class="detail-list-row" wx:if="{{detail.address}}"><text class="detail-list-key">详细地址</text><text class="detail-list-value">{{detail.address}}</text></view>
-      <view class="detail-list-row"><text class="detail-list-key">签到状态</text><text class="detail-list-value">{{detail.checkinText}}</text></view>
-      <view class="detail-list-row" wx:if="{{detail.contactName}}"><text class="detail-list-key">报名联系人</text><text class="detail-list-value">{{detail.contactName}}</text></view>
-      <view class="detail-list-row" wx:if="{{detail.contactPhoneMasked}}"><text class="detail-list-key">联系电话</text><text class="detail-list-value">{{detail.contactPhoneMasked}}</text></view>
+    <view class="journey-surface">
+      <view class="journey-heading">报名人</view
+      ><view class="journey-money-row" wx:if="{{detail.contactName}}"
+        ><text>姓名／昵称</text><text>{{detail.contactName}}</text></view
+      ><view class="journey-money-row" wx:if="{{detail.contactPhoneMasked}}"
+        ><text>联系电话</text><text>{{detail.contactPhoneMasked}}</text></view
+      ><view class="journey-money-row"
+        ><text>签到状态</text><text>{{detail.checkinText}}</text></view
+      >
     </view>
-
-    <block wx:if="{{detail.orderId}}">
-      <view class="section-heading">{{detail.canContinuePayment ? '待支付订单' : '关联订单'}}</view>
-
-      <t-button block theme="primary" shape="round" t-class="primary-button form-submit" loading="{{openingOrder}}" disabled="{{openingOrder || loading || cancelling || cancellationOutcomeUnknown}}" bindtap="openExistingOrder">{{detail.canContinuePayment ? '查看订单并继续支付' : '查看订单'}}</t-button>
-      <view class="form-error" wx:if="{{orderError}}">{{orderError}}</view>
-    </block>
-    <block wx:if="{{detail.paymentStatusText}}">
-      <view class="section-heading">支付状态</view>
-      <view class="content-text">{{detail.paymentStatusText}} · {{detail.paymentText}}</view>
-    </block>
-
-    <block wx:if="{{detail.refund}}">
-      <view class="section-heading">退款进度</view>
-      <view class="detail-list">
-        <view class="detail-list-row"><text class="detail-list-key">当前退款状态</text><text class="detail-list-value">{{detail.refund.statusLabel}}</text></view>
-        <view class="detail-list-row"><text class="detail-list-key">申请退款金额</text><text class="detail-list-value">{{detail.refund.requestedRefundText}}</text></view>
-        <view class="detail-list-row"><text class="detail-list-key">已成功退款</text><text class="detail-list-value detail-list-green">{{detail.refund.successfulRefundText}}</text></view>
-        <view class="detail-list-row" wx:if="{{detail.refund.resolvedAt}}"><text class="detail-list-key">处理完成时间</text><text class="detail-list-value">{{detail.refund.resolvedAt}}</text></view>
-      </view>
-      <view class="truth-note" wx:if="{{!detail.refund.resolvedAt && detail.refund.updatedAt}}">最近更新 {{detail.refund.updatedAt}}</view>
-    </block>
-
-    <block wx:if="{{detail.cancellation}}">
-      <view class="section-heading">取消记录</view>
-      <view class="content-text">{{detail.cancellation.at}} · {{detail.cancellation.reason || '原因以运营记录为准'}}</view>
-    </block>
-
-    <block wx:if="{{detail.couponAdjustment}}">
-      <view class="section-heading">优惠券处理</view>
-      <view class="content-text">{{detail.couponAdjustment.text}}</view>
-
-    </block>
-
-    <view class="status-strip" wx:if="{{cancellationResult}}">
-      <view>{{cancellationResult.title}} · {{cancellationResult.detail}}</view>
-      <view class="truth-note">生效时间 {{cancellationResult.cancelledAtText}}</view>
+    <view class="journey-surface">
+      <view class="journey-heading">费用与支付</view
+      ><view class="journey-money-row"
+        ><text>{{detail.orderId ? '订单金额' : '活动费用'}}</text
+        ><text>{{detail.paymentText}}</text></view
+      ><view class="journey-money-row" wx:if="{{detail.paymentStatusText}}"
+        ><text>支付状态</text><text>{{detail.paymentStatusText}}</text></view
+      >
+      <t-button
+        id="booking-order-link"
+        wx:if="{{detail.orderId}}"
+        block
+        theme="primary"
+        variant="text"
+        t-class="journey-row-button"
+        loading="{{openingOrder}}"
+        disabled="{{openingOrder || loading || cancelling || cancellationOutcomeUnknown}}"
+        bindtap="openExistingOrder"
+        custom-style="width: 100%; height: auto; min-height: 80rpx; padding: 20rpx 0 0; margin: 16rpx 0 0; border-top: 1rpx solid #edf1f6; border-radius: 0;"
+      >
+        <view class="journey-row-heading"
+          ><text>支付与退款详情</text><t-icon name="chevron-right" size="28rpx"
+        /></view> </t-button
+      ><view class="field-error" wx:if="{{orderError}}">{{orderError}}</view>
     </view>
-
-    <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="openPoliciesPage">查看取消与退款规则 ›</t-button>
-    <block wx:if="{{detail.canSelfCancel && !cancellationOutcomeUnknown}}">
-      <view class="section-heading">取消报名</view>
-      <view class="content-text">当前报名可以自助取消。取消后将无法继续参加或使用签到凭证。</view>
-      <view class="content-text" wx:if="{{detail.paymentStatus === 'paid_confirmed'}}">取消后按实付金额申请人工退款，可在本页查看处理进度。提交取消不代表退款已到账。</view>
-      <t-button block theme="danger" variant="outline" shape="round"
-        t-class="danger-button form-submit"
-        loading="{{cancelling}}"
-        disabled="{{cancelling}}"
-        bindtap="requestCancellation"
-      >{{cancelling ? '正在取消…' : '取消本次报名'}}</t-button>
-    </block>
-    <block wx:if="{{detail.cancellationPolicyRequired && !detail.canSelfCancel}}">
-      <view class="section-heading">取消报名</view>
-      <view class="content-text">这笔报名暂时无法在线取消。如需帮助，请联系活动方核对付款和优惠券情况。</view>
-    </block>
-    <view class="form-error" wx:if="{{cancellationError}}">{{cancellationError}}</view>
-    <view class="status-strip" wx:if="{{cancellationNotice}}">{{cancellationNotice}}</view>
-    <t-button block theme="default" variant="outline" shape="round"
-      t-class="secondary-button form-submit"
-      wx:if="{{cancellationOutcomeUnknown}}"
-      bindtap="refreshCancellationStatus"
-    >刷新报名状态</t-button>
-    <t-button block theme="default" variant="outline" shape="round" t-class="secondary-button form-submit back-home-button" bindtap="backToHome">返回活动首页</t-button>
+    <view class="journey-surface" wx:if="{{detail.cancellation || detail.couponAdjustment}}">
+      <view class="journey-heading">取消记录</view
+      ><view class="journey-caption" wx:if="{{detail.cancellation}}"
+        >{{detail.cancellation.at}} · {{detail.cancellation.reason || '原因以活动方记录为准'}}</view
+      ><view class="journey-caption" wx:if="{{detail.couponAdjustment}}"
+        >{{detail.couponAdjustment.text}}</view
+      >
+    </view>
+    <view class="journey-surface">
+      <t-cell
+        id="registration-cancellation-policy"
+        title="取消与退款规则"
+        url="/pages/policies/index?section=cancellation"
+        arrow
+        hover
+        bordered="{{false}}"
+        custom-style="--td-cell-horizontal-padding: 0;"
+      />
+      <block wx:if="{{detail.canSelfCancel && !cancellationOutcomeUnknown}}"
+        ><view class="journey-caption">取消后将无法继续参加本次活动，签到凭证同时失效。</view
+        ><view class="journey-caption" wx:if="{{detail.paymentStatus === 'paid_confirmed'}}"
+          >取消后按实付金额申请人工退款，提交取消不代表退款已到账。</view
+        >
+        <t-button
+          block
+          theme="danger"
+          variant="outline"
+          loading="{{cancelling}}"
+          disabled="{{loading || cancelling}}"
+          bindtap="requestCancellation"
+          custom-style="width: 100%; height: 80rpx; margin: 24rpx 0 0; border-radius: 12rpx;"
+          >{{cancelling ? '正在取消…' : '取消本次报名'}}</t-button
+        > </block
+      ><view
+        class="journey-caption"
+        wx:elif="{{detail.cancellationPolicyRequired && !detail.canSelfCancel}}"
+        >这笔报名暂时无法在线取消。如需帮助，请联系活动方核对付款和优惠券情况。</view
+      >
+    </view>
+    <t-button
+      block
+      theme="primary"
+      variant="text"
+      bindtap="backToHome"
+      custom-style="width: 100%; min-height: 80rpx; margin: 0;"
+      >返回活动首页</t-button
+    >
+    <block
+      wx:if="{{detail.orderId && (detail.canContinuePayment || detail.paymentStatus === 'unknown') && !cancellationOutcomeUnknown}}"
+      ><view class="form-footer-spacer"></view
+      ><view class="form-footer"
+        ><t-button
+          block
+          theme="primary"
+          loading="{{openingOrder}}"
+          disabled="{{openingOrder || loading || cancelling}}"
+          bindtap="openExistingOrder"
+          custom-style="width: 100%; height: 88rpx; margin: 0; border-radius: 16rpx;"
+          >{{detail.paymentStatus === 'unknown' ? '查询支付结果' : '继续支付'}}</t-button
+        ></view
+      ></block
+    >
   </block>
 </view>
+<t-dialog
+  visible="{{!!uiDialog}}"
+  title="{{uiDialog ? uiDialog.title : ''}}"
+  content="{{uiDialog ? uiDialog.content : ''}}"
+  confirm-btn="{{uiDialog.confirmButton}}"
+  cancel-btn="{{uiDialog.showCancel ? uiDialog.cancelText : null}}"
+  bindconfirm="confirmPageDialog"
+  bindcancel="cancelPageDialog"
+  bindclose="cancelPageDialog"
+/>

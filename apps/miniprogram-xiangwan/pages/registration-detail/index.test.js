@@ -7,8 +7,27 @@ const { createXiangwanApi } = require("../../services/xiangwan-api");
 const { createPoliciesPageDefinition } = require("../policies/index");
 const { findCancellationPolicy } = require("../../features/registration/model");
 
+const { resolvePageDialog } = require("../../utils/tdesign-feedback");
+
+function dialogHost() {
+  return {
+    data: {},
+    setData(changes) {
+      Object.assign(this.data, changes);
+    },
+  };
+}
+
 const REGISTRATION_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";
+
+function authenticatedApp(overrides = {}) {
+  return {
+    async ensureAuthenticated() {},
+    getXiangwanAuthBinding: () => ({ principalId: "owner", generation: 1 }),
+    ...overrides,
+  };
+}
 
 function cancellationFixture(overrides = {}) {
   return {
@@ -56,11 +75,14 @@ function detailResponse(cancellationAction = "unavailable", overrides = {}) {
 
 function pageHarness(api, confirmCancellation = async () => true) {
   const page = createRegistrationDetailPageDefinition(api, { confirmCancellation });
-  page.setData = (changes) => {
+  page.setData = (changes, callback) => {
     page.data = { ...page.data, ...changes };
+    if (callback) callback();
   };
   page._active = true;
   page._registrationId = REGISTRATION_ID;
+  const app = typeof getApp === "function" ? getApp() : null;
+  page._detailOwner = app && app.getXiangwanAuthBinding && app.getXiangwanAuthBinding();
   page.data.detail = {
     registrationId: REGISTRATION_ID,
     sessionId: SESSION_ID,
@@ -73,18 +95,11 @@ function pageHarness(api, confirmCancellation = async () => true) {
 }
 
 test("default cancellation confirmation states the immediate irreversible effects", async (t) => {
-  let modalOptions;
-  global.wx = {
-    showModal(options) {
-      modalOptions = options;
-      options.success({ confirm: true, cancel: false });
-    },
-  };
-  t.after(() => {
-    delete global.wx;
-  });
-
-  assert.equal(await defaultConfirmCancellation(), true);
+  const page = dialogHost();
+  const decision = defaultConfirmCancellation({}, page);
+  const modalOptions = page.data.uiDialog;
+  resolvePageDialog(page, true);
+  assert.equal(await decision, true);
   assert.equal(modalOptions.confirmText, "确认取消");
   assert.match(modalOptions.content, /参与资格、签到凭证和私密访问将立即失效/);
   assert.match(modalOptions.content, /名额会同步释放/);
@@ -105,21 +120,237 @@ function publishedCancellationPolicy() {
   };
 }
 
-test("paid cancellation confirmation explains manual refund rather than immediate arrival", async (t) => {
-  let options;
-  global.wx = {
-    showModal(value) {
-      options = value;
-      value.success({ confirm: true });
+test("a retained cancellation receipt does not roll back a subsequently resolved payment", async (t) => {
+  global.getApp = () => authenticatedApp();
+  t.after(() => {
+    delete global.getApp;
+  });
+  const orderId = "33333333-3333-4333-8333-333333333333";
+  const receipt = cancellationFixture({
+    policy_version: "cancel-v1",
+    order: { order_id: orderId, payment_status: "unknown", version: 2 },
+    next_action: "payment_confirmation_pending",
+  });
+  let latest = detailResponse("unavailable", {
+    registration: { order: { order_id: orderId, payment_status: "unknown", payable_cents: 8800 } },
+  });
+  const page = pageHarness({
+    async cancelRegistration() {
+      return receipt;
+    },
+    async getMyRegistrationDetail() {
+      return latest;
+    },
+  });
+  await page.requestCancellation();
+  const confirmedReceipt = page.data.cancellationResult;
+  latest = detailResponse("unavailable", {
+    registration: {
+      registration_version: 3,
+      state: "refund_processing",
+      order: { order_id: orderId, payment_status: "paid_confirmed", payable_cents: 8800 },
+      refund: {
+        refund_status: "pending_manual",
+        requested_refund_cents: 8800,
+        successful_refund_cents: 0,
+      },
+    },
+  });
+  await page.loadDetail();
+  assert.equal(page.data.detail.paymentStatus, "paid_confirmed");
+  assert.equal(page.data.detail.registrationVersion, 3);
+  assert.equal(page.data.detail.refund.status, "pending_manual");
+  assert.equal(page.data.detail.state, "refund_processing");
+  assert.equal(page.data.cancellationOutcomeUnknown, false);
+  assert.equal(page.data.cancellationNotice, "");
+  assert.equal(
+    page.data.cancellationResult,
+    confirmedReceipt,
+    "same-owner receipt remains a cancellation fence",
+  );
+  assert.doesNotMatch(page.data.successMessage, /支付确认中|退款处理中/);
+});
+
+test("a completed refund does not retain a current processing success banner", async (t) => {
+  global.getApp = () => authenticatedApp();
+  t.after(() => {
+    delete global.getApp;
+  });
+  const orderId = "33333333-3333-4333-8333-333333333333";
+  const page = pageHarness({
+    async cancelRegistration() {
+      return cancellationFixture({
+        policy_version: "cancel-v1",
+        order: { order_id: orderId, payment_status: "paid_confirmed", version: 2 },
+        refund: {
+          status: "pending_manual",
+          requested_refund_cents: 8800,
+          successful_refund_cents: 0,
+          updated_at: "2026-09-14T10:00:01Z",
+        },
+        next_action: "refund_processing",
+      });
+    },
+    async getMyRegistrationDetail() {
+      return detailResponse("unavailable", {
+        registration: {
+          state: "refunded",
+          order: { order_id: orderId, payment_status: "paid_confirmed", payable_cents: 8800 },
+          refund: {
+            refund_status: "refunded",
+            requested_refund_cents: 8800,
+            successful_refund_cents: 8800,
+          },
+        },
+      });
+    },
+  });
+  await page.requestCancellation();
+  assert.equal(page.data.detail.refund.status, "refunded");
+  assert.doesNotMatch(page.data.successMessage, /退款处理中/);
+  assert.equal(
+    page.data.cancellationResult.refund.status,
+    "pending_manual",
+    "historical receipt remains intact",
+  );
+});
+
+test("refresh during cancellation never restarts credential issuance", async (t) => {
+  global.getApp = () => authenticatedApp();
+  t.after(() => {
+    delete global.getApp;
+  });
+  let release;
+  let shows = 0;
+  let refreshes = 0;
+  const page = pageHarness({
+    cancelRegistration: () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    async getMyRegistrationDetail() {
+      return detailResponse("available");
+    },
+  });
+  page._checkinController = {
+    onShow() {
+      shows++;
+    },
+    onHide() {},
+    refreshCredential() {
+      refreshes++;
     },
   };
+  const pending = page.requestCancellation();
+  await flush();
+  assert.equal(page.data.cancelling, true);
+  await page.loadDetail();
+  page.refreshCredential();
+  // Finish the in-flight write even when a regression assertion fails.
+  release(cancellationFixture());
+  await pending;
+  assert.equal(shows, 0);
+  assert.equal(refreshes, 0);
+});
+
+test("credential refresh is denied while cancellation is unconfirmed or page is inactive", async (t) => {
+  global.getApp = () => authenticatedApp();
   t.after(() => {
-    delete global.wx;
+    delete global.getApp;
   });
-  assert.equal(
-    await defaultConfirmCancellation({ paymentStatus: "paid_confirmed", paymentText: "¥1.00" }),
-    true,
+  let refreshes = 0;
+  const page = pageHarness({});
+  page._checkinController = {
+    refreshCredential() {
+      refreshes++;
+    },
+  };
+  page.data.cancellationOutcomeUnknown = true;
+  page.refreshCredential();
+  page.data.cancellationOutcomeUnknown = false;
+  page._active = false;
+  page.refreshCredential();
+  page._active = true;
+  page.data.detail.checkinCredentialEligible = false;
+  page.refreshCredential();
+  assert.equal(refreshes, 0);
+  page.data.detail.checkinCredentialEligible = true;
+  page.refreshCredential();
+  assert.equal(refreshes, 1, "authoritative eligible state still supports normal refresh");
+});
+
+test("rejected cancellation resumes credentials only after the eligible authority refresh", async (t) => {
+  global.getApp = () => authenticatedApp();
+  t.after(() => {
+    delete global.getApp;
+  });
+  let shows = 0;
+  let hides = 0;
+  const page = pageHarness({
+    async cancelRegistration() {
+      throw { statusCode: 409 };
+    },
+    async getMyRegistrationDetail() {
+      return detailResponse("unavailable", {
+        registration: {
+          state: "registered",
+          participation_status: "confirmed",
+          has_active_access: true,
+        },
+        checkin_credential_eligible: true,
+      });
+    },
+  });
+  page._checkinController = {
+    onShow() {
+      shows++;
+    },
+    onHide() {
+      hides++;
+    },
+  };
+  await page.requestCancellation();
+  assert.equal(hides, 1);
+  assert.equal(page.data.cancelling, false);
+  assert.equal(page.data.detail.canSelfCancel, false);
+  assert.equal(shows, 1, "still-eligible attendance remains usable after a rejected cancellation");
+});
+
+test("an unresolved cancellation never resumes credentials when authority refresh fails", async (t) => {
+  global.getApp = () => authenticatedApp();
+  t.after(() => {
+    delete global.getApp;
+  });
+  let shows = 0;
+  const page = pageHarness({
+    async cancelRegistration() {
+      throw { statusCode: 503 };
+    },
+    async getMyRegistrationDetail() {
+      throw { statusCode: 503 };
+    },
+  });
+  page._checkinController = {
+    onShow() {
+      shows++;
+    },
+    onHide() {},
+  };
+  await page.requestCancellation();
+  assert.equal(page.data.cancellationOutcomeUnknown, true);
+  assert.equal(page.data.cancelling, false);
+  assert.equal(shows, 0);
+});
+
+test("paid cancellation confirmation explains manual refund rather than immediate arrival", async (t) => {
+  const page = dialogHost();
+  const decision = defaultConfirmCancellation(
+    { paymentStatus: "paid_confirmed", paymentText: "¥1.00" },
+    page,
   );
+  const options = page.data.uiDialog;
+  resolvePageDialog(page, true);
+  assert.equal(await decision, true);
   assert.match(options.content, /本次申请退款金额：¥1\.00/);
   assert.match(options.content, /按实付金额全额申请人工退款/);
   assert.match(options.content, /提交取消不代表退款已到账/);
@@ -163,7 +394,7 @@ test("policies page renders the authoritative cancellation and refund text", asy
 });
 
 test("paid detail shows server cancellation capability and published rules", async (t) => {
-  global.getApp = () => ({ async ensureAuthenticated() {} });
+  global.getApp = () => authenticatedApp();
   t.after(() => {
     delete global.getApp;
   });
@@ -185,7 +416,7 @@ test("paid detail shows server cancellation capability and published rules", asy
 });
 
 test("a global cancellation switch cannot override an ineligible paid registration", async (t) => {
-  global.getApp = () => ({ async ensureAuthenticated() {} });
+  global.getApp = () => authenticatedApp();
   t.after(() => {
     delete global.getApp;
   });
@@ -366,10 +597,11 @@ test("order read failures show a retryable message without rebuilding an order",
 
 test("registration detail refreshes from the server whenever it returns to the foreground", async (t) => {
   let calls = 0;
-  global.getApp = () => ({
-    consumeRegistrationReceipt: () => null,
-    async ensureAuthenticated() {},
-  });
+  global.getApp = () =>
+    authenticatedApp({
+      consumeRegistrationReceipt: () => null,
+      async ensureAuthenticated() {},
+    });
   t.after(() => {
     delete global.getApp;
   });
@@ -403,77 +635,83 @@ test("registration detail refreshes from the server whenever it returns to the f
   assert.equal(page.data.detail.state, "ended");
 });
 
-test("registration detail immediately renders an eligible credential and clears it on hide", async (t) => {
-  let issued = 0;
-  let rendered = 0;
-  let eligible = true;
-  global.getApp = () => ({ ensureAuthenticated: async () => true });
-  t.after(() => delete global.getApp);
-  const page = createRegistrationDetailPageDefinition(
-    {
-      async getMyRegistrationDetail() {
-        return detailResponse(eligible ? "available" : "unavailable");
+for (const qrReady of [true, false]) {
+  test(`registration detail handles an eligible credential with ${qrReady ? "working" : "unavailable"} QR drawing`, async (t) => {
+    let issued = 0;
+    let rendered = 0;
+    let completion;
+    let eligible = true;
+    global.getApp = () => authenticatedApp();
+    t.after(() => delete global.getApp);
+    const page = createRegistrationDetailPageDefinition(
+      {
+        async getMyRegistrationDetail() {
+          return detailResponse(eligible ? "available" : "unavailable");
+        },
+        async issueCheckinCredential(id) {
+          assert.equal(id, REGISTRATION_ID);
+          issued += 1;
+          return {
+            registration_id: REGISTRATION_ID,
+            session_id: SESSION_ID,
+            series_id: SESSION_ID,
+            instance_id: SESSION_ID,
+            credential_jti: SESSION_ID,
+            credential_epoch: 1,
+            qr_token: `xw1.${SESSION_ID}.${"A".repeat(43)}`,
+            backup_code: "0123-ABCD-EFGH",
+            issued_at: "2026-09-21T06:00:00Z",
+            expires_at: "2026-09-21T06:10:00Z",
+          };
+        },
       },
-      async issueCheckinCredential(id) {
-        assert.equal(id, REGISTRATION_ID);
-        issued += 1;
-        return {
-          registration_id: REGISTRATION_ID,
-          session_id: SESSION_ID,
-          series_id: SESSION_ID,
-          instance_id: SESSION_ID,
-          credential_jti: SESSION_ID,
-          credential_epoch: 1,
-          qr_token: `xw1.${SESSION_ID}.${"A".repeat(43)}`,
-          backup_code: "0123-ABCD-EFGH",
-          issued_at: "2026-09-21T06:00:00Z",
-          expires_at: "2026-09-21T06:10:00Z",
-        };
+      {
+        renderQr(_page, _token, done, _current, failed) {
+          rendered += 1;
+          completion = qrReady ? done : failed;
+        },
+        clearQr() {},
+        checkin: {
+          now: () => Date.parse("2026-09-21T06:00:00Z"),
+          setInterval: () => 1,
+          clearInterval() {},
+        },
       },
-    },
-    {
-      renderQr(_page, _token, done) {
-        rendered += 1;
-        done();
-      },
-      clearQr() {},
-      checkin: {
-        now: () => Date.parse("2026-09-21T06:00:00Z"),
-        setInterval: () => 1,
-        clearInterval() {},
-      },
-    },
-  );
-  page.setData = (changes, done) => {
-    page.data = { ...page.data, ...changes };
-    if (done) done();
-  };
-  page.onLoad({ registration_id: REGISTRATION_ID });
-  page.onShow();
-  await flush();
-  await flush();
-  assert.equal(issued, 1);
-  assert.equal(rendered, 1);
-  assert.equal(page.data.checkin.qrReady, true);
-  assert.equal(page.data.checkin.backupCode, "0123-ABCD-EFGH");
-  assert.equal(JSON.stringify(page.data).includes("xw1."), false);
-  await page.loadDetail();
-  assert.equal(issued, 1, "refreshing status must not rotate a usable credential");
-  page.onHide();
-  assert.equal(page.data.checkin.hasCredential, false);
-  assert.equal(page.data.checkin.backupCode, "");
-  eligible = false;
-  page.onShow();
-  await flush();
-  await flush();
-  assert.equal(issued, 1, "ineligible registration must not dispatch credential issuance");
-  page.onUnload();
-});
+    );
+    page.setData = (changes, done) => {
+      page.data = { ...page.data, ...changes };
+      if (done) done();
+    };
+    page.onLoad({ registration_id: REGISTRATION_ID });
+    page.onShow();
+    await flush();
+    await flush();
+    assert.equal(issued, 1);
+    assert.equal(rendered, 1);
+    completion();
+    assert.equal(page.data.checkin.qrReady, qrReady);
+    assert.equal(page.data.checkin.qrDrawFailed, !qrReady);
+    if (!qrReady) assert.match(page.data.checkin.noticeMessage, /备份码/);
+    assert.equal(page.data.checkin.backupCode, "0123-ABCD-EFGH");
+    assert.equal(JSON.stringify(page.data).includes("xw1."), false);
+    await page.loadDetail();
+    assert.equal(issued, 1, "refreshing status must not rotate a usable credential");
+    page.onHide();
+    assert.equal(page.data.checkin.hasCredential, false);
+    assert.equal(page.data.checkin.backupCode, "");
+    eligible = false;
+    page.onShow();
+    await flush();
+    await flush();
+    assert.equal(issued, 1, "ineligible registration must not dispatch credential issuance");
+    page.onUnload();
+  });
+}
 
 test("registration cancellation requires confirmation, submits once and reloads authority", async (t) => {
   let cancellationCalls = 0;
   let detailCalls = 0;
-  global.getApp = () => ({ ensureAuthenticated: async () => true });
+  global.getApp = () => authenticatedApp();
   t.after(() => {
     delete global.getApp;
   });
@@ -511,7 +749,7 @@ test("registration cancellation requires confirmation, submits once and reloads 
 test("paid cancellation stays closed when registration denies it and public rules cannot load", async (t) => {
   let confirmations = 0;
   let policyCalls = 0;
-  global.getApp = () => ({ ensureAuthenticated: async () => true });
+  global.getApp = () => authenticatedApp();
   t.after(() => {
     delete global.getApp;
   });
@@ -543,7 +781,7 @@ test("paid cancellation stays closed when registration denies it and public rule
 });
 
 test("a confirmed receipt keeps stale detail safe when authority refresh fails", async (t) => {
-  global.getApp = () => ({ ensureAuthenticated: async () => true });
+  global.getApp = () => authenticatedApp();
   t.after(() => {
     delete global.getApp;
   });
@@ -578,8 +816,47 @@ test("a confirmed receipt keeps stale detail safe when authority refresh fails",
   assert.equal(page.data.cancellationOutcomeUnknown, true);
 });
 
+test("a replayed cancellation accepts the completed partial refund from the current case", async (t) => {
+  global.getApp = () => authenticatedApp();
+  t.after(() => {
+    delete global.getApp;
+  });
+  const orderId = "33333333-3333-4333-8333-333333333333";
+  const refund = {
+    requested_refund_cents: 100,
+    successful_refund_cents: 50,
+    updated_at: "2026-09-14T10:01:00Z",
+  };
+  const page = pageHarness({
+    async cancelRegistration() {
+      return cancellationFixture({
+        policy_version: "cancel-v1",
+        order: { order_id: orderId, payment_status: "paid_confirmed", version: 3 },
+        refund: { ...refund, status: "refunded" },
+        next_action: "refund_completed",
+      });
+    },
+    async getMyRegistrationDetail() {
+      return detailResponse("unavailable", {
+        registration: {
+          state: "refunded",
+          order: { order_id: orderId, payment_status: "paid_confirmed", payable_cents: 100 },
+          refund: { ...refund, refund_status: "refunded" },
+        },
+      });
+    },
+  });
+  await page.requestCancellation();
+  assert.equal(page.data.cancellationResult?.nextAction, "refund_completed");
+  assert.match(page.data.cancellationResult.title, /已部分退款/);
+  assert.equal(page.data.detail.refund.successfulRefundText, "¥0.50");
+  assert.equal(page.data.detail.refund.requestedRefundText, "¥1.00");
+  assert.equal(page.data.cancellationOutcomeUnknown, false);
+  assert.equal(page.data.cancellationError, "");
+});
+
 test("a lagging authority response cannot reintroduce pre-cancellation access", async (t) => {
-  global.getApp = () => ({ ensureAuthenticated: async () => true });
+  global.getApp = () => authenticatedApp();
   t.after(() => {
     delete global.getApp;
   });
@@ -619,7 +896,9 @@ test("a lagging authority response cannot reintroduce pre-cancellation access", 
   assert.match(page.data.cancellationNotice, /尚未更新/);
 });
 
-test("declining cancellation leaves the registration untouched", async () => {
+test("declining cancellation leaves the registration untouched", async (t) => {
+  global.getApp = () => authenticatedApp();
+  t.after(() => delete global.getApp);
   let cancellationCalls = 0;
   const page = pageHarness(
     {
@@ -640,7 +919,7 @@ test("declining cancellation leaves the registration untouched", async () => {
 test("confirmation and command are both single-flight", async (t) => {
   let releaseConfirmation;
   let cancellationCalls = 0;
-  global.getApp = () => ({ ensureAuthenticated: async () => true });
+  global.getApp = () => authenticatedApp();
   t.after(() => {
     delete global.getApp;
   });
@@ -672,7 +951,7 @@ test("confirmation and command are both single-flight", async (t) => {
 test("unknown cancellation outcome blocks blind resubmission until authority refresh", async (t) => {
   let cancellationCalls = 0;
   let detailAvailable = false;
-  global.getApp = () => ({ ensureAuthenticated: async () => true });
+  global.getApp = () => authenticatedApp();
   t.after(() => {
     delete global.getApp;
   });
@@ -704,7 +983,7 @@ test("unknown cancellation outcome blocks blind resubmission until authority ref
 
 test("cancellation refresh prevents an older foreground response from restoring access", async (t) => {
   const detailResolvers = [];
-  global.getApp = () => ({ ensureAuthenticated: async () => true });
+  global.getApp = () => authenticatedApp();
   t.after(() => {
     delete global.getApp;
   });
@@ -739,7 +1018,7 @@ test("cancellation refresh prevents an older foreground response from restoring 
 });
 
 test("a cancellation conflict refreshes facts before another confirmation", async (t) => {
-  global.getApp = () => ({ ensureAuthenticated: async () => true });
+  global.getApp = () => authenticatedApp();
   t.after(() => {
     delete global.getApp;
   });
@@ -761,7 +1040,9 @@ test("a cancellation conflict refreshes facts before another confirmation", asyn
   assert.match(page.data.cancellationNotice, /已刷新/);
 });
 
-test("server eligibility and exact registration identity gate the destructive action", async () => {
+test("server eligibility and exact registration identity gate the destructive action", async (t) => {
+  global.getApp = () => authenticatedApp();
+  t.after(() => delete global.getApp);
   let confirmations = 0;
   const page = pageHarness({}, async () => {
     confirmations += 1;
@@ -778,4 +1059,410 @@ test("server eligibility and exact registration identity gate the destructive ac
   await page.requestCancellation();
 
   assert.equal(confirmations, 0);
+});
+
+function ownedRuntime(t) {
+  let owner = { principalId: "owner", generation: 1 };
+  const previous = global.getApp;
+  const app = authenticatedApp({ getXiangwanAuthBinding: () => owner });
+  global.getApp = () => app;
+  t.after(() => {
+    global.getApp = previous;
+  });
+  return {
+    app,
+    owner: () => owner,
+    changeOwner(value = { principalId: "other", generation: 2 }) {
+      owner = value;
+    },
+  };
+}
+
+test("destroyed registration detail ignores late cancellation success and failures", async (t) => {
+  for (const outcome of ["success", "unknown", "conflict", "forbidden"])
+    await t.test(outcome, async (t) => {
+      ownedRuntime(t);
+      let finish,
+        reject,
+        destroyed = false,
+        lateUpdates = 0,
+        reads = 0;
+      const page = pageHarness({
+        cancelRegistration: () =>
+          new Promise((resolve, fail) => {
+            finish = resolve;
+            reject = fail;
+          }),
+        async getMyRegistrationDetail() {
+          reads += 1;
+          return detailResponse("available");
+        },
+      });
+      const originalSetData = page.setData;
+      page.setData = (changes, callback) => {
+        if (destroyed) lateUpdates += 1;
+        originalSetData(changes, callback);
+      };
+      const cancellation = page.requestCancellation();
+      await flush();
+      page.onUnload();
+      destroyed = true;
+      if (outcome === "success") finish(cancellationFixture());
+      else
+        reject(
+          Object.assign(new Error("delayed failure"), {
+            statusCode: { unknown: 503, conflict: 409, forbidden: 403 }[outcome],
+          }),
+        );
+      await cancellation;
+      assert.equal(lateUpdates, 0, "an unloaded Page cannot receive setData");
+      assert.equal(reads, 0, "an unloaded Page cannot start cancellation reconciliation");
+      assert.equal(page.data.detail, null);
+      assert.equal(page.data.cancellationResult, null);
+      assert.equal(page.data.successMessage, "");
+      assert.equal(page._cancellationOperation, null);
+      assert.equal(page._detailOwner, null);
+    });
+});
+
+test("destroyed credential bridge cannot redraw or mutate a discarded controller", async (t) => {
+  ownedRuntime(t);
+  const page = createRegistrationDetailPageDefinition(
+    {
+      async getMyRegistrationDetail() {
+        return detailResponse();
+      },
+    },
+    {
+      clearQr() {},
+      checkin: { setInterval: () => 1, clearInterval() {} },
+    },
+  );
+  page.setData = (changes, callback) => {
+    page.data = { ...page.data, ...changes };
+    if (callback) callback();
+  };
+  page.onLoad({ registration_id: REGISTRATION_ID });
+  await flush();
+  const controller = page._checkinController;
+  page.onUnload();
+  const safeControllerData = JSON.stringify(controller.data);
+  let callbacks = 0;
+  page.setData = () => {
+    throw new Error("setData after unload");
+  };
+  assert.doesNotThrow(() =>
+    controller.setData({ backupCode: "late-secret", hasCredential: true }, () => {
+      callbacks += 1;
+    }),
+  );
+  assert.equal(JSON.stringify(controller.data), safeControllerData);
+  assert.equal(callbacks, 0);
+  assert.equal(page.data.detail, null);
+});
+
+test("unload while authenticating cannot submit cancellation or revive the old Page", async (t) => {
+  for (const rejected of [false, true])
+    await t.test(`rejected=${rejected}`, async (t) => {
+      const runtime = ownedRuntime(t);
+      let finish,
+        reject,
+        writes = 0;
+      runtime.app.ensureAuthenticated = () =>
+        new Promise((resolve, fail) => {
+          finish = resolve;
+          reject = fail;
+        });
+      const page = pageHarness({
+        async cancelRegistration() {
+          writes += 1;
+          return cancellationFixture();
+        },
+      });
+      const cancellation = page.requestCancellation();
+      await flush();
+      page.onUnload();
+      page.setData = () => {
+        throw new Error("destroyed Page was updated");
+      };
+      if (rejected) reject(new Error("late authentication failure"));
+      else finish();
+      await cancellation;
+      page.onShow();
+      page.onHide();
+      await page.loadDetail();
+      await page.openExistingOrder();
+      await page.requestCancellation();
+      assert.equal(writes, 0);
+      assert.equal(page._active, false);
+      assert.equal(page.data.detail, null);
+    });
+});
+
+test("returning under another account or auth generation clears all retained private content synchronously", async (t) => {
+  for (const nextOwner of [
+    { principalId: "other", generation: 2 },
+    { principalId: "owner", generation: 2 },
+  ])
+    await t.test(JSON.stringify(nextOwner), async (t) => {
+      const runtime = ownedRuntime(t);
+      let unavailable = false;
+      const page = pageHarness({
+        async getMyRegistrationDetail() {
+          if (unavailable) throw Object.assign(new Error("not found"), { statusCode: 404 });
+          return detailResponse("available");
+        },
+      });
+      await page.loadDetail();
+      page.data.cancellationResult = { title: "previous owner's receipt" };
+      page.data.successMessage = "previous owner's result";
+      page._cancellationReceiptOwner = runtime.owner();
+      page.data.checkin = { hasCredential: true, backupCode: "private-code" };
+      let cleared = 0;
+      page._checkinController = {
+        onHide() {
+          cleared += 1;
+          page.setData({ checkin: { hasCredential: false, backupCode: "" } });
+        },
+      };
+      unavailable = true;
+      runtime.changeOwner(nextOwner);
+      page.onShow();
+      assert.equal(page.data.detail, null);
+      assert.equal(page.data.cancellationResult, null);
+      assert.equal(page.data.successMessage, "");
+      assert.equal(page.data.checkin.backupCode, "");
+      assert.equal(cleared, 1);
+      await flush();
+      await flush();
+      assert.equal(
+        page.data.detail,
+        null,
+        "a failed current-owner refresh cannot revive old detail",
+      );
+      assert.match(page.data.errorMessage, /下线|不存在/);
+    });
+});
+
+test("a delayed detail response is discarded when authentication changes without a page transition", async (t) => {
+  const runtime = ownedRuntime(t);
+  let finish;
+  const page = pageHarness({
+    getMyRegistrationDetail: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  });
+  const read = page.loadDetail();
+  await flush();
+  runtime.changeOwner();
+  finish(detailResponse("available"));
+  await read;
+  assert.equal(page.data.detail, null);
+  assert.equal(page.data.cancellationResult, null);
+  assert.match(page.data.errorMessage, /登录状态已变化/);
+});
+
+test("cancellation confirmation and authentication cannot dispatch for a changed owner", async (t) => {
+  for (const boundary of ["confirmation", "authentication"])
+    await t.test(boundary, async (t) => {
+      const runtime = ownedRuntime(t);
+      let finish,
+        writes = 0;
+      const page = pageHarness(
+        {
+          async cancelRegistration() {
+            writes += 1;
+            return cancellationFixture();
+          },
+        },
+        boundary === "confirmation"
+          ? () =>
+              new Promise((resolve) => {
+                finish = resolve;
+              })
+          : async () => true,
+      );
+      if (boundary === "authentication")
+        runtime.app.ensureAuthenticated = () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          });
+      const cancellation = page.requestCancellation();
+      await flush();
+      runtime.changeOwner();
+      finish(true);
+      await cancellation;
+      assert.equal(writes, 0);
+      assert.equal(page.data.detail, null);
+      assert.equal(page.data.cancellationResult, null);
+      assert.equal(page.data.cancelling, false);
+    });
+});
+
+test("a delayed cancellation receipt cannot populate another authentication generation", async (t) => {
+  const runtime = ownedRuntime(t);
+  let finish;
+  const page = pageHarness({
+    cancelRegistration: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  });
+  const cancellation = page.requestCancellation();
+  await flush();
+  runtime.changeOwner({ principalId: "owner", generation: 2 });
+  finish(cancellationFixture());
+  await cancellation;
+  assert.equal(page.data.detail, null);
+  assert.equal(page.data.cancellationResult, null);
+  assert.equal(page.data.successMessage, "");
+  assert.equal(page.data.cancellationNotice, "");
+  assert.equal(page.data.cancelling, false);
+});
+
+test("hide and reshow keeps one same-owner cancellation and reconciles its exact receipt", async (t) => {
+  ownedRuntime(t);
+  let finish,
+    writes = 0,
+    cancelled = false;
+  const page = pageHarness({
+    cancelRegistration() {
+      writes += 1;
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    },
+    async getMyRegistrationDetail() {
+      return detailResponse(cancelled ? "unavailable" : "available");
+    },
+  });
+  const cancellation = page.requestCancellation();
+  await flush();
+  page.onHide();
+  page.onShow();
+  await flush();
+  await page.requestCancellation();
+  assert.equal(writes, 1);
+  assert.equal(page.data.cancelling, true);
+  cancelled = true;
+  finish(cancellationFixture());
+  await cancellation;
+  assert.equal(page.data.cancellationResult.registrationId, REGISTRATION_ID);
+  assert.equal(page.data.detail.participationStatus, "cancelled");
+  assert.equal(page.data.detail.canSelfCancel, false);
+  assert.equal(page.data.cancelling, false);
+  assert.equal(page.data.cancellationOutcomeUnknown, false);
+});
+
+test("a cancellation result lost while hidden remains blocked until the same owner's authority reload", async (t) => {
+  ownedRuntime(t);
+  let fail,
+    writes = 0;
+  const page = pageHarness({
+    cancelRegistration() {
+      writes += 1;
+      return new Promise((_resolve, reject) => {
+        fail = reject;
+      });
+    },
+    async getMyRegistrationDetail() {
+      return detailResponse("unavailable");
+    },
+  });
+  const cancellation = page.requestCancellation();
+  await flush();
+  page.onHide();
+  fail(Object.assign(new Error("receipt lost"), { statusCode: 503 }));
+  await cancellation;
+  assert.equal(page.data.cancelling, false);
+  assert.equal(page.data.cancellationOutcomeUnknown, true);
+  page.onShow();
+  await flush();
+  await flush();
+  assert.equal(page.data.cancellationOutcomeUnknown, false);
+  assert.equal(page.data.detail.participationStatus, "cancelled");
+  await page.requestCancellation();
+  assert.equal(writes, 1);
+});
+
+test("a confirmed receipt received while hidden survives a same-owner failed foreground refresh", async (t) => {
+  ownedRuntime(t);
+  let finish;
+  const page = pageHarness({
+    cancelRegistration: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    async getMyRegistrationDetail() {
+      throw new Error("offline");
+    },
+  });
+  const cancellation = page.requestCancellation();
+  await flush();
+  page.onHide();
+  finish(cancellationFixture({ registration_version: 3 }));
+  await cancellation;
+  assert.equal(page.data.cancellationResult.registrationVersion, 3);
+  assert.equal(page.data.detail.canSelfCancel, false);
+  assert.equal(page.data.cancelling, false);
+  page.onShow();
+  await flush();
+  await flush();
+  assert.equal(page.data.cancellationResult.registrationVersion, 3);
+  assert.equal(page.data.detail.participationStatus, "cancelled");
+  assert.equal(page.data.detail.hasActiveAccess, false);
+  assert.match(page.data.errorMessage, /加载失败/);
+});
+
+test("a delayed credential cannot draw or retain secrets after its detail owner changes", async (t) => {
+  const runtime = ownedRuntime(t);
+  let finish,
+    draws = 0;
+  const page = createRegistrationDetailPageDefinition(
+    {
+      async getMyRegistrationDetail() {
+        return detailResponse("available");
+      },
+      issueCheckinCredential: () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    },
+    {
+      renderQr() {
+        draws += 1;
+      },
+      clearQr() {},
+      checkin: {
+        now: () => Date.parse("2026-09-21T06:00:00Z"),
+        setInterval: () => 1,
+        clearInterval() {},
+      },
+    },
+  );
+  page.setData = (changes, callback) => {
+    page.data = { ...page.data, ...changes };
+    if (callback) callback();
+  };
+  t.after(() => page.onUnload());
+  page.onLoad({ registration_id: REGISTRATION_ID });
+  page.onShow();
+  await flush();
+  await flush();
+  assert.equal(typeof finish, "function");
+  runtime.changeOwner();
+  const credential = {
+    qr_token: "private-token",
+    backup_code: "private-code",
+  };
+  finish(credential);
+  await flush();
+  await flush();
+  assert.equal(draws, 0);
+  assert.equal(page.data.detail, null);
+  assert.equal(page.data.checkin.hasCredential, false);
+  assert.equal(page.data.checkin.backupCode, "");
+  assert.equal(credential.qr_token, "");
+  assert.equal(credential.backup_code, "");
 });

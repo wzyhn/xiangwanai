@@ -1,64 +1,212 @@
 <view class="page order-detail-page">
-  <view class="state-panel" wx:if="{{loading && !detail}}"><t-loading theme="circular" size="40rpx" text="正在读取订单…" /></view>
-  <view class="state-panel state-error" wx:elif="{{errorMessage && !detail}}">
-    <view>{{errorMessage}}</view>
-    <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry">重新加载</t-button>
+  <view class="state-panel" wx:if="{{loading && !detail}}"
+    ><t-loading theme="circular" size="40rpx" text="正在读取订单…"
+  /></view>
+  <view class="state-panel state-error" wx:elif="{{errorMessage && !detail}}"
+    ><view>{{errorMessage}}</view
+    ><t-button block theme="primary" variant="text" bindtap="retry">重新加载</t-button></view
+  >
+  <view class="order-notice" wx:if="{{resultNavigationMessage}}">
+    <t-notice-bar visible theme="warning" t-class="order-notice-panel" content="{{resultNavigationMessage}}" />
+    <t-button block theme="primary" variant="text" disabled="{{loading}}" bindtap="retry">重新打开</t-button>
   </view>
-
   <block wx:if="{{detail}}">
-    <!-- 原型 .status-banner -->
-    <view class="status-banner">
-      <view class="state-tag {{detail.order.stateTone === 'alert' ? 'state-alert' : detail.order.stateTone === 'warm' ? 'state-warm' : detail.order.stateTone === 'quiet' ? 'state-quiet' : ''}}">{{detail.order.stateLabel}}</view>
-      <view class="status-banner-title">{{detail.order.title}}</view>
-      <view class="status-banner-text" wx:if="{{detail.order.sessionTitle && detail.order.sessionTitle !== detail.order.title}}">场次：{{detail.order.sessionTitle}}</view>
-
+    <view class="list-refreshing" wx:if="{{loading}}"
+      ><t-loading theme="circular" size="28rpx" /><text>正在更新订单状态…</text></view
+    >
+    <view class="order-notice" wx:if="{{errorMessage}}">
+      <t-notice-bar
+        visible
+        theme="warning"
+        t-class="order-notice-panel"
+        content="更新暂未完成，以下为上次加载的订单。{{errorMessage}}"
+      />
+      <t-button block theme="primary" variant="text" bindtap="retry">重新加载</t-button>
     </view>
-
-    <view class="section-heading">订单结果</view>
-    <view class="content-text">{{detail.order.outcomeLabel}}</view>
-
-
-    <view class="section-heading">费用</view>
-    <view class="detail-list">
-      <view class="detail-list-row" wx:if="{{detail.order.hasDiscount}}"><text class="detail-list-key">原价</text><text class="detail-list-value">{{detail.order.originalPriceText}}</text></view>
-      <view class="detail-list-row" wx:if="{{detail.order.hasDiscount}}"><text class="detail-list-key">优惠</text><text class="detail-list-value detail-list-green">{{detail.order.discountText}}</text></view>
-      <view class="detail-list-row"><text class="detail-list-key">应付</text><text class="detail-list-value">{{detail.order.payableText}}</text></view>
-      <view class="detail-list-row" wx:if="{{detail.order.actualPaidText}}"><text class="detail-list-key">实付</text><text class="detail-list-value">{{detail.order.actualPaidText}}</text></view>
-      <view class="detail-list-row" wx:if="{{showMore && detail.order.paidAt}}"><text class="detail-list-key">支付时间</text><text class="detail-list-value">{{detail.order.paidAt}}</text></view>
-      <view class="detail-list-row" wx:if="{{showMore && detail.order.closedAt}}"><text class="detail-list-key">关单时间</text><text class="detail-list-value">{{detail.order.closedAt}}</text></view>
+    <view
+      class="journey-result journey-result-{{detail.order.refund ? detail.order.refund.status : detail.order.state}}"
+    >
+      <view class="journey-result-eyebrow">订单状态</view>
+      <view class="journey-result-title">{{detail.order.heroTitle}}</view>
+      <view class="journey-amount-label">{{detail.order.mainAmountLabel}}</view>
+      <view class="journey-main-amount">{{detail.order.mainAmountText}}</view>
+      <view class="journey-caption">{{detail.order.guidanceText}}</view>
+      <view class="journey-deadline" wx:if="{{detail.order.hasPaymentDeadline}}"
+        ><t-icon name="time" size="28rpx" /><text
+          >名额保留至 {{detail.order.holdExpiresAt}}</text
+        ></view
+      >
     </view>
-
-    <view class="form-error payment-notice" wx:if="{{detail.order.paymentNotice && !paymentMessage}}">{{detail.order.paymentNotice}}</view>
-    <view class="truth-note payment-result" wx:if="{{paymentMessage}}">{{paymentMessage}}</view>
-    <t-button block wx:if="{{detail.order.canPay}}" theme="primary" shape="round" t-class="form-submit" loading="{{paymentBusy}}" disabled="{{paymentBusy || loading || errorMessage}}" bindtap="startPayment">继续支付</t-button>
-    <t-button block wx:if="{{detail.order.paymentConfirmationPending || paymentNeedsQuery}}" theme="default" variant="outline" shape="round" t-class="secondary-button form-submit" loading="{{paymentBusy}}" disabled="{{paymentBusy}}" bindtap="verifyPayment">查询支付结果</t-button>
-
-    <view class="order-more-toggle" bindtap="toggleMore" aria-role="button" aria-expanded="{{showMore}}">{{showMore ? '收起订单信息' : '更多订单信息'}} <t-icon name="{{showMore ? 'chevron-up' : 'chevron-down'}}" size="28rpx" /></view>
-    <view class="truth-note" wx:if="{{showMore}}">支付状态：{{detail.order.paymentStatusLabel}} · 最近更新：{{detail.order.lastBusinessAt}}</view>
-    <view class="section-heading">活动时间</view>
-    <view class="detail-list">
-      <view class="detail-list-row"><text class="detail-list-key">开始</text><text class="detail-list-value">{{detail.order.startAt}}</text></view>
-      <view class="detail-list-row"><text class="detail-list-key">结束</text><text class="detail-list-value">{{detail.order.endAt}}</text></view>
-      <view class="detail-list-row" wx:if="{{showMore}}"><text class="detail-list-key">锁位状态</text><text class="detail-list-value">{{detail.order.holdStatusLabel}}</text></view>
-      <view class="detail-list-row" wx:if="{{detail.order.holdStatus === 'held'}}"><text class="detail-list-key">付款截止</text><text class="detail-list-value">{{detail.order.holdExpiresAt}}</text></view>
+    <view class="order-notice" wx:if="{{paymentMessage}}">
+      <t-notice-bar visible theme="info" t-class="order-notice-panel" content="{{paymentMessage}}" />
     </view>
-
-    <block wx:if="{{detail.order.refund}}">
-      <view class="section-heading">退款进度</view>
-      <view class="detail-list">
-        <view class="detail-list-row"><text class="detail-list-key">当前状态</text><text class="detail-list-value">{{detail.order.refund.statusLabel}}</text></view>
-        <view class="detail-list-row"><text class="detail-list-key">申请退款</text><text class="detail-list-value">{{detail.order.refund.requestedRefundText}}</text></view>
-        <view class="detail-list-row"><text class="detail-list-key">成功退款</text><text class="detail-list-value detail-list-green">{{detail.order.refund.successfulRefundText}}</text></view>
+    <view class="journey-surface journey-refund-surface" wx:if="{{detail.order.refund}}">
+      <view class="journey-heading">退款进度</view>
+      <t-cell title="当前状态" note="{{detail.order.refund.statusLabel}}" t-class="order-fact-cell" />
+      <t-cell
+        title="申请退款"
+        note="{{detail.order.refund.requestedRefundText}}"
+        t-class="order-fact-cell"
+      />
+      <t-cell
+        title="成功退款"
+        note="{{detail.order.refund.successfulRefundText}}"
+        t-class="order-fact-cell"
+        t-class-note="order-fact-positive"
+        bordered="{{false}}"
+      />
+      <view class="journey-caption" wx:if="{{detail.order.refund.resolvedAt}}"
+        >处理完成 {{detail.order.refund.resolvedAt}}</view
+      >
+      <view class="journey-caption" wx:elif="{{detail.order.refund.updatedAt}}"
+        >最近更新 {{detail.order.refund.updatedAt}}</view
+      >
+      <t-cell
+        id="refund-customer-service"
+        title="客服与联系方式"
+        url="/pages/policies/index?section=customer_service"
+        arrow
+        hover
+        bordered="{{false}}"
+        t-class="order-fact-cell"
+      />
+    </view>
+    <view class="journey-surface">
+      <view class="journey-activity-title">{{detail.order.title}}</view>
+      <view class="journey-meta"
+        ><t-icon name="time" size="28rpx" color="#718093" /><text
+          >{{detail.order.scheduleText}}</text
+        ></view
+      >
+      <view class="journey-caption">参与信息、地点与报名人资料可在预约详情查看。</view>
+    </view>
+    <view class="journey-surface">
+      <view class="journey-heading">费用明细</view>
+      <t-cell
+        wx:if="{{detail.order.hasDiscount}}"
+        title="原价"
+        note="{{detail.order.originalPriceText}}"
+        t-class="order-fact-cell"
+      />
+      <t-cell
+        wx:if="{{detail.order.hasDiscount}}"
+        title="优惠"
+        note="−{{detail.order.discountText}}"
+        t-class="order-fact-cell"
+        t-class-note="order-fact-positive"
+      />
+      <t-cell title="应付" note="{{detail.order.payableAmountText}}" t-class="order-fact-cell" />
+      <t-cell
+        wx:if="{{detail.order.actualPaidAmountText}}"
+        title="实付"
+        note="{{detail.order.actualPaidAmountText}}"
+        t-class="order-fact-cell"
+      />
+      <t-cell
+        title="支付状态"
+        note="{{detail.order.paymentStatusLabel}}"
+        t-class="order-fact-cell"
+        bordered="{{false}}"
+      />
+    </view>
+    <view class="journey-surface">
+      <t-button
+        id="order-more-toggle"
+        block
+        theme="primary"
+        variant="text"
+        t-class="journey-row-button"
+        bindtap="toggleMore"
+        aria-expanded="{{showMore}}"
+        custom-style="width: 100%; height: auto; padding: 0; margin: 0;"
+      >
+        <view class="journey-row-heading"
+          ><text>订单信息</text
+          ><t-icon name="{{showMore ? 'chevron-up' : 'chevron-down'}}" size="30rpx" color="#718093"
+        /></view>
+      </t-button>
+      <view class="order-more-content" wx:if="{{showMore}}">
+        <view class="journey-money-row"
+          ><text>订单号</text
+          ><text class="order-identifier" selectable>{{detail.order.orderId}}</text></view
+        >
+        <view class="journey-money-row" wx:if="{{detail.order.paidAt}}"
+          ><text>支付时间</text><text>{{detail.order.paidAt}}</text></view
+        >
+        <view class="journey-money-row" wx:if="{{detail.order.closedAt}}"
+          ><text>关单时间</text><text>{{detail.order.closedAt}}</text></view
+        >
+        <view class="journey-money-row"
+          ><text>名额状态</text><text>{{detail.order.holdStatusLabel}}</text></view
+        >
+        <view class="journey-money-row"
+          ><text>最近更新</text><text>{{detail.order.lastBusinessAt}}</text></view
+        >
       </view>
-      <view class="truth-note" wx:if="{{detail.order.refund.resolvedAt}}">完成时间 {{detail.order.refund.resolvedAt}}</view>
-      <view class="truth-note" wx:elif="{{detail.order.refund.updatedAt}}">最近更新 {{detail.order.refund.updatedAt}}</view>
-    </block>
-
-    <view class="state-panel state-error" wx:if="{{errorMessage}}">
-      <view>当前仍展示上次成功加载的订单：{{errorMessage}}</view>
-      <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry">重新加载</t-button>
     </view>
-    <t-button block theme="default" variant="outline" shape="round" t-class="secondary-button form-submit" bindtap="openRegistration">查看报名与取消选项</t-button>
-
+    <view class="form-footer-spacer"></view>
+    <view class="form-footer">
+      <t-button
+        id="order-continue-payment"
+        wx:if="{{detail.order.canPay && (prepayRetryAvailable || (!detail.order.paymentConfirmationPending && !paymentNeedsQuery && detail.order.paymentStatus !== 'unknown'))}}"
+        block
+        theme="primary"
+        loading="{{paymentBusy}}"
+        disabled="{{paymentBusy || loading || errorMessage}}"
+        bindtap="startPayment"
+        custom-style="width: 100%; height: 88rpx; margin: 0; border-radius: 16rpx;"
+        >{{prepayRetryAvailable ? '重试支付请求' : '继续支付'}}</t-button
+      >
+      <t-button
+        id="order-query-payment"
+        wx:elif="{{detail.order.paymentConfirmationPending || paymentNeedsQuery || detail.order.paymentStatus === 'unknown'}}"
+        block
+        theme="primary"
+        loading="{{paymentBusy}}"
+        disabled="{{paymentBusy || loading}}"
+        bindtap="verifyPayment"
+        custom-style="width: 100%; height: 88rpx; margin: 0; border-radius: 16rpx;"
+        >查询支付结果</t-button
+      >
+      <t-button
+        wx:else
+        id="order-open-registration"
+        block
+        theme="primary"
+        bindtap="openRegistration"
+        custom-style="width: 100%; height: 88rpx; margin: 0; border-radius: 16rpx;"
+        >{{detail.order.registrationActionLabel}}</t-button
+      >
+    </view>
+  </block>
+  <block wx:elif="{{freeRegistration}}">
+    <view class="journey-result"
+      ><view class="journey-result-eyebrow">活动费用</view
+      ><view class="journey-result-title">免费活动</view
+      ><view class="journey-caption">无需付款，参与状态请在预约详情查看。</view></view
+    >
+    <view class="journey-surface"
+      ><view class="journey-activity-title">{{freeRegistration.instance_title}}</view></view
+    >
+    <view class="form-footer-spacer"></view
+    ><view class="form-footer"
+      ><t-button
+        block
+        theme="primary"
+        bindtap="openRegistration"
+        custom-style="width: 100%; height: 88rpx; margin: 0; border-radius: 16rpx;"
+        >查看预约详情</t-button
+      ></view
+    >
   </block>
 </view>
+<t-dialog
+  visible="{{!!uiDialog}}"
+  title="{{uiDialog ? uiDialog.title : ''}}"
+  content="{{uiDialog ? uiDialog.content : ''}}"
+  confirm-btn="{{uiDialog.confirmButton}}"
+  cancel-btn="{{uiDialog.showCancel ? uiDialog.cancelText : null}}"
+  bindconfirm="confirmPageDialog"
+  bindcancel="cancelPageDialog"
+  bindclose="cancelPageDialog"
+/>

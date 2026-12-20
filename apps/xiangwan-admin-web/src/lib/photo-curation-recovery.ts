@@ -1,3 +1,5 @@
+import { clearOwnedRecoveryString, readOwnedRecoveryString, RecoveryOwnershipError, writeOwnedRecoveryString } from "./owned-recovery.ts";
+
 export type PendingPhotoCuration = {
   instanceId: string;
   relationId: string;
@@ -57,34 +59,28 @@ export function parsePendingPhotoCuration(
 export function readPendingPhotoCuration(
   instanceId: string,
   relationId: string,
+  owner: string,
 ): PendingPhotoCuration | null {
   if (typeof window === "undefined") return null;
   const key = photoCurationRecoveryKey(instanceId, relationId);
   try {
-    const raw = window.sessionStorage.getItem(key);
+    const raw = readOwnedRecoveryString(owner, key);
     if (!raw) return null;
     const pending = parsePendingPhotoCuration(JSON.parse(raw), instanceId, relationId);
-    if (!pending) window.sessionStorage.removeItem(key);
+    if (!pending) throw new RecoveryOwnershipError();
     return pending;
-  } catch {
-    try {
-      window.sessionStorage.removeItem(key);
-    } catch {
-      /* storage unavailable */
-    }
-    return null;
-  }
+  } catch (reason) { throw reason instanceof RecoveryOwnershipError ? reason : new RecoveryOwnershipError(); }
 }
 
-export function savePendingPhotoCuration(pending: PendingPhotoCuration): void {
+export function savePendingPhotoCuration(pending: PendingPhotoCuration, owner: string): void {
   const safe = parsePendingPhotoCuration(pending, pending.instanceId, pending.relationId);
   if (!safe) throw new Error("invalid photo curation recovery state");
-  window.sessionStorage.setItem(
+  writeOwnedRecoveryString(owner,
     photoCurationRecoveryKey(safe.instanceId, safe.relationId),
     JSON.stringify(safe),
   );
 }
 
-export function clearPendingPhotoCuration(instanceId: string, relationId: string): void {
-  window.sessionStorage.removeItem(photoCurationRecoveryKey(instanceId, relationId));
+export function clearPendingPhotoCuration(instanceId: string, relationId: string, owner: string): void {
+  clearOwnedRecoveryString(owner, photoCurationRecoveryKey(instanceId, relationId));
 }

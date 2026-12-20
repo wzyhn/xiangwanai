@@ -1,6 +1,7 @@
 package xiangwanapi
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	xiangwanadmin "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/admin"
 	"github.com/wzyhn/xiangwanai/internal/pkg/errx"
 	"github.com/wzyhn/xiangwanai/internal/pkg/response"
@@ -9,7 +10,7 @@ import (
 
 // UpdateSeries godoc
 // @Summary Update one Xiangwan activity Series
-// @Description ADMIN OP-KEY command. Patches long-lived Series title and/or homepage exposure with an expected-version fence. Existing Instance titles remain immutable snapshots.
+// @Description ADMIN OP-KEY command. Patches Series title, type and/or homepage exposure with an expected-version fence. Type is fixed once an Instance exists. Existing Instance names are not rewritten.
 // @Tags xiangwan-admin
 // @Accept json
 // @Produce json
@@ -47,7 +48,7 @@ func (handler *AdminCatalogHandler) UpdateSeries(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	if payload.Title == nil && payload.HomeVisible == nil {
+	if payload.Title == nil && payload.HomeVisible == nil && payload.ActivityType == nil {
 		writeError(c, errx.NewBadRequest("no Series field to update"))
 		return
 	}
@@ -57,6 +58,7 @@ func (handler *AdminCatalogHandler) UpdateSeries(c *gin.Context) {
 			OperationID: operationID, RequestID: adminRequestID(c),
 			SeriesID: seriesID, ExpectedVersion: payload.ExpectedVersion,
 			Title: payload.Title, HomeVisible: payload.HomeVisible,
+			ActivityType: payload.ActivityType,
 		},
 	)
 	if err != nil {
@@ -77,7 +79,8 @@ func (handler *AdminCatalogHandler) seriesManagement(c *gin.Context) (xiangwanad
 }
 
 type UpdateAdminSeriesRequest struct {
-	ExpectedVersion int64   `json:"expected_version"`
-	Title           *string `json:"title"`
-	HomeVisible     *bool   `json:"home_visible"`
+	ExpectedVersion int64                  `json:"expected_version"`
+	Title           *string                `json:"title"`
+	HomeVisible     *bool                  `json:"home_visible"`
+	ActivityType    *activity.ActivityType `json:"activity_type"`
 }

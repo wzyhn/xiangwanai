@@ -25,6 +25,155 @@ const SERIES_ID_2 = "99999999-9999-4999-8999-999999999999";
 const PEOPLE_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const APPLICATION_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
+test("managed type names hydrate direct activity links using stable codes", async () => {
+  const code = OPERATION_ID.replaceAll("-", "");
+  const calls = [];
+  const api = createXiangwanApi({
+    request: async (options) => {
+      calls.push(options);
+      return options.url.endsWith("/activity-types")
+        ? { items: [{ code, name: "城市共学" }] }
+        : {
+            series_id: SERIES_ID,
+            instance_id: INSTANCE_ID,
+            session_id: SESSION_ID,
+            activity_type: code,
+          };
+    },
+  });
+  const detail = await api.getSessionDetail(SESSION_ID);
+  assert.equal(detail.activity_type, code);
+  assert.equal(require("../utils/format").activityTypeLabel(code), "城市共学");
+  assert.equal(calls[1].authMode, "none");
+  assert.equal(calls[1].url, "/api/v1/xiangwan/activity-types");
+  await api.getSessionDetail(SESSION_ID);
+  assert.equal(calls.filter((item) => item.url.endsWith("/activity-types")).length, 1);
+  require("../utils/activity-types").setActivityTypeCatalogue([]);
+});
+
+test("catalogue outages do not block valid activity reads or trigger repeated immediate retries", async (t) => {
+  t.after(() => require("../utils/activity-types").setActivityTypeCatalogue([]));
+  const code = OPERATION_ID.replaceAll("-", "");
+  let failed = true,
+    catalogueReads = 0;
+  const api = createXiangwanApi({
+    request: async ({ url }) => {
+      if (url.endsWith("/activity-types")) {
+        catalogueReads++;
+        if (failed) throw Object.assign(new Error("temporary unavailable"), { statusCode: 503 });
+        return { items: [{ code, name: "城市共学" }] };
+      }
+      return {
+        series_id: SERIES_ID,
+        instance_id: INSTANCE_ID,
+        session_id: SESSION_ID,
+        activity_type: code,
+      };
+    },
+  });
+  await assert.rejects(api.getActivityTypes(true));
+  assert.equal((await api.getSessionDetail(SESSION_ID)).session_id, SESSION_ID);
+  assert.equal((await api.getSessionDetail(SESSION_ID)).session_id, SESSION_ID);
+  assert.equal(catalogueReads, 1);
+  failed = false;
+  await api.getActivityTypes(true);
+  assert.equal(require("../utils/format").activityTypeLabel(code), "城市共学");
+  await api.getSessionDetail(SESSION_ID);
+  assert.equal(catalogueReads, 2);
+});
+
+test("type catalogue rejects duplicate codes, invalid identities and blank names", async () => {
+  for (const items of [
+    [{ code: "unknown", name: "任意" }],
+    [{ code: "course", name: "" }],
+    [
+      { code: "course", name: "课程" },
+      { code: "course", name: "重复" },
+    ],
+  ]) {
+    const api = createXiangwanApi({ request: async () => ({ items }) });
+    await assert.rejects(api.getActivityTypes(), { code: "invalid_response" });
+  }
+});
+
+test("explicit catalogue refreshes share a follow-up and failed reads retain verified names", async (t) => {
+  t.after(() => require("../utils/activity-types").setActivityTypeCatalogue([]));
+  const requests = [];
+  const api = createXiangwanApi({
+    request: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+  });
+  const current = api.getActivityTypes(true);
+  const concurrentReads = Promise.allSettled([
+    api.getActivityTypes(true),
+    api.getActivityTypes(true),
+    api.getActivityTypes(),
+  ]);
+  assert.equal(requests.length, 1);
+  const currentFailure = assert.rejects(current, /first read failed/);
+  requests[0].reject(new Error("first read failed"));
+  await currentFailure;
+  assert.equal(requests.length, 2);
+
+  const items = [{ code: OPERATION_ID.replaceAll("-", ""), name: "城市共学" }];
+  requests[1].resolve({ items });
+  for (const result of await concurrentReads) {
+    assert.deepEqual(result, { status: "fulfilled", value: items });
+  }
+
+  const latestFailure = assert.rejects(api.getActivityTypes(true), /latest read failed/);
+  requests[2].reject(new Error("latest read failed"));
+  await latestFailure;
+  assert.deepEqual(await api.getActivityTypes(), items);
+  assert.equal(require("../utils/format").activityTypeLabel(items[0].code), items[0].name);
+  assert.equal(requests.length, 3);
+});
+
+test("direct links hydrate built-in type names exactly as configured by admin", async (t) => {
+  t.after(() => require("../utils/activity-types").setActivityTypeCatalogue([]));
+  const api = createXiangwanApi({
+    request: async ({ url }) =>
+      url.endsWith("/activity-types")
+        ? { items: [{ code: "special_event", name: "特别活动 · AI 交流" }] }
+        : {
+            series_id: SERIES_ID,
+            instance_id: INSTANCE_ID,
+            session_id: SESSION_ID,
+            activity_type: "special_event",
+          },
+  });
+  const detail = await api.getSessionDetail(SESSION_ID);
+  assert.equal(
+    require("../utils/format").activityTypeLabel(detail.activity_type),
+    "特别活动 · AI 交流",
+  );
+  assert.ok(
+    require("../features/catalog/model")
+      .projectSessionDetail(detail)
+      .tagItems.includes("#特别活动 · AI 交流"),
+  );
+});
+
+test("managed type missing from cache refreshes before projecting its name", async () => {
+  const code = OPERATION_ID.replaceAll("-", "");
+  let version = 0;
+  const api = createXiangwanApi({
+    request: async (options) =>
+      options.url.endsWith("/activity-types")
+        ? { items: ++version === 1 ? [] : [{ code, name: "新增类型" }] }
+        : {
+            series_id: SERIES_ID,
+            instance_id: INSTANCE_ID,
+            session_id: SESSION_ID,
+            activity_type: code,
+          },
+  });
+  await api.getActivityTypes();
+  await api.getSessionDetail(SESSION_ID);
+  assert.equal(version, 2);
+  assert.equal(require("../utils/format").activityTypeLabel(code), "新增类型");
+  require("../utils/activity-types").setActivityTypeCatalogue([]);
+});
+
 test("previous highlights preserve a selected Session and reject crossed identities", async () => {
   const result = {
     series_id: SERIES_ID,
@@ -240,12 +389,39 @@ test("home brand limits count Unicode code points instead of UTF-16 units", asyn
   await assert.rejects(() => api.getHomeSessions(), { code: "invalid_response" });
 });
 
+test("an optional brand image never prevents the published activities from loading", async () => {
+  const response = {
+    community_name: "享玩 AI",
+    brand_intro: "",
+    hero_mode: "image",
+    hero_eyebrow: "",
+    hero_subtitle: "",
+    hero_image_url: "",
+    hero_image_alt: "",
+    brand_status: "active",
+    brand_publication_version: 15,
+    brand_published_at: "2026-10-26T12:43:12Z",
+    available_quick_tags: [],
+    cards: [{ session_id: SESSION_ID }],
+  };
+  const api = createXiangwanApi({ request: async () => response });
+  assert.equal((await api.getHomeSessions()).cards[0].session_id, SESSION_ID);
+  response.hero_image_url = "https://assets.example.com/hero.jpg";
+  await assert.doesNotReject(() => api.getHomeSessions());
+  response.hero_image_alt = "活动现场";
+  await assert.doesNotReject(() => api.getHomeSessions());
+  response.hero_image_url = "http://assets.example.com/hero.jpg";
+  await assert.rejects(() => api.getHomeSessions(), { code: "invalid_response" });
+});
+
 test("every anonymous Xiangwan read explicitly strips stored credentials", async () => {
   const calls = [];
   const api = createXiangwanApi({
     request: async (options) => {
       calls.push(options);
       const { url } = options;
+      if (url === "/api/v1/xiangwan/activity-types")
+        return { items: [{ code: "course", name: "课程" }] };
       if (url === "/api/v1/xiangwan/home-sessions")
         return {
           community_name: "享玩 AI",
@@ -325,7 +501,7 @@ test("every anonymous Xiangwan read explicitly strips stored credentials", async
   await api.getPublicReview(INSTANCE_ID);
   await api.getPublicPolicies();
 
-  assert.equal(calls.length, 9);
+  assert.equal(calls.length, 10);
   assert.ok(calls.every((options) => options.authMode === "none"));
 });
 
@@ -435,6 +611,8 @@ test("past activities and review use exact public Instance routes", async () => 
   const api = createXiangwanApi({
     request: async (options) => {
       calls.push(options);
+      if (options.url.endsWith("/activity-types"))
+        return { items: [{ code: "course", name: "课程" }] };
       if (options.url.includes("past-activities")) {
         return {
           active_activity_type: "course",
@@ -495,8 +673,137 @@ test("past activities and review use exact public Instance routes", async () => 
       url: "/api/v1/xiangwan/past-activities?activity_type=course&limit=20",
       authMode: "none",
     },
+    { url: "/api/v1/xiangwan/activity-types", authMode: "none" },
     { url: `/api/v1/xiangwan/instances/${INSTANCE_ID}/review`, authMode: "none" },
   ]);
+});
+
+function publishedReviewWithBlock(block) {
+  return {
+    series_id: SERIES_ID,
+    series_title: "AI 课程",
+    successful_published_instance_count: 2,
+    historical_registration_count: 18,
+    instance_id: INSTANCE_ID,
+    instance_title: "第二期",
+    instance_status: "completed",
+    activity_type: "course",
+    publication_version: 2,
+    published_at: "2026-09-10T08:00:00Z",
+    completed_at: "2026-09-12T08:00:00Z",
+    content_blocks: [],
+    documents: [
+      {
+        ordered: true,
+        relation_id: REGISTRATION_ID,
+        scope: "instance_review",
+        blocks: [{ block_id: CREDENTIAL_JTI, availability: "available", ...block }],
+      },
+    ],
+    next_instance: { action: "unavailable", candidate_session_ids: [] },
+  };
+}
+
+test("published review accepts the admin editor's image, heading and video formats", async (t) => {
+  const mediaPath = `/api/v1/xiangwan/media/${REGISTRATION_ID}/${CREDENTIAL_JTI}/${ORDER_ID}`;
+  const blocks = [
+    ...["jpg", "png", "webp"].map((extension) => ({
+      type: "image",
+      external_url: `/api/v1/xiangwan/covers/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.${extension}`,
+    })),
+    { type: "image", external_url: "https://images.example.com/review.png" },
+    { type: "image", media_path: mediaPath },
+    { type: "heading", text: "精彩瞬间" },
+    { type: "text", text: "本期回顾" },
+    { type: "link", external_url: "https://feishu.cn/docx/review" },
+    {
+      type: "link",
+      video_channel: { finder_user_name: "sphExampleID", feed_id: "900719925474099312345" },
+    },
+    { type: "video", external_url: "https://media.example.com/review.mp4" },
+    { type: "video", media_path: mediaPath },
+    { type: "audio", media_path: mediaPath },
+    { type: "file", media_path: mediaPath },
+  ];
+  for (const [index, block] of blocks.entries()) {
+    await t.test(`${index + 1}: ${block.type}`, async () => {
+      const response = publishedReviewWithBlock(block);
+      const api = createXiangwanApi({
+        request: async ({ url }) =>
+          url.endsWith("/activity-types")
+            ? { items: [{ code: "course", name: "课程" }] }
+            : response,
+      });
+      assert.equal(await api.getPublicReview(INSTANCE_ID), response);
+    });
+  }
+});
+
+test("published review still rejects invalid image paths, headings and video identities", async (t) => {
+  const blocks = [
+    ...[
+      "/api/v1/xiangwan/covers/../secret.png",
+      "/api/v1/xiangwan/covers/%2e%2e/secret.png",
+      "/api/v1/xiangwan/covers/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg",
+      "/api/v1/xiangwan/covers/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png?redirect=https://evil.example",
+      "/api/v1/xiangwan/covers/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png#fragment",
+      "/api/v1/xiangwan/avatars/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png",
+      "//evil.example/review.png",
+      "http://images.example.com/review.png",
+    ].map((external_url) => ({ type: "image", external_url })),
+    { type: "heading", text: " " },
+    { type: "link", video_channel: { finder_user_name: "sphExampleID", feed_id: "" } },
+    { type: "link", video_channel: { finder_user_name: "sphExampleID", feed_id: 123 } },
+    { type: "link", video_channel: { finder_user_name: "sphExampleID", feed_id: "12\n3" } },
+    { type: "link", video_channel: { finder_user_name: "sphExampleID", feed_id: "123\n" } },
+    { type: "link", video_channel: { finder_user_name: "sphExampleID\n", feed_id: "123" } },
+    {
+      type: "link",
+      external_url: "https://feishu.cn/docx/review",
+      video_channel: { finder_user_name: "sphExampleID", feed_id: "123" },
+    },
+    {
+      type: "image",
+      external_url: "https://images.example.com/review.png",
+      video_channel: { finder_user_name: "sphExampleID", feed_id: "123" },
+    },
+    { type: "video", external_url: "/api/v1/xiangwan/covers/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png" },
+    { type: "audio", external_url: "https://media.example.com/review.mp3" },
+    { type: "unknown", availability: "unavailable" },
+  ];
+  for (const [index, block] of blocks.entries()) {
+    await t.test(`${index + 1}: ${block.type}`, async () => {
+      const api = createXiangwanApi({ request: async () => publishedReviewWithBlock(block) });
+      await assert.rejects(
+        api.getPublicReview(INSTANCE_ID),
+        (error) => error.invalidResponse === true,
+      );
+    });
+  }
+});
+
+test("public review accepts activity detail blocks saved by the current editor", async () => {
+  const response = publishedReviewWithBlock({ type: "text", text: "回顾正文" });
+  response.content_blocks = [
+    { type: "title", title: "独立标题" },
+    { type: "text", body: "无标题正文" },
+    { type: "text", title: "旧版标题", body: "旧版正文" },
+    {
+      type: "image",
+      images: [{ url: "/api/v1/xiangwan/covers/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png" }],
+    },
+    { type: "link", title: "活动资料", url: "https://example.com/guide?a=1" },
+  ];
+  const api = createXiangwanApi({
+    request: async ({ url }) =>
+      url.endsWith("/activity-types") ? { items: [{ code: "course", name: "课程" }] } : response,
+  });
+  assert.equal(await api.getPublicReview(INSTANCE_ID), response);
+
+  response.content_blocks = [
+    { type: "image", images: [{ url: "/api/v1/xiangwan/covers/../unpublished.png" }] },
+  ];
+  await assert.rejects(api.getPublicReview(INSTANCE_ID), (error) => error.invalidResponse === true);
 });
 
 test("Instance Session collection never invents a default choice", async () => {
@@ -614,6 +921,8 @@ test("owner coupon and favorite reads validate exact PostgreSQL projections", as
   const api = createXiangwanApi({
     request: async (options) => {
       calls.push(options);
+      if (options.url.endsWith("/activity-types"))
+        return { items: [{ code: "ai_roundtable", name: "AI 圆桌派" }] };
       if (options.url.includes("/coupons")) {
         return {
           active_state: "available",
@@ -635,6 +944,7 @@ test("owner coupon and favorite reads validate exact PostgreSQL projections", as
 
   assert.deepEqual(calls, [
     { url: "/api/v1/xiangwan/me/coupons?state=available&limit=20" },
+    { url: "/api/v1/xiangwan/activity-types", authMode: "none" },
     { url: "/api/v1/xiangwan/me/favorites?limit=20" },
   ]);
 });
@@ -1259,4 +1569,170 @@ test("questionnaire prefill is owner-routed and rejects crossed session response
   assert.equal(url, "/api/v1/xiangwan/me/questionnaire-prefill/" + SESSION_ID);
   result.session_id = REGISTRATION_ID;
   await assert.rejects(api.getQuestionnairePrefill(SESSION_ID));
+});
+
+test("registration preview sends no contacts or answers and validates server amounts", async () => {
+  let sent;
+  const payload = {
+    instance_publication_version: 1,
+    price_cents: 990,
+    privacy_policy_version: "privacy-v1",
+    contact: { name: "私密昵称", phone_e164: "+8613812345678", policy_version: "contact-v1" },
+    questionnaire_version_id: null,
+    answers: [],
+  };
+  const quote = {
+    session_id: SESSION_ID,
+    instance_publication_version: 1,
+    questionnaire_version_id: null,
+    coupon_id: null,
+    original_price_cents: 990,
+    discount_cents: 0,
+    payable_cents: 990,
+    currency: "CNY",
+    quoted_at: "2026-10-07T00:00:00Z",
+    expires_at: "2026-10-07T00:01:00Z",
+  };
+  const api = createXiangwanApi({
+    request: async (req) => {
+      sent = req;
+      return { ...quote };
+    },
+  });
+  await api.previewRegistration(SESSION_ID, payload);
+  assert.equal(sent.method, "POST");
+  assert.equal(sent.data.contact, undefined);
+  assert.equal(sent.data.answers, undefined);
+  assert.match(sent.url, /me\/registration-preview/);
+  for (const mutation of [
+    { payable_cents: 1 },
+    { discount_cents: 1000 },
+    { coupon_id: COUPON_ID },
+    { questionnaire_version_id: COUPON_ID },
+    { currency: "USD" },
+    { session_id: REGISTRATION_ID },
+  ]) {
+    const invalid = createXiangwanApi({ request: async () => ({ ...quote, ...mutation }) });
+    await assert.rejects(invalid.previewRegistration(SESSION_ID, payload));
+  }
+});
+
+test("list pages can read validated feeds without waiting for catalogue hydration", async () => {
+  const home = {
+    community_name: "享玩 AI",
+    brand_intro: "",
+    hero_mode: "text",
+    hero_eyebrow: "",
+    hero_subtitle: "",
+    hero_image_url: "",
+    hero_image_alt: "",
+    brand_status: "active",
+    brand_publication_version: 1,
+    brand_published_at: "2026-10-26T12:43:12Z",
+    available_quick_tags: [],
+    cards: [{ session_id: SESSION_ID, activity_type: "course" }],
+  };
+  const past = {
+    active_activity_type: "all",
+    items: [
+      {
+        series_id: SERIES_ID,
+        instance_id: INSTANCE_ID,
+        series_title: "系列",
+        instance_title: "第一期",
+        activity_type: "course",
+        instance_status: "completed",
+        successful_published_instance_count: 1,
+        historical_registration_count: 5,
+        publication_version: 1,
+        published_at: "2026-09-10T08:00:00Z",
+        completed_at: "2026-09-12T08:00:00Z",
+      },
+    ],
+  };
+  const calls = [];
+  const api = createXiangwanApi({
+    request: async ({ url }) => {
+      calls.push(url);
+      assert.ok(!url.endsWith("/activity-types"), "the page owns its independent catalogue read");
+      return url.endsWith("/home-sessions") ? home : past;
+    },
+  });
+  assert.equal((await api.getHomeSessions({}, { hydrateTypes: false })).cards.length, 1);
+  assert.equal((await api.getPastActivities({}, { hydrateTypes: false })).items.length, 1);
+  assert.equal(calls.length, 2);
+  home.cards[0].session_id = "invalid";
+  past.items[0].instance_id = "invalid";
+  await assert.rejects(() => api.getHomeSessions({}, { hydrateTypes: false }), {
+    code: "invalid_response",
+  });
+  await assert.rejects(() => api.getPastActivities({}, { hydrateTypes: false }), {
+    code: "invalid_response",
+  });
+});
+
+test("completion counters validate independently from publication counters", async () => {
+  let count = 0;
+  const api = createXiangwanApi({
+    request: async ({ url }) => {
+      if (url.endsWith("/activity-types")) return { items: [] };
+      if (url.includes("/sessions/"))
+        return {
+          series_id: SERIES_ID,
+          instance_id: INSTANCE_ID,
+          session_id: SESSION_ID,
+          completed_instance_count: count,
+        };
+      const item = {
+        ...publishedReviewWithBlock({ type: "text", text: "回顾" }),
+        completed_instance_count: count,
+      };
+      return url.includes("/past-activities")
+        ? { items: [item], active_activity_type: "all" }
+        : item;
+    },
+  });
+  assert.equal((await api.getSessionDetail(SESSION_ID)).completed_instance_count, 0);
+  for (const value of [-1, 1.2, "2", null]) {
+    count = value;
+    await assert.rejects(api.getSessionDetail(SESSION_ID));
+    await assert.rejects(api.getPublicReview(INSTANCE_ID));
+    await assert.rejects(api.getPastActivities());
+  }
+  count = 0;
+  await assert.rejects(api.getPublicReview(INSTANCE_ID));
+  await assert.rejects(api.getPastActivities());
+  count = 1;
+  assert.equal((await api.getPublicReview(INSTANCE_ID)).completed_instance_count, 1);
+  assert.equal((await api.getPastActivities()).items[0].completed_instance_count, 1);
+});
+
+test("payment query sends only bounded cashier diagnostics and retains its empty body", async () => {
+  const calls = [];
+  const api = createXiangwanApi({
+    request: async (options) => {
+      calls.push(options);
+      return {
+        order_id: ORDER_ID,
+        payment_status: "pending",
+        query_status: "pending",
+        confirmation_pending: true,
+        retry_payment_allowed: false,
+        next_action: "retry_payment_query",
+      };
+    },
+  });
+  await api.queryWeChatPayment(ORDER_ID, {
+    failureReason: "permission",
+    errno: 102,
+    errCode: "raw-provider-message",
+  });
+  await api.queryWeChatPayment(ORDER_ID, { failureReason: "private-sdk-error", errno: 123 });
+  assert.equal(calls[0].data, undefined);
+  assert.deepEqual(calls[0].header, {
+    "Content-Type": "",
+    "X-Xiangwan-Cashier-Result": "permission",
+    "X-Xiangwan-Cashier-Errno": "102",
+  });
+  assert.deepEqual(calls[1].header, { "Content-Type": "" });
 });

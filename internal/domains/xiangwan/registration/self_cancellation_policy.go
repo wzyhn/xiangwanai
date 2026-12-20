@@ -1,6 +1,7 @@
 package registration
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"context"
 	"errors"
 	"regexp"
@@ -77,7 +78,7 @@ func (policy *fixedSelfCancellationPolicy) EvaluateSelfCancellation(
 	}
 	return EvaluateSelfCancellationCutoff(
 		input,
-		policy.version,
+		activity.CurrentPolicyVersion(ctx, "cancellation", policy.version),
 		policy.cutoff,
 	)
 }

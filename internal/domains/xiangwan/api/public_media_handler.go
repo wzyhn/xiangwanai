@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"time"
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/resource"
 	"github.com/wzyhn/xiangwanai/internal/pkg/errx"
@@ -84,13 +82,7 @@ func (handler *PublicMediaHandler) GetPublicMedia(c *gin.Context) {
 
 	c.Header("Content-Type", media.Grant.MIME)
 	c.Header("Content-Disposition", publicMediaDisposition(media.Grant.BlockType))
-	http.ServeContent(
-		c.Writer,
-		c.Request,
-		"",
-		time.Time{},
-		media.Object,
-	)
+	serveMediaContent(c, "", media.Object)
 }
 
 func PublicMediaPath(

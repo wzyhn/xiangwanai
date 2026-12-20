@@ -1,5 +1,15 @@
 {
   "navigationBarTitleText": "往期活动",
   "enablePullDownRefresh": true,
-  "onReachBottomDistance": 120
+  "onReachBottomDistance": 120,
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-tab-panel": "/miniprogram_npm/tdesign-miniprogram/tab-panel/tab-panel",
+    "t-tag": "/miniprogram_npm/tdesign-miniprogram/tag/tag",
+    "t-tabs": "/miniprogram_npm/tdesign-miniprogram/tabs/tabs",
+    "t-empty": "/miniprogram_npm/tdesign-miniprogram/empty/empty",
+    "t-icon": "/miniprogram_npm/tdesign-miniprogram/icon/icon",
+    "t-image": "/miniprogram_npm/tdesign-miniprogram/image/image"
+  }
 }

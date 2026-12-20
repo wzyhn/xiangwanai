@@ -120,122 +120,7 @@ func (catalog *Catalog) PublishInstanceQuestionnaire(
 		return receipt.Value, nil
 	}
 
-	var status activity.InstanceStatus
-	err = tx.QueryRowContext(ctx, `
-SELECT status
-FROM xiangwan_activity_instances
-WHERE tenant_id = $1 AND id = $2
-FOR UPDATE
-`, catalog.tenantID, command.InstanceID).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return xiangwanadmin.InstanceQuestionnaire{}, xiangwanadmin.ErrTargetNotFound
-	}
-	if err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf(
-			"lock admin Instance for questionnaire: %w", err,
-		)
-	}
-	switch status {
-	case activity.InstanceStatusDraft,
-		activity.InstanceStatusPendingPublish,
-		activity.InstanceStatusPublished:
-	default:
-		return xiangwanadmin.InstanceQuestionnaire{}, xiangwanadmin.ErrVersionConflict
-	}
-
-	var version int64
-	if err := tx.QueryRowContext(ctx, `
-SELECT COALESCE(MAX(version), 0) + 1
-FROM xiangwan_questionnaire_versions
-WHERE tenant_id = $1 AND instance_id = $2
-`, catalog.tenantID, command.InstanceID).Scan(&version); err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf(
-			"next admin questionnaire version: %w", err,
-		)
-	}
-	now := catalog.now().UTC()
-	questionnaireVersionID := uuid.New()
-	fields := make([]activity.QuestionnaireField, len(command.Fields))
-	copy(fields, command.Fields)
-	for index := range fields {
-		fields[index].FieldID = uuid.New()
-		fields[index].SortOrder = index
-	}
-	candidate := activity.SessionQuestionnaire{
-		QuestionnaireVersionID: questionnaireVersionID,
-		InstanceID:             command.InstanceID,
-		SessionID:              uuid.New(), // admin validation only; assignment is Instance-scoped
-		Version:                version,
-		PrivacyPurpose:         command.PrivacyPurpose,
-		PrivacyPolicyVersion:   command.PrivacyPolicyVersion,
-		PublishedAt:            now,
-		Fields:                 fields,
-	}
-	if err := activity.ValidateSessionQuestionnaire(candidate); err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf(
-			"validate admin questionnaire: %w", err,
-		)
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO xiangwan_questionnaire_versions (
-    questionnaire_version_id, tenant_id, instance_id, version, status,
-    privacy_purpose, privacy_policy_version, created_by, published_by,
-    published_at, created_at, updated_at
-) VALUES ($1, $2, $3, $4, 'published', $5, $6, $7, $7, $8, $8, $8)
-`, questionnaireVersionID, catalog.tenantID, command.InstanceID, version,
-		command.PrivacyPurpose, command.PrivacyPolicyVersion, command.ActorID, now); err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf(
-			"insert admin questionnaire version: %w", err,
-		)
-	}
-	for _, field := range fields {
-		options, err := json.Marshal(field.Options)
-		if err != nil {
-			return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf(
-				"encode admin questionnaire options: %w", err,
-			)
-		}
-		if field.Options == nil {
-			options = []byte("[]")
-		}
-		if _, err := tx.ExecContext(ctx, `
-INSERT INTO xiangwan_questionnaire_fields (
-    field_id, tenant_id, instance_id, questionnaire_version_id,
-    field_code, field_type, label, help_text, is_required, sort_order,
-    min_length, max_length, max_selections, options
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::JSONB)
-`, field.FieldID, catalog.tenantID, command.InstanceID, questionnaireVersionID,
-			field.Code, field.Type, field.Label, field.HelpText, field.Required,
-			field.SortOrder, nullableQuestionnaireInt(field.MinLength),
-			nullableQuestionnaireInt(field.MaxLength), nullableQuestionnaireInt(field.MaxSelections),
-			string(options)); err != nil {
-			return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf(
-				"insert admin questionnaire field: %w", err,
-			)
-		}
-	}
-	var assignmentVersion int64
-	if err := tx.QueryRowContext(ctx, `
-SELECT COALESCE(MAX(assignment_version), 0) + 1
-FROM xiangwan_instance_questionnaires
-WHERE tenant_id = $1 AND instance_id = $2
-`, catalog.tenantID, command.InstanceID).Scan(&assignmentVersion); err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf(
-			"next admin questionnaire assignment version: %w", err,
-		)
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO xiangwan_instance_questionnaires (
-    tenant_id, instance_id, questionnaire_version_id,
-    assignment_version, assigned_by, assigned_at
-) VALUES ($1, $2, $3, $4, $5, $6)
-`, catalog.tenantID, command.InstanceID, questionnaireVersionID,
-		assignmentVersion, command.ActorID, now); err != nil {
-		return xiangwanadmin.InstanceQuestionnaire{}, fmt.Errorf(
-			"assign admin questionnaire: %w", err,
-		)
-	}
-	assigned, err := readInstanceQuestionnaire(ctx, tx, catalog.tenantID, command.InstanceID)
+	assigned, err := catalog.publishQuestionnaireVersion(ctx, tx, command, nil)
 	if err != nil {
 		return xiangwanadmin.InstanceQuestionnaire{}, err
 	}
@@ -249,7 +134,7 @@ INSERT INTO xiangwan_instance_questionnaires (
 		ctx, tx, catalog.tenantID, command.ActorID, command.IdentityLinkID,
 		command.OperationID, "instance.questionnaire.publish", digest,
 		operationResult[xiangwanadmin.InstanceQuestionnaire]{Value: result},
-		questionnaireVersionID, version, command.RequestID, now,
+		result.QuestionnaireVersionID, result.Version, command.RequestID, catalog.now().UTC(),
 	); err != nil {
 		return xiangwanadmin.InstanceQuestionnaire{}, err
 	}
@@ -295,6 +180,9 @@ func readInstanceQuestionnaire(
 	tenantID uuid.UUID,
 	instanceID uuid.UUID,
 ) (*xiangwanadmin.InstanceQuestionnaire, error) {
+	return readQuestionnaireVersion(ctx, db, tenantID, instanceID, uuid.Nil)
+}
+func readQuestionnaireVersion(ctx context.Context, db activitypostgres.DBTX, tenantID, instanceID, versionID uuid.UUID) (*xiangwanadmin.InstanceQuestionnaire, error) {
 	rows, err := db.QueryContext(ctx, `
 SELECT
     version.questionnaire_version_id,
@@ -314,25 +202,14 @@ SELECT
     field.max_length,
     field.max_selections,
     field.options
-FROM xiangwan_instance_questionnaires AS assignment
-JOIN xiangwan_questionnaire_versions AS version
-  ON version.tenant_id = assignment.tenant_id
- AND version.instance_id = assignment.instance_id
- AND version.questionnaire_version_id = assignment.questionnaire_version_id
+FROM xiangwan_questionnaire_versions AS version
 JOIN xiangwan_questionnaire_fields AS field
-  ON field.tenant_id = version.tenant_id
- AND field.instance_id = version.instance_id
- AND field.questionnaire_version_id = version.questionnaire_version_id
-WHERE assignment.tenant_id = $1
-  AND assignment.instance_id = $2
-  AND assignment.assignment_version = (
-      SELECT MAX(latest.assignment_version)
-      FROM xiangwan_instance_questionnaires AS latest
-      WHERE latest.tenant_id = assignment.tenant_id
-        AND latest.instance_id = assignment.instance_id
-  )
+  ON field.tenant_id=version.tenant_id AND field.instance_id=version.instance_id
+ AND field.questionnaire_version_id=version.questionnaire_version_id
+WHERE version.tenant_id=$1 AND version.instance_id=$2
+ AND version.questionnaire_version_id=COALESCE($3::uuid,(SELECT questionnaire_version_id FROM xiangwan_instance_questionnaires WHERE tenant_id=$1 AND instance_id=$2 ORDER BY assignment_version DESC LIMIT 1))
 ORDER BY field.sort_order, field.field_id
-`, tenantID, instanceID)
+`, tenantID, instanceID, uuid.NullUUID{UUID: versionID, Valid: versionID != uuid.Nil})
 	if err != nil {
 		return nil, fmt.Errorf("query admin questionnaire: %w", err)
 	}
@@ -405,4 +282,136 @@ func sortOrderInt(value int64) int {
 		return 0
 	}
 	return int(value)
+}
+
+// publishQuestionnaireVersion is the sole immutable definition/field writer for the existing command and scoped configuration.
+func (catalog *Catalog) publishQuestionnaireVersion(ctx context.Context, tx *activityWriteTransaction, command xiangwanadmin.PublishInstanceQuestionnaireCommand, metadata *questionnaireAssignmentMetadata) (*xiangwanadmin.InstanceQuestionnaire, error) {
+	var status activity.InstanceStatus
+	err := tx.QueryRowContext(ctx, `
+SELECT status
+FROM xiangwan_activity_instances
+WHERE tenant_id = $1 AND id = $2
+FOR UPDATE
+`, catalog.tenantID, command.InstanceID).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, xiangwanadmin.ErrTargetNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf(
+			"lock admin Instance for questionnaire: %w", err,
+		)
+	}
+	switch status {
+	case activity.InstanceStatusDraft,
+		activity.InstanceStatusPendingPublish,
+		activity.InstanceStatusPublished:
+	default:
+		return nil, xiangwanadmin.ErrVersionConflict
+	}
+
+	var version int64
+	if err := tx.QueryRowContext(ctx, `
+SELECT COALESCE(MAX(version), 0) + 1
+FROM xiangwan_questionnaire_versions
+WHERE tenant_id = $1 AND instance_id = $2
+`, catalog.tenantID, command.InstanceID).Scan(&version); err != nil {
+		return nil, fmt.Errorf(
+			"next admin questionnaire version: %w", err,
+		)
+	}
+	now := catalog.now().UTC()
+	questionnaireVersionID := uuid.New()
+	fields := make([]activity.QuestionnaireField, len(command.Fields))
+	copy(fields, command.Fields)
+	for index := range fields {
+		fields[index].FieldID = uuid.New()
+		fields[index].SortOrder = index
+	}
+	candidate := activity.SessionQuestionnaire{
+		QuestionnaireVersionID: questionnaireVersionID,
+		InstanceID:             command.InstanceID,
+		SessionID:              uuid.New(), // admin validation only; assignment is Instance-scoped
+		Version:                version,
+		PrivacyPurpose:         command.PrivacyPurpose,
+		PrivacyPolicyVersion:   command.PrivacyPolicyVersion,
+		PublishedAt:            now,
+		Fields:                 fields,
+	}
+	if err := activity.ValidateSessionQuestionnaire(candidate); err != nil {
+		return nil, fmt.Errorf(
+			"validate admin questionnaire: %w", err,
+		)
+	}
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO xiangwan_questionnaire_versions (
+    questionnaire_version_id, tenant_id, instance_id, version, status,
+    privacy_purpose, privacy_policy_version, created_by, published_by,
+    published_at, created_at, updated_at
+) VALUES ($1, $2, $3, $4, 'draft', $5, $6, $7, NULL, NULL, $8, $8)
+`, questionnaireVersionID, catalog.tenantID, command.InstanceID, version,
+		command.PrivacyPurpose, command.PrivacyPolicyVersion, command.ActorID, now); err != nil {
+		return nil, fmt.Errorf(
+			"insert admin questionnaire version: %w", err,
+		)
+	}
+	for _, field := range fields {
+		options, err := json.Marshal(field.Options)
+		if err != nil {
+			return nil, fmt.Errorf(
+				"encode admin questionnaire options: %w", err,
+			)
+		}
+		if field.Options == nil {
+			options = []byte("[]")
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO xiangwan_questionnaire_fields (
+    field_id, tenant_id, instance_id, questionnaire_version_id,
+    field_code, field_type, label, help_text, is_required, sort_order,
+    min_length, max_length, max_selections, options
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::JSONB)
+`, field.FieldID, catalog.tenantID, command.InstanceID, questionnaireVersionID,
+			field.Code, field.Type, field.Label, field.HelpText, field.Required,
+			field.SortOrder, nullableQuestionnaireInt(field.MinLength),
+			nullableQuestionnaireInt(field.MaxLength), nullableQuestionnaireInt(field.MaxSelections),
+			string(options)); err != nil {
+			return nil, fmt.Errorf(
+				"insert admin questionnaire field: %w", err,
+			)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE xiangwan_questionnaire_versions SET status='published',published_by=$2,published_at=$3,updated_at=$3 WHERE questionnaire_version_id=$1 AND status='draft'`, questionnaireVersionID, command.ActorID, now); err != nil {
+		return nil, fmt.Errorf("publish admin questionnaire definition: %w", err)
+	}
+	var assignmentVersion int64
+	if err := tx.QueryRowContext(ctx, `
+SELECT COALESCE(MAX(assignment_version), 0) + 1
+FROM xiangwan_instance_questionnaires
+WHERE tenant_id = $1 AND instance_id = $2
+`, catalog.tenantID, command.InstanceID).Scan(&assignmentVersion); err != nil {
+		return nil, fmt.Errorf(
+			"next admin questionnaire assignment version: %w", err,
+		)
+	}
+	if metadata == nil {
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO xiangwan_instance_questionnaires (
+    tenant_id, instance_id, questionnaire_version_id,
+    assignment_version, assigned_by, assigned_at
+) VALUES ($1, $2, $3, $4, $5, $6)
+`, catalog.tenantID, command.InstanceID, questionnaireVersionID,
+			assignmentVersion, command.ActorID, now); err != nil {
+			return nil, fmt.Errorf(
+				"assign admin questionnaire: %w", err,
+			)
+		}
+	} else {
+		if metadata.Scope == "series" && metadata.SeriesDefinitionID == nil {
+			metadata.SeriesDefinitionID = &questionnaireVersionID
+		}
+		if err := catalog.appendQuestionnaireAssignment(ctx, tx, command.InstanceID, command.ActorID, questionnaireVersionID, *metadata); err != nil {
+			return nil, err
+		}
+	}
+	return readQuestionnaireVersion(ctx, tx, catalog.tenantID, command.InstanceID, questionnaireVersionID)
 }

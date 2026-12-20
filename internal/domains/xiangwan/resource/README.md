@@ -12,6 +12,8 @@ tables:
   - "xiangwan_resource_content_snapshots"
   - "xiangwan_review_photo_curations"
   - "xiangwan_review_resource_replacements"
+  - "xiangwan_works"
+  - "xiangwan_work_versions"
 events:
   emitted: []
   consumed: []
@@ -25,6 +27,13 @@ tests:
 ---
 
 # Xiangwan Resource
+
+Retained media resolve and final File-facts reads each recheck the original
+parent Content author, tenant, live private `wq-xiangwan` review, exact pinned
+revision and absence of governance. Upload ownership, approved byte evidence,
+immutable source snapshots and File lifecycle checks remain required. The
+current operator may differ from both the Content author and original uploader.
+This managed-media contract does not change legacy public-review eligibility.
 
 Migration 825 adds append-only replacements of published review documents.
 The editor uses the existing standalonepg Content write seam, completing the
@@ -44,7 +53,12 @@ An `instance_review` is public and cannot carry a Session identity. A
 `session_resources` relation must carry the exact Session and may be public or
 restricted to a confirmed Registration. The Content revision and target
 version are pinned so later publication can fail closed when either side has
-changed. Draft creation is idempotent by tenant, operator, and operation key.
+changed. The read projection also accepts the single version increment from a
+status-only archive when the immutable successful archive audit proves the exact
+tenant, target, resulting version and update timestamp. A later edit, missing or
+mismatched archive receipt still fails closed. Catalogue, selection, review and
+File readers share this rule; relation/publication/Content facts are never
+rewritten. Draft creation is idempotent by tenant, operator, and operation key.
 
 Migration 762 deliberately creates only immutable draft candidates. A draft is
 not public evidence. Migration 763 records an exact signed-callback,
@@ -191,3 +205,10 @@ Public review bodies, preview images, and file grants also exclude every
 Content registered in `content_governance`. A past publication does not bypass
 the shared Content protection boundary; each read checks it again, and a denied
 file grant prevents the media handler from fetching bytes.
+
+
+### Managed review editor
+
+`ManagedReviewWorkflow` stores five ordered block kinds through the existing private Content/relation/snapshot seam. Migration 837 adds append-only draft/publication state and explicit per-instance previous-review selection. Publishing still records existing manual approval and publication facts; unpublish only changes the current pointer. `NewManagedRepository` applies the pointer gate to public resource/review/file readers, and `NewManualPreviousReviewReader` reads the selected same-series source without automatic fallback. The first three current public images reflect photo curation; no images hides the detail highlight. Generated local cover paths are permitted only by the canonical image-path validator, and current draft/published image references participate in the existing cover GC lock/probe.
+
+Migration 866 adds excellent_work relations and immutable work versions with a current head. Bodies use the same standalone Content seam and exact approval/publication chain; work metadata never becomes a second body store. Public work queries and delivery require a current visible work, eligible activity and active author. Works have their own catalogue, separate from historical activity reviews/highlights. Files require confirmed bytes and matching per-file manual review (867); retained media is derived only from the exact saved draft/version, never client-provided ownership.

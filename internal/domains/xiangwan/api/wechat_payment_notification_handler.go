@@ -10,7 +10,9 @@ import (
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/payment"
 	paymentpostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/payment/postgres"
+	"github.com/wzyhn/xiangwanai/internal/pkg/logx"
 	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
 )
 
 const (
@@ -78,11 +80,8 @@ func (handler *WeChatPaymentNotificationHandler) Receive(c *gin.Context) {
 		)
 		return
 	}
-	if len(c.Request.URL.Query()) != 0 ||
-		len(c.Request.Header.Values("Content-Type")) != 1 ||
-		c.ContentType() != "application/json" ||
-		len(c.Request.Header.Values("Idempotency-Key")) != 0 ||
-		!validWeChatPaymentNotificationHeaders(c.Request.Header) {
+	if stage := weChatPaymentNotificationRequestRejection(c); stage != "" {
+		logx.FromContext(c.Request.Context()).Warn("xiangwan payment notification rejected", zap.String("stage", stage))
 		writeWeChatPaymentNotificationFailure(c, http.StatusBadRequest, "invalid notification")
 		return
 	}
@@ -121,6 +120,21 @@ func (handler *WeChatPaymentNotificationHandler) Receive(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+func weChatPaymentNotificationRequestRejection(c *gin.Context) string {
+	switch {
+	case len(c.Request.URL.Query()) != 0:
+		return "request_query"
+	case len(c.Request.Header.Values("Content-Type")) != 1 || c.ContentType() != "application/json":
+		return "request_content_type"
+	case len(c.Request.Header.Values("Idempotency-Key")) != 0:
+		return "request_idempotency_header"
+	case !validWeChatPaymentNotificationHeaders(c.Request.Header):
+		return "request_signature_headers"
+	default:
+		return ""
+	}
+}
+
 type WeChatPaymentNotificationFailure struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -151,6 +165,7 @@ func writeWeChatPaymentNotificationProcessingError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrInvalidWeChatPaymentNotification),
 		errors.Is(err, payment.ErrInvalidPaymentNotification):
+		logx.FromContext(c.Request.Context()).Warn("xiangwan payment notification rejected", zap.String("stage", "trusted_notification"))
 		writeWeChatPaymentNotificationFailure(c, http.StatusBadRequest, "invalid notification")
 	case errors.Is(err, paymentpostgres.ErrPaymentConfirmationConflict):
 		writeWeChatPaymentNotificationFailure(c, http.StatusConflict, "notification conflict")

@@ -1,5 +1,11 @@
 {
-  "navigationBarTitleText": "身份与贡献",
+  "navigationBarTitleText": "我的权益",
   "enablePullDownRefresh": true,
-  "backgroundColor": "#ffffff"
+  "backgroundColor": "#ffffff",
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-cell": "/miniprogram_npm/tdesign-miniprogram/cell/cell",
+    "t-tag": "/miniprogram_npm/tdesign-miniprogram/tag/tag"
+  }
 }

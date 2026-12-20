@@ -1,61 +1,83 @@
 .session-collection-page {
-  padding-top: 24rpx;
+  padding-top: 28rpx;
 }
-
 .collection-heading {
   display: grid;
-  gap: 10rpx;
+  gap: 12rpx;
 }
-
 .collection-title {
-  margin: 4rpx 0 0;
-  font-size: 40rpx;
+  margin: 0;
+  font-size: 38rpx;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
-
+.collection-heading .detail-instance {
+  margin: 0;
+  color: #7b899c;
+  font-size: 24rpx;
+  line-height: 1.65;
+}
 .session-choice-list {
-  margin-top: 30rpx;
-  border-top: 1rpx solid #e6ebf1;
+  display: grid;
+  gap: 20rpx;
+  margin-top: 32rpx;
 }
-
 .session-choice-row {
   display: flex;
-  align-items: center;
-  gap: 18rpx;
-  padding: 26rpx 0;
-  border-bottom: 1rpx solid #e6ebf1;
+  align-items: flex-start;
+  gap: 22rpx;
+  padding: 28rpx;
+  border-radius: 22rpx;
+  background: #fff;
 }
-
 .session-choice-pressed {
-  background: #f6f8fb;
+  background: #edf3fa;
 }
-
+.choice-number {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56rpx;
+  height: 56rpx;
+  flex: none;
+  border-radius: 16rpx;
+  background: #edf3fa;
+  color: #526d89;
+  font-size: 26rpx;
+  font-weight: 600;
+}
 .session-choice-copy {
   display: grid;
   min-width: 0;
   flex: 1;
-  gap: 6rpx;
+  gap: 12rpx;
 }
-
 .session-choice-title {
-  color: #12263f;
-  font-size: 27rpx;
-  font-weight: 700;
-  line-height: 1.4;
-  word-break: break-all;
-}
-
-.session-choice-time {
   color: #7b899c;
-  font-size: 22rpx;
-  line-height: 1.4;
+  font-size: 24rpx;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
-
+.session-choice-time {
+  color: #10233f;
+  font-size: 31rpx;
+  font-weight: 650;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .session-choice-status {
-  flex: none;
-  padding: 7rpx 14rpx;
-  border-radius: 999rpx;
-  background: #e9f0f8;
-  color: #29476c;
-  font-size: 20rpx;
-  font-weight: 700;
+  justify-self: start;
+  padding: 5rpx 12rpx;
+  border-radius: 8rpx;
+  background: #edf3fa;
+  color: #526d89;
+  font-size: 21rpx;
+}
+.session-choice-action {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  color: #526d89;
+  font-size: 24rpx;
+  margin-top: 6rpx;
 }

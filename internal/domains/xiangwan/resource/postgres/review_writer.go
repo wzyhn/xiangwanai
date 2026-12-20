@@ -123,16 +123,17 @@ func (writer *ReviewResourceWriter) CreateReviewResource(
 	if err := validateReviewResourceCommand(command); err != nil {
 		return resource.ReviewResourceReceipt{}, err
 	}
+	urls := resource.NewReviewWriteURLs(writer.externalDomain)
 	canonicalURL := ""
 	if command.VideoURL != "" {
-		var allowed bool
-		canonicalURL, allowed = writer.externalDomain.AllowURL(command.VideoURL)
-		if !allowed {
+		var valid bool
+		canonicalURL, valid = urls.CanonicalURL(command.VideoURL)
+		if !valid {
 			return resource.ReviewResourceReceipt{}, resource.ErrReviewResourceExternalLink
 		}
 	}
 	canonicalPhotos, canonicalLinks, err := canonicalReviewExtras(
-		writer.externalDomain,
+		urls.CanonicalURL,
 		command.Photos,
 		command.Links,
 	)
@@ -142,7 +143,11 @@ func (writer *ReviewResourceWriter) CreateReviewResource(
 	// Replays still return their immutable receipt if an old approved File was
 	// later taken down, so defer any preflight failure until after the receipt
 	// lookup. New publication cannot proceed without verified selected bytes.
-	mediaVerifyErr := writer.verifyReviewFiles(ctx, command)
+	policyErr := urls.CheckNewWrite()
+	var mediaVerifyErr error
+	if policyErr == nil {
+		mediaVerifyErr = writer.verifyReviewFiles(ctx, command)
+	}
 
 	now := command.Now.UTC()
 	if command.Now.IsZero() {
@@ -219,11 +224,14 @@ func (writer *ReviewResourceWriter) CreateReviewResource(
 			fmt.Errorf("read review resource idempotency receipt: %w", readErr),
 		)
 	}
-	previousPhotos, err := writer.lockReviewReplacement(ctx, tx, command, canonicalPhotos)
-	if err != nil {
-		return resource.ReviewResourceReceipt{}, err
+	if policyErr != nil {
+		return resource.ReviewResourceReceipt{}, policyErr
 	}
 	if err := lockReviewTarget(ctx, tx, writer.tenantID, command); err != nil {
+		return resource.ReviewResourceReceipt{}, err
+	}
+	previousPhotos, err := writer.lockReviewReplacement(ctx, tx, command, canonicalPhotos)
+	if err != nil {
 		return resource.ReviewResourceReceipt{}, err
 	}
 	if mediaVerifyErr != nil {
@@ -456,14 +464,14 @@ func validReviewResourceSHA(value string) bool {
 }
 
 func canonicalReviewExtras(
-	policy resource.ExternalDomainPolicy,
+	canonicalURL func(string) (string, bool),
 	photos []string,
 	links []resource.ReviewResourceLink,
 ) ([]string, []resource.ReviewResourceLink, error) {
 	canonicalPhotos := make([]string, 0, len(photos))
 	for _, photo := range photos {
-		canonical, allowed := policy.AllowURL(photo)
-		if !allowed {
+		canonical, valid := canonicalURL(photo)
+		if !valid {
 			return nil, nil, resource.ErrReviewResourceExternalLink
 		}
 		canonicalPhotos = append(canonicalPhotos, canonical)
@@ -474,8 +482,8 @@ func canonicalReviewExtras(
 		// follows the same immutable Content/review chain; the public projection
 		// exposes it as unavailable, never as an actionable unvalidated URL.
 		if link.URL != "" {
-			canonical, allowed := policy.AllowURL(link.URL)
-			if !allowed {
+			canonical, valid := canonicalURL(link.URL)
+			if !valid {
 				return nil, nil, resource.ErrReviewResourceExternalLink
 			}
 			link.URL = canonical

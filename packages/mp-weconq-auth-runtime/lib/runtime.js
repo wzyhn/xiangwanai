@@ -14,6 +14,7 @@ try {
 
 const { createWeconqAuthClient } = authClientPkg;
 const { createSessionStore } = authSessionPkg;
+const { createAccountRuntime } = require("./account-runtime");
 
 let activeRuntime = null;
 
@@ -88,7 +89,7 @@ function readErrorMessage(error) {
 function shouldResetAuthSession(error) {
   const statusCode = Number((error && error.statusCode) || 0);
   const errorCode = Number((error && error.code) || 0);
-  if (statusCode === 401 || errorCode === 10002) {
+  if (statusCode === 401 || errorCode === 10002 || errorCode === 20003) {
     return true;
   }
 
@@ -151,6 +152,15 @@ function createWeconqAuthRuntime(options = {}) {
   const wxApi = resolveWx(options);
   const baseUrl = resolveGetter(options.baseUrl, sessionStore.readApiBaseUrl());
   const productName = resolveGetter(options.productName, "WeconQ");
+  const productCode = normalizeText(options.productCode);
+  const unifiedAccount = [
+    "wq-study",
+    "wq-schedule",
+    "wq-community",
+    "wq-compass",
+    "wq-classops",
+    "wq-chaiquan",
+  ].includes(productCode);
   const fallbackAppId = normalizeText(options.appId);
   const resolveAppId =
     typeof options.appId === "function"
@@ -160,17 +170,48 @@ function createWeconqAuthRuntime(options = {}) {
     options.allowDevLogin !== undefined
       ? Boolean(options.allowDevLogin)
       : readMiniProgramEnvVersion("develop") === "develop";
+  let sessionGeneration = 0;
   const client =
     options.client ||
     createWeconqAuthClient({
       baseUrl,
+      productCode: unifiedAccount ? productCode : "",
+      unifiedAccount,
       token: () => sessionStore.readAccessToken(),
+      sessionContext: () => ({
+        generation: sessionGeneration,
+        source: sessionStore,
+        apiBaseUrl: sessionStore.readApiBaseUrl(),
+        principalId: sessionStore.readPrincipalId(),
+      }),
       wx: options.wx,
     });
 
   let hostApp = options.app || null;
   let loginPromise = null;
   const listeners = new Set();
+
+  function captureAuthContext() {
+    return {
+      generation: sessionGeneration,
+      requestBaseUrl: baseUrl(),
+      apiBaseUrl: sessionStore.readApiBaseUrl(),
+      token: sessionStore.readAccessToken(),
+      principalId: sessionStore.readPrincipalId(),
+      openId: sessionStore.readOpenId(),
+    };
+  }
+
+  function assertCurrentAuthContext(expected) {
+    const current = captureAuthContext();
+    if (Object.keys(expected).some((key) => expected[key] !== current[key])) {
+      throw createWeconqAuthRuntimeError("authentication session changed", {
+        code: "session_changed",
+        sessionChanged: true,
+        cancelled: true,
+      });
+    }
+  }
 
   function getHostApp() {
     if (hostApp) {
@@ -246,7 +287,14 @@ function createWeconqAuthRuntime(options = {}) {
   }
 
   function clearAuthSession(reason = "logout") {
-    sessionStore.clearAuthSession();
+    sessionGeneration += 1;
+    loginPromise = null;
+    try {
+      sessionStore.clearAuthSession();
+    } catch (error) {
+      emitSessionChange("session-storage-unavailable");
+      throw error;
+    }
     return emitSessionChange(reason);
   }
 
@@ -254,39 +302,72 @@ function createWeconqAuthRuntime(options = {}) {
     return sessionStore.isAccessTokenValid();
   }
 
-  function mergeAuthSession(sessionPatch = {}, reason = "session-updated") {
+  function preserveAccountProjection(profile, previous, principalId) {
+    if (
+      !unifiedAccount ||
+      previous?.account?.principal_id !== principalId ||
+      previous?.account?.product_code !== productCode
+    )
+      return profile;
+    // /me and /verify carry other identity fields but are not newer account
+    // projections. Retain the last confirmed account state until its own read.
+    return {
+      ...profile,
+      nickname: previous.account.nickname,
+      avatarUrl: previous.avatarUrl,
+      avatar_url: previous.avatar_url,
+      avatarFileId: null,
+      avatar_file_id: null,
+      account: previous.account,
+    };
+  }
+
+  function mergeAuthSession(sessionPatch = {}, reason = "session-updated", replace = false) {
+    const previous = replace
+      ? {
+          accessToken: "",
+          accessTokenExpiresAt: "",
+          principalId: "",
+          openId: "",
+          profile: null,
+          productState: null,
+          nextStep: "none",
+        }
+      : getSession();
     const merged = {
-      token: normalizeText(
-        sessionPatch.accessToken || sessionPatch.token,
-        sessionStore.readAccessToken(),
-      ),
+      token: normalizeText(sessionPatch.accessToken || sessionPatch.token, previous.accessToken),
       expiresAt: normalizeText(
         sessionPatch.expiresAt || sessionPatch.expires_at,
-        sessionStore.readAccessTokenExpiresAt(),
+        previous.accessTokenExpiresAt,
       ),
       principalId: normalizeText(
         sessionPatch.principalId || sessionPatch.principal_id,
-        sessionStore.readPrincipalId(),
+        previous.principalId,
       ),
       openId: normalizeText(
         // canonical wire field is `openid` (snake); `openId` (camel) kept as legacy fallback
         sessionPatch.openid || sessionPatch.open_id || sessionPatch.openId,
-        sessionStore.readOpenId(),
+        previous.openId,
       ),
       productState:
         hasOwn(sessionPatch, "productState") || hasOwn(sessionPatch, "product_state")
           ? sessionPatch.productState || sessionPatch.product_state
-          : typeof sessionStore.readProductState === "function"
-            ? sessionStore.readProductState()
-            : null,
-      nextStep: normalizeText(
-        sessionPatch.nextStep || sessionPatch.next_step,
-        typeof sessionStore.readNextStep === "function" ? sessionStore.readNextStep() : "none",
-      ),
-      profile: hasOwn(sessionPatch, "profile") ? sessionPatch.profile : sessionStore.readProfile(),
+          : previous.productState,
+      nextStep: normalizeText(sessionPatch.nextStep || sessionPatch.next_step, previous.nextStep),
+      profile: hasOwn(sessionPatch, "profile") ? sessionPatch.profile : previous.profile,
     };
+    merged.profile = preserveAccountProjection(
+      merged.profile,
+      previous.profile,
+      merged.principalId,
+    );
 
-    sessionStore.setAuthSession(merged);
+    try {
+      sessionStore.setAuthSession(merged);
+    } catch (error) {
+      emitSessionChange("session-storage-unavailable");
+      throw error;
+    }
     return emitSessionChange(reason);
   }
 
@@ -316,25 +397,74 @@ function createWeconqAuthRuntime(options = {}) {
     });
   }
 
+  async function refreshSessionAccountProjection(context, verifiedProfile) {
+    if (!unifiedAccount) return;
+    try {
+      await accountRuntime.refreshAccountProfile();
+    } catch (error) {
+      assertCurrentAuthContext(context);
+      if (
+        options.allowMissingAccountProjection !== true ||
+        Number(error?.statusCode) !== 404 ||
+        !context.principalId ||
+        !hasValidSession() ||
+        getSession().profile?.account
+      )
+        throw error;
+
+      // A supported deployment can issue valid app sessions before its
+      // independent account projection is present. Verify the same bearer
+      // against the deployment's existing Auth route in that case.
+      let profile;
+      try {
+        profile = verifiedProfile || (await client.getCurrentProfile({ token: context.token }));
+      } catch (verificationError) {
+        assertCurrentAuthContext(context);
+        if (shouldResetAuthSession(verificationError)) clearAuthSession("auth-invalid");
+        throw verificationError;
+      }
+      assertCurrentAuthContext(context);
+      if (
+        normalizeText(profile?.principalId || profile?.principal_id || profile?.id) !==
+        context.principalId
+      ) {
+        clearAuthSession("auth-invalid");
+        throw createWeconqAuthRuntimeError("account identity could not be confirmed", {
+          code: "account_scope_mismatch",
+          statusCode: 401,
+        });
+      }
+      sessionStore.setProfile(profile);
+    }
+    assertCurrentAuthContext(context);
+  }
+
   async function refreshProfile() {
-    const token = sessionStore.readAccessToken();
+    const context = captureAuthContext();
+    const token = context.token;
     if (!token) {
       return getSession();
     }
 
+    let profile;
     try {
-      const profile = await client.getCurrentProfile({ token });
-      sessionStore.setProfile(profile);
-      return emitSessionChange("profile-refreshed");
+      profile = await client.getCurrentProfile({ token });
     } catch (error) {
+      assertCurrentAuthContext(context);
       if (shouldResetAuthSession(error)) {
         clearAuthSession("auth-invalid");
       }
       throw error;
     }
+    assertCurrentAuthContext(context);
+    sessionStore.setProfile(
+      preserveAccountProjection(profile, getSession().profile, context.principalId),
+    );
+    await refreshSessionAccountProjection(context, profile);
+    return emitSessionChange("profile-refreshed");
   }
 
-  async function loginWithWechat(loginOptions = {}) {
+  async function loginWithWechat(loginOptions, context) {
     const appId = normalizeText(loginOptions.appId, resolveAppId());
     if (!appId) {
       throw createWeconqAuthRuntimeError("missing mini program app id", {
@@ -343,13 +473,17 @@ function createWeconqAuthRuntime(options = {}) {
     }
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      assertCurrentAuthContext(context);
       const code = await performWxLogin();
+      assertCurrentAuthContext(context);
       try {
         return await client.loginWithWeChat({
           appId,
           code,
+          ...(unifiedAccount ? { productCode } : {}),
         });
       } catch (error) {
+        assertCurrentAuthContext(context);
         // WeChat login codes are single-use; retries must fetch a brand-new code.
         if (attempt >= 1 || !shouldRetryWechatLogin(error)) {
           throw error;
@@ -361,7 +495,8 @@ function createWeconqAuthRuntime(options = {}) {
   }
 
   async function verifySession(verifyOptions = {}) {
-    const token = sessionStore.readAccessToken();
+    const context = captureAuthContext();
+    const token = context.token;
     if (!token) {
       throw createWeconqAuthRuntimeError("auth required", {
         code: "auth_required",
@@ -370,20 +505,34 @@ function createWeconqAuthRuntime(options = {}) {
       });
     }
 
+    let sessionPayload;
     try {
-      const sessionPayload = await client.verifySession({
+      sessionPayload = await client.verifySession({
         token,
         appId: normalizeText(verifyOptions.appId, resolveAppId()),
         productCode: normalizeText(verifyOptions.productCode),
       });
-      mergeAuthSession(sessionPayload, "session-verified");
-      return getSession();
     } catch (error) {
+      assertCurrentAuthContext(context);
       if (shouldResetAuthSession(error)) {
         clearAuthSession("auth-invalid");
       }
       throw error;
     }
+    assertCurrentAuthContext(context);
+    const verified = mergeAuthSession(sessionPayload, "session-verified");
+    // Verification may legitimately renew credentials. Keep the original
+    // generation/origin guard while accepting only this committed replacement.
+    const verifiedContext = {
+      ...context,
+      token: verified.accessToken,
+      principalId: verified.principalId,
+      openId: verified.openId,
+    };
+    assertCurrentAuthContext(verifiedContext);
+    await refreshSessionAccountProjection(verifiedContext);
+    assertCurrentAuthContext(verifiedContext);
+    return getSession();
   }
 
   async function login(loginOptions = {}) {
@@ -391,50 +540,63 @@ function createWeconqAuthRuntime(options = {}) {
       return loginPromise;
     }
 
-    loginPromise = (async () => {
+    const pending = (async () => {
       const useDevLogin = Boolean(loginOptions.useDevLogin);
+      if (useDevLogin && !allowDevLogin()) {
+        throw createWeconqAuthRuntimeError(
+          "dev login is disabled in this mini program environment",
+          { code: "dev_login_disabled", statusCode: 403 },
+        );
+      }
+      // A new interactive authentication supersedes older profile/verify work.
+      sessionGeneration += 1;
+      const context = captureAuthContext();
       let sessionPayload = null;
-      if (useDevLogin) {
-        if (!allowDevLogin()) {
-          throw createWeconqAuthRuntimeError(
-            "dev login is disabled in this mini program environment",
-            {
-              code: "dev_login_disabled",
-              statusCode: 403,
-            },
-          );
+      try {
+        if (useDevLogin) {
+          sessionPayload = await client.devLogin({
+            nickname: normalizeText(
+              loginOptions.nickname,
+              normalizeText(options.devNickname, `${productName().toLowerCase()}-dev`),
+            ),
+            providerId: normalizeText(
+              loginOptions.providerId,
+              normalizeText(options.devProviderId, `${productName().toLowerCase()}-dev`),
+            ),
+            role: normalizeText(loginOptions.role, normalizeText(options.devRole, "student")),
+          });
+        } else {
+          sessionPayload = await loginWithWechat(loginOptions, context);
         }
-        sessionPayload = await client.devLogin({
-          nickname: normalizeText(
-            loginOptions.nickname,
-            normalizeText(options.devNickname, `${productName().toLowerCase()}-dev`),
-          ),
-          providerId: normalizeText(
-            loginOptions.providerId,
-            normalizeText(options.devProviderId, `${productName().toLowerCase()}-dev`),
-          ),
-          role: normalizeText(loginOptions.role, normalizeText(options.devRole, "student")),
-        });
-      } else {
-        sessionPayload = await loginWithWechat(loginOptions);
+      } catch (error) {
+        assertCurrentAuthContext(context);
+        throw error;
       }
 
-      mergeAuthSession(sessionPayload, useDevLogin ? "dev-login" : "login");
+      assertCurrentAuthContext(context);
+      mergeAuthSession(sessionPayload, useDevLogin ? "dev-login" : "login", true);
+      const authenticatedContext = captureAuthContext();
+
+      await refreshSessionAccountProjection(authenticatedContext);
 
       if (!sessionPayload || !sessionPayload.profile) {
         try {
           await refreshProfile();
-        } catch (_error) {
+        } catch (error) {
+          if (error && (error.sessionChanged || error.code === "session_storage_unavailable"))
+            throw error;
           // keep session if /me is temporarily unavailable
         }
       }
 
+      assertCurrentAuthContext(authenticatedContext);
       return getSession();
     })().finally(() => {
-      loginPromise = null;
+      if (loginPromise === pending) loginPromise = null;
     });
 
-    return loginPromise;
+    loginPromise = pending;
+    return pending;
   }
 
   async function ensureSession(loginOptions = {}) {
@@ -443,18 +605,22 @@ function createWeconqAuthRuntime(options = {}) {
       if (loginOptions.verify) {
         try {
           await verifySession(loginOptions);
-        } catch (_error) {
+        } catch (error) {
+          if (error && (error.sessionChanged || error.code === "session_storage_unavailable"))
+            throw error;
           // ignore verify failures during restore flows and keep local session if token still looks valid
         }
       }
       if (loginOptions.refreshProfile !== false && !sessionStore.readProfile()) {
         try {
           await refreshProfile();
-        } catch (_error) {
+        } catch (error) {
+          if (error && (error.sessionChanged || error.code === "session_storage_unavailable"))
+            throw error;
           // ignore profile refresh failures for restore flows
         }
       }
-      return getSession();
+      if (hasValidSession()) return getSession();
     }
 
     if (sessionStore.readAccessToken() && !hasValidSession()) {
@@ -474,6 +640,8 @@ function createWeconqAuthRuntime(options = {}) {
 
   function hydrate(hydrateOptions = {}) {
     syncAppGlobalData();
+    // App bootstrap observes the current session without authorizing an action.
+    // verify/refresh discard obsolete writes; background hydration stays best-effort.
     if (hydrateOptions.verify && sessionStore.readAccessToken()) {
       return verifySession(hydrateOptions).catch(() => getSession());
     }
@@ -503,6 +671,9 @@ function createWeconqAuthRuntime(options = {}) {
     },
     ensureSession,
     getSession,
+    getSessionGeneration() {
+      return sessionGeneration;
+    },
     hasValidSession,
     hydrate,
     install(app) {
@@ -527,6 +698,21 @@ function createWeconqAuthRuntime(options = {}) {
     subscribe,
     syncAppGlobalData,
   };
+
+  const accountRuntime = unifiedAccount
+    ? createAccountRuntime({
+        client,
+        productCode,
+        baseUrl,
+        getSession,
+        sessionStore,
+        capture: captureAuthContext,
+        assertCurrent: assertCurrentAuthContext,
+        emit: emitSessionChange,
+        clear: clearAuthSession,
+      })
+    : null;
+  if (accountRuntime) Object.assign(runtime, accountRuntime);
 
   if (options.activate !== false) {
     setActiveWeconqAuthRuntime(runtime);

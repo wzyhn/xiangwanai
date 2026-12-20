@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	consumerprofilepostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/consumerprofile/postgres"
 	"github.com/wzyhn/xiangwanai/internal/pkg/contentsecurity"
 	"github.com/google/uuid"
 )
@@ -32,6 +33,30 @@ func TestWechatNicknameModeratorFailsClosedAndRejectsRiskyText(t *testing.T) {
 		resolveErr error
 		want       error
 	}{
+		{
+			name:    "verified pass",
+			checker: fakeNicknameChecker{result: contentsecurity.Result{Suggest: contentsecurity.SuggestPass, TraceID: "trace-nickname", Label: 100}},
+		},
+		{
+			name:    "review is not an approval",
+			checker: fakeNicknameChecker{result: contentsecurity.Result{Suggest: contentsecurity.SuggestReview, TraceID: "trace-review", Label: 100}},
+			want:    ErrNicknameReviewRequired,
+		},
+		{
+			name:       "missing binding",
+			resolveErr: consumerprofilepostgres.ErrProviderIdentityUnavailable,
+			want:       ErrNicknameIdentityUnavailable,
+		},
+		{
+			name:    "review without evidence is unavailable",
+			checker: fakeNicknameChecker{result: contentsecurity.Result{Suggest: contentsecurity.SuggestReview}},
+			want:    ErrNicknameModerationUnavailable,
+		},
+		{
+			name:    "pass without evidence",
+			checker: fakeNicknameChecker{result: contentsecurity.Result{Suggest: contentsecurity.SuggestPass}},
+			want:    ErrNicknameModerationUnavailable,
+		},
 		{
 			name:    "risky",
 			checker: fakeNicknameChecker{result: contentsecurity.Result{Suggest: contentsecurity.SuggestRisky}},

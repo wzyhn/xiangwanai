@@ -28,12 +28,9 @@ func VerifyMessageSignature(token, msgSignature, timestamp, nonce, encrypted str
 }
 
 func DecryptMessageJSON(encodingAESKey, appID, encrypted string) ([]byte, error) {
-	aesKey, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encodingAESKey) + "=")
+	aesKey, err := messagePushAESKey(encodingAESKey)
 	if err != nil {
-		return nil, fmt.Errorf("wechat message push decode aes key failed: %w", err)
-	}
-	if len(aesKey) != 32 {
-		return nil, fmt.Errorf("wechat message push invalid aes key length: %d", len(aesKey))
+		return nil, err
 	}
 
 	cipherText, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encrypted))
@@ -72,6 +69,17 @@ func DecryptMessageJSON(encodingAESKey, appID, encrypted string) ([]byte, error)
 	}
 
 	return bytes.TrimSpace(message), nil
+}
+
+func messagePushAESKey(encodingAESKey string) ([]byte, error) {
+	key, err := base64.StdEncoding.DecodeString(strings.TrimSpace(encodingAESKey) + "=")
+	if err != nil {
+		return nil, fmt.Errorf("wechat message push decode aes key failed: %w", err)
+	}
+	if len(key) != 32 {
+		return nil, fmt.Errorf("wechat message push invalid aes key length: %d", len(key))
+	}
+	return key, nil
 }
 
 func wechatSignature(parts ...string) string {

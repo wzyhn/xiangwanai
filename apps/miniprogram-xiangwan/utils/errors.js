@@ -23,13 +23,34 @@ function getUserMessage(error, fallback = "暂时无法完成，请稍后重试"
   if (error && isCustomerSafeMessage(error.userMessage)) {
     return String(error.userMessage);
   }
+  // A transport failure has no HTTP response. Classify only known wx.request /
+  // uploadFile failures; never expose their raw URLs, headers or request data.
+  const statusCode = Number((error && error.statusCode) || 0);
+  if (!statusCode && error) {
+    const transportMessage = String(error.errMsg || error.message || "");
+    if (/(?:request|uploadFile|downloadFile):fail/i.test(transportMessage)) {
+      if (
+        /url not in domain list|domain.*not.*(?:allowed|legal)|不在.*合法域名/i.test(
+          transportMessage,
+        )
+      ) {
+        return "当前版本的服务连接尚未配置完成，请稍后重试或联系管理员";
+      }
+      if (/ssl|certificate|tls|证书/i.test(transportMessage)) {
+        return "安全连接失败，请稍后重试或联系管理员";
+      }
+      if (/timeout|timed out|超时/i.test(transportMessage)) {
+        return "连接超时，请检查网络后重试";
+      }
+      return "暂时无法连接服务，请检查网络后重试";
+    }
+  }
   // 后端 4xx 已统一为客户向中文文案(customer_error.go);本地服务层与传输层
   // 的英文/技术词 message 会被 isCustomerSafeMessage 过滤,不会漏给用户;
   // 5xx 由服务端边界改写为英文 internal server error,同样被过滤。
   if (error && isCustomerSafeMessage(error.message)) {
     return String(error.message);
   }
-  const statusCode = Number((error && error.statusCode) || 0);
   if (statusCode === 401) return "登录状态已失效，请重新登录";
   if (statusCode === 403) return "当前账号暂不能执行此操作";
   if (statusCode === 404) return "内容已下线或不存在";

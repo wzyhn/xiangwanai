@@ -16,12 +16,13 @@ const (
 type PublicReviewBlockType string
 
 const (
-	PublicReviewBlockTypeText  PublicReviewBlockType = "text"
-	PublicReviewBlockTypeImage PublicReviewBlockType = "image"
-	PublicReviewBlockTypeLink  PublicReviewBlockType = "link"
-	PublicReviewBlockTypeFile  PublicReviewBlockType = "file"
-	PublicReviewBlockTypeVideo PublicReviewBlockType = "video"
-	PublicReviewBlockTypeAudio PublicReviewBlockType = "audio"
+	PublicReviewBlockTypeText    PublicReviewBlockType = "text"
+	PublicReviewBlockTypeHeading PublicReviewBlockType = "heading"
+	PublicReviewBlockTypeImage   PublicReviewBlockType = "image"
+	PublicReviewBlockTypeLink    PublicReviewBlockType = "link"
+	PublicReviewBlockTypeFile    PublicReviewBlockType = "file"
+	PublicReviewBlockTypeVideo   PublicReviewBlockType = "video"
+	PublicReviewBlockTypeAudio   PublicReviewBlockType = "audio"
 )
 
 type PublicReviewBlockAvailability string
@@ -74,6 +75,7 @@ type PublicReviewBlock struct {
 }
 
 type PublicReviewDocument struct {
+	Ordered    bool
 	RelationID uuid.UUID
 	ContentID  uuid.UUID
 	SessionID  *uuid.UUID
@@ -183,7 +185,7 @@ func validPublicReviewDocument(
 		return false
 	}
 	switch value.Kind {
-	case RelationKindInstanceReview:
+	case RelationKindInstanceReview, RelationKindExcellentWork:
 		return value.SessionID == nil
 	case RelationKindSessionResources:
 		return target.SessionID != nil && value.SessionID != nil &&
@@ -207,7 +209,7 @@ func validPublicReviewBlockFacts(value PublicReviewBlockFacts) bool {
 		return false
 	}
 	switch value.Type {
-	case PublicReviewBlockTypeText:
+	case PublicReviewBlockTypeText, PublicReviewBlockTypeHeading:
 		return strings.TrimSpace(value.Text) != "" && value.FileID == nil &&
 			strings.TrimSpace(value.ExternalURL) == ""
 	case PublicReviewBlockTypeLink:
@@ -219,8 +221,9 @@ func validPublicReviewBlockFacts(value PublicReviewBlockFacts) bool {
 		return strings.TrimSpace(value.Text) == "" &&
 			((value.FileID == nil && strings.TrimSpace(value.ExternalURL) != "") ||
 				(value.FileID != nil && strings.TrimSpace(value.ExternalURL) == ""))
-	case PublicReviewBlockTypeFile, PublicReviewBlockTypeVideo,
-		PublicReviewBlockTypeAudio:
+	case PublicReviewBlockTypeVideo:
+		return strings.TrimSpace(value.Text) == "" && (value.FileID == nil || value.ExternalURL == "")
+	case PublicReviewBlockTypeFile, PublicReviewBlockTypeAudio:
 		return strings.TrimSpace(value.Text) == "" &&
 			strings.TrimSpace(value.ExternalURL) == ""
 	default:
@@ -251,8 +254,14 @@ func projectPublicReviewBlocks(
 			IsCover:   fact.Type == PublicReviewBlockTypeImage && fact.IsCover,
 		}
 		switch fact.Type {
-		case PublicReviewBlockTypeText:
+		case PublicReviewBlockTypeText, PublicReviewBlockTypeHeading:
 			block.Availability = PublicReviewBlockAvailable
+		case PublicReviewBlockTypeVideo:
+			if fact.ExternalURL != "" {
+				projectPublicReviewLink(&block, fact.ExternalURL, externalDomains)
+			} else {
+				projectPublicReviewFile(&block, fact)
+			}
 		case PublicReviewBlockTypeLink, PublicReviewBlockTypeImage:
 			if fact.Type == PublicReviewBlockTypeImage && fact.FileID != nil {
 				projectPublicReviewFile(&block, fact)
@@ -283,6 +292,9 @@ func projectPublicReviewLink(
 		return
 	}
 	allowedURL, allowed := externalDomains.AllowURL(rawURL)
+	if block.Type == PublicReviewBlockTypeImage {
+		allowedURL, allowed = CanonicalReviewImageURL(rawURL, externalDomains)
+	}
 	if !allowed {
 		block.Availability = PublicReviewBlockPolicyBlocked
 		return

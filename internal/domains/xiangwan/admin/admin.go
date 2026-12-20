@@ -38,6 +38,9 @@ var (
 	ErrInvalidCatalogRequest     = errors.New("invalid xiangwan administrator catalog request")
 	ErrOperationConflict         = errors.New("xiangwan administrator operation conflict")
 	ErrVersionConflict           = errors.New("xiangwan administrator version conflict")
+	ErrInstanceSeriesLocked      = errors.New("仅未发布且没有复制、角色或回顾历史的草稿可更换系列；已发布活动请保留原系列")
+	ErrRefundQueueChanged        = errors.New("xiangwan administrator refund queue changed")
+	ErrOrderListChanged          = errors.New("xiangwan administrator order list changed")
 	ErrTargetNotFound            = errors.New("xiangwan administrator target not found")
 	ErrPublicationInvalid        = errors.New("xiangwan administrator publication invalid")
 	ErrBrandQuickTagInUse        = errors.New(

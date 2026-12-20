@@ -3,7 +3,8 @@
 const {
   areaLabel,
   formatDateTime,
-  formatMoney,
+  formatCurrency,
+  formatSessionRange,
   registrationStateLabel,
 } = require("../../utils/format");
 const { projectCouponAdjustment } = require("../cancellation/model");
@@ -54,7 +55,12 @@ function projectRefund(value) {
   const updatedAt = normalizeText(value.updated_at);
   return {
     status,
-    statusLabel: refundStatusLabel(status) || "退款状态待确认",
+    statusLabel:
+      status === "refunded" &&
+      successfulRefundCents > 0 &&
+      successfulRefundCents < requestedRefundCents
+        ? "已部分退款"
+        : refundStatusLabel(status) || "退款状态待确认",
     reasonCode: normalizeText(value.reason_code),
     requestedRefundCents,
     requestedRefundText: formatRefundAmount(requestedRefundCents),
@@ -95,11 +101,12 @@ function projectRegistrationItem(item = {}) {
     participationStatus: normalizeText(item.participation_status),
     startAt: formatDateTime(item.session_start_at),
     endAt: formatDateTime(item.session_end_at),
+    scheduleText: formatSessionRange(item.session_start_at, item.session_end_at),
     location,
     address: online ? "" : normalizeText(item.address),
     hasActiveAccess: item.has_active_access === true,
     canContinuePayment: item.can_continue_payment === true,
-    paymentText: order ? formatMoney(order.payable_cents) : "免费",
+    paymentText: order ? formatCurrency(order.payable_cents) : "免费",
     paymentStatus: normalizeText(order && order.payment_status),
     paymentStatusText: paymentStatusLabel(order && order.payment_status),
     refund: projectedRefund,
@@ -109,7 +116,9 @@ function projectRegistrationItem(item = {}) {
         ? `已于 ${formatDateTime(checkin.checked_in_at)} 签到`
         : checkin.status === "revoked"
           ? "签到已撤销"
-          : "尚未签到",
+          : item.participation_status === "cancelled"
+            ? "签到资格已失效"
+            : "尚未签到",
   };
 }
 

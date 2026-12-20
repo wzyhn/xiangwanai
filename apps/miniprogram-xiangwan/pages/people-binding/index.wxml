@@ -1,21 +1,68 @@
-<view class="page">
-  <view class="panel">
-    <view class="title">绑定人物资料</view>
-    <view class="hint">管理员核对本人后提供邀请码。请登录自己的微信账号，核对资料后再确认。</view>
-    <view class="label">本人确认邀请码 <text class="required">*</text></view>
-    <textarea value="{{code}}" maxlength="80" disabled="{{loading || submitting || pending}}" bindinput="onCodeInput" placeholder="粘贴管理员提供的完整邀请码" />
-    <t-button block theme="default" variant="outline" t-class="secondary-button form-submit" bindtap="loadPreview" loading="{{loading}}" disabled="{{loading || submitting || pending}}">读取人物资料</t-button>
+<view class="page binding-page">
+  <view class="binding-intro"
+    ><view class="title">绑定人物资料</view
+    ><view class="hint"
+      >活动方核对本人后会提供邀请码。请使用自己的微信账号，核对资料后再确认。</view
+    ></view
+  >
+  <view class="binding-section" wx:if="{{!notice || preview}}">
+    <view class="step-title"><text class="step-number">1</text>填写邀请码</view>
+    <view class="hint">粘贴活动方提供的完整邀请码</view>
+    <t-textarea
+      custom-style="border:1rpx solid #e6ebf1;border-radius:12rpx;"
+      value="{{code}}"
+      maxlength="80"
+      disabled="{{loading || submitting || pending}}"
+      bindchange="onCodeInput"
+      placeholder="完整邀请码"
+      autosize="{{ {minHeight:64,maxHeight:120} }}"
+      indicator
+    />
+    <t-button
+      block
+      theme="{{preview ? 'default' : 'primary'}}"
+      variant="{{preview ? 'outline' : 'base'}}"
+      custom-style="width:100%;height:88rpx;margin-top:24rpx;border-radius:12rpx;"
+      bindtap="loadPreview"
+      loading="{{loading}}"
+      disabled="{{!code || loading || submitting || pending}}"
+      >核对人物资料</t-button
+    >
   </view>
-  <view class="panel" wx:if="{{preview}}">
-    <view class="title">{{preview.display_name}}</view>
-    <view class="hint" wx:if="{{preview.headline}}">{{preview.headline}}</view>
-    <view class="copy">{{preview.introduction}}</view>
-    <checkbox-group bindchange="onConsentChange">
-      <label><checkbox value="consent" checked="{{consent}}" disabled="{{submitting || pending}}" />我确认这是本人资料，同意将当前微信账号与此人物资料绑定 <text class="required">*</text></label>
-    </checkbox-group>
-    <t-button block theme="default" variant="outline" t-class="secondary-button form-submit" bindtap="confirmBinding" loading="{{submitting}}" disabled="{{submitting}}">{{pending ? '核对原确认请求' : '确认本人绑定'}}</t-button>
+  <view class="binding-section" wx:if="{{preview}}">
+    <view class="step-title"><text class="step-number">2</text>确认是本人资料</view>
+    <view class="binding-name">{{preview.display_name}}</view
+    ><view class="hint" wx:if="{{preview.headline}}">{{preview.headline}}</view
+    ><view class="copy">{{preview.introduction}}</view>
+    <t-checkbox-group
+      value="{{consent ? ['consent'] : []}}"
+      bindchange="onConsentChange"
+      disabled="{{submitting || pending}}"
+      ><t-checkbox value="consent" label="我确认这是本人资料，同意绑定当前微信账号" borderless
+    /></t-checkbox-group>
+    <t-button
+      block
+      theme="primary"
+      custom-style="width:100%;height:88rpx;margin-top:24rpx;border-radius:12rpx;"
+      bindtap="confirmBinding"
+      loading="{{submitting}}"
+      disabled="{{submitting || (!pending && !consent)}}"
+      >{{pending ? '核对并重试绑定' : '确认本人绑定'}}</t-button
+    >
   </view>
   <view class="error" wx:if="{{errorMessage}}">{{errorMessage}}</view>
-  <view class="panel" wx:if="{{notice}}"><view>{{notice}}</view><t-button block theme="default" variant="outline" t-class="secondary-button form-submit" bindtap="backToBenefits">返回我的权益</t-button></view>
-  <view class="hint">邀请码只在本页使用，不会进入分享链接。离开页面后清除输入；如果确认结果未知，请先查看我的权益，避免重复操作。</view>
+  <view class="binding-notice" wx:if="{{notice}}"
+    ><view>{{notice}}</view
+    ><t-button
+      id="binding-return-benefits"
+      block
+      theme="primary"
+      custom-style="width:100%;height:88rpx;margin-top:24rpx;border-radius:12rpx;"
+      bindtap="backToBenefits"
+      >返回我的权益</t-button
+    ></view
+  >
+  <view class="hint binding-privacy"
+    >邀请码仅用于本人确认。离开页面后清除输入；若结果尚未确认，请先查看我的权益。</view
+  >
 </view>

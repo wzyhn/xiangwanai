@@ -19,6 +19,8 @@ type SessionManagementCatalog interface {
 // Session. Both the Session and parent Instance versions fence the write so a
 // stale editor cannot overwrite a newer schedule or capacity change.
 type UpdateSessionCommand struct {
+	ConfirmPublishedChange  bool   `json:"confirm_published_change,omitempty"`
+	ChangeReason            string `json:"change_reason,omitempty"`
 	ActorID                 uuid.UUID
 	IdentityLinkID          uuid.UUID
 	OperationID             uuid.UUID

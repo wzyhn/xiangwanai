@@ -31,6 +31,9 @@ var (
 	ErrDataRightsTransactionConflict = errors.New(
 		"xiangwan data-rights transaction conflict",
 	)
+	ErrDataRightsGenerationInactive = errors.New(
+		"xiangwan data-rights generation is inactive",
+	)
 )
 
 type SubmissionResult struct {
@@ -41,6 +44,7 @@ type SubmissionResult struct {
 type Writer struct {
 	transactions submissionTransactionStarter
 	now          func() time.Time
+	generationID *uuid.UUID
 }
 
 func NewWriter(db *sql.DB) *Writer {
@@ -50,6 +54,17 @@ func NewWriter(db *sql.DB) *Writer {
 	}
 }
 
+// NewWriterForGeneration commits new cases only while this deployment owns
+// the active generation, retaining the lock through the initial event write.
+func NewWriterForGeneration(db *sql.DB, generationID uuid.UUID) (*Writer, error) {
+	if db == nil || generationID == uuid.Nil {
+		return nil, ErrInvalidSubmissionCommand
+	}
+	writer := NewWriter(db)
+	writer.generationID = &generationID
+	return writer, nil
+}
+
 func (writer *Writer) Submit(
 	ctx context.Context,
 	submission datarights.Submission,
@@ -57,6 +72,9 @@ func (writer *Writer) Submit(
 	if writer == nil || writer.transactions == nil || writer.now == nil ||
 		ctx == nil {
 		return SubmissionResult{}, ErrInvalidSubmissionCommand
+	}
+	if writer.generationID != nil && *writer.generationID == uuid.Nil {
+		return SubmissionResult{}, ErrDataRightsGenerationInactive
 	}
 	if err := datarights.ValidateSubmission(submission); err != nil {
 		return SubmissionResult{}, fmt.Errorf(
@@ -90,6 +108,11 @@ func (writer *Writer) Submit(
 		}
 	}()
 
+	if writer.generationID != nil {
+		if err := tx.lockActiveGeneration(ctx, submission.TenantID, *writer.generationID); err != nil {
+			return SubmissionResult{}, classifyDataRightsWriteError(err)
+		}
+	}
 	if err := tx.lockActivePrincipal(ctx, submission.PrincipalID); err != nil {
 		return SubmissionResult{}, err
 	}
@@ -103,6 +126,14 @@ func (writer *Writer) Submit(
 	case err == nil:
 		if err := datarights.ValidateCase(existing); err != nil {
 			return SubmissionResult{}, ErrDataRightsTransactionConflict
+		}
+		if submission.ServerPolicy {
+			frozen := submission
+			frozen.PrivacyPolicyVersion = existing.PrivacyPolicyVersion
+			fingerprint, err = datarights.SubmissionFingerprint(frozen)
+			if err != nil {
+				return SubmissionResult{}, ErrDataRightsOperationConflict
+			}
 		}
 		if subtle.ConstantTimeCompare(
 			existing.RequestFingerprint[:],
@@ -174,6 +205,7 @@ type submissionTransactionStarter interface {
 }
 
 type submissionTransaction interface {
+	lockActiveGeneration(context.Context, uuid.UUID, uuid.UUID) error
 	lockActivePrincipal(context.Context, uuid.UUID) error
 	findByOperation(
 		context.Context,
@@ -207,6 +239,24 @@ func (starter sqlSubmissionTransactionStarter) beginSubmissionTx(
 
 type sqlSubmissionTransaction struct {
 	tx *sql.Tx
+}
+
+func (tx *sqlSubmissionTransaction) lockActiveGeneration(ctx context.Context, tenantID, generationID uuid.UUID) error {
+	var epoch int64
+	err := tx.tx.QueryRowContext(ctx, `
+SELECT write_epoch FROM xiangwan_runtime_generations
+WHERE singleton_id = 1 AND scope_key = 'wq-xiangwan'
+  AND tenant_id = $1 AND active_generation_id = $2
+  AND write_epoch > 0 AND bootstrap_completed_at IS NOT NULL
+FOR SHARE
+`, tenantID, generationID).Scan(&epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrDataRightsGenerationInactive
+	}
+	if err != nil {
+		return fmt.Errorf("lock xiangwan data-rights generation: %w", err)
+	}
+	return nil
 }
 
 func (tx *sqlSubmissionTransaction) lockActivePrincipal(

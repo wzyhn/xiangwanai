@@ -1,0 +1,26 @@
+@import "../activity-review/index.wxss";
+.work-heading {
+  padding: 32rpx 30rpx 26rpx;
+  background: #fff;
+}
+.work-heading-title {
+  font-size: 42rpx;
+  font-weight: 700;
+  line-height: 1.5;
+  color: #10233f;
+  overflow-wrap: anywhere;
+}
+.work-heading-author {
+  margin-top: 18rpx;
+  color: #4e657d;
+  font-size: 27rpx;
+}
+.work-heading-activity {
+  font-size: 23rpx;
+  color: #8592a3;
+  margin-top: 10rpx;
+  line-height: 1.6;
+}
+.work-return {
+  padding: 30rpx;
+}

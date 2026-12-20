@@ -58,6 +58,7 @@ type paidRegistrationStarter interface {
 }
 
 type CreateRegistrationRequest struct {
+	NoticeConsent              *registration.NoticeConsent `json:"notice_consent,omitempty"`
 	IdempotencyKey             uuid.UUID
 	InstancePublicationVersion int64
 	PriceCents                 int64
@@ -174,6 +175,7 @@ func (service *CreateRegistrationService) Create(
 		return CreateRegistrationResult{}, ErrRegistrationPrivacyPolicyUnavailable
 	}
 	submission := registration.RegistrationSubmission{
+		NoticeConsent:              request.NoticeConsent,
 		InstancePublicationVersion: request.InstancePublicationVersion,
 		PriceCents:                 request.PriceCents,
 		PrivacyPolicyVersion:       request.PrivacyPolicyVersion,
@@ -198,8 +200,13 @@ func (service *CreateRegistrationService) Create(
 	); err != nil || found {
 		return replayed, err
 	}
-	if !validPublicPolicyVersion(service.privacyPolicyVersion) {
+	if !validPublicPolicyVersion(activity.CurrentPolicyVersion(ctx, "privacy", service.privacyPolicyVersion)) {
 		return CreateRegistrationResult{}, ErrRegistrationPrivacyPolicyUnavailable
+	}
+	for _, policy := range activity.PublishedPolicies(ctx) {
+		if policy.Kind == "privacy" && submission.PrivacyPolicyVersion != policy.Version {
+			return CreateRegistrationResult{}, ErrRegistrationPrivacyPolicyUnavailable
+		}
 	}
 	page, err := service.sessionReader.ReadSessionDetail(ctx, sessionID)
 	if err != nil {
@@ -408,9 +415,9 @@ func (service *CreateRegistrationService) confirmFreeRegistration(
 			PrincipalID:          principalID,
 			IdempotencyKey:       idempotencyKey.String(),
 			Submission:           &submission,
-			PrivacyPolicyVersion: service.privacyPolicyVersion,
+			PrivacyPolicyVersion: activity.CurrentPolicyVersion(ctx, "privacy", service.privacyPolicyVersion),
 			ManualContactEnabled: service.manualContactEnabled,
-			ContactPolicyVersion: service.contactPolicyVersion,
+			ContactPolicyVersion: activity.CurrentPolicyVersion(ctx, "manual_contact", service.contactPolicyVersion),
 		},
 	)
 	if err != nil {
@@ -467,9 +474,9 @@ func (service *CreateRegistrationService) startPaidRegistration(
 			MerchantConfigGenerationID: service.merchantConfigGenerationID,
 			CouponID:                   cloneCreateRegistrationUUID(couponID),
 			Submission:                 &submission,
-			PrivacyPolicyVersion:       service.privacyPolicyVersion,
+			PrivacyPolicyVersion:       activity.CurrentPolicyVersion(ctx, "privacy", service.privacyPolicyVersion),
 			ManualContactEnabled:       service.manualContactEnabled,
-			ContactPolicyVersion:       service.contactPolicyVersion,
+			ContactPolicyVersion:       activity.CurrentPolicyVersion(ctx, "manual_contact", service.contactPolicyVersion),
 		},
 	)
 	if err != nil {

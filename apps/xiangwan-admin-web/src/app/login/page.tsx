@@ -1,8 +1,9 @@
 "use client";
 
-import { ArrowRight, ShieldCheck } from "lucide-react";
+import { ArrowRightIcon, SecuredIcon } from "tdesign-icons-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
+import { Alert, Button, Loading } from "tdesign-react";
 import { api, displayError } from "@/lib/api";
 import { canOpenAdminPath, defaultAdminPath } from "@/lib/admin-permissions";
 import type { AuthStatus } from "@/lib/types";
@@ -66,18 +67,19 @@ function LoginContent() {
       </section>
       <section className="login-panel">
         <div className="login-card">
-          <span className="security-icon"><ShieldCheck /></span>
+          <span className="security-icon"><SecuredIcon /></span>
           <h2>运营人员登录</h2>
           <p>使用客户统一身份进入。享玩不会保存身份提供商的访问令牌。</p>
-          {message && <div className="inline-message error">{message}</div>}
+          {message && <div role="alert"><Alert theme="error" message={message} /></div>}
           {status === null && !error ? (
-            <button className="primary-button wide" disabled>正在检查登录服务…</button>
+            <div role="status"><Loading size="small" text="正在检查登录服务…" /></div>
           ) : status?.enabled ? (
-            <a className="primary-button wide" href={`/api/v1/xiangwan/admin/auth/login?return_to=${encodeURIComponent(returnTo)}`}>
-              使用统一身份登录 <ArrowRight />
-            </a>
+            <Button tag="a" theme="primary" size="large" block suffix={<ArrowRightIcon aria-hidden="true" />}
+              href={`/api/v1/xiangwan/admin/auth/login?return_to=${encodeURIComponent(returnTo)}`}>
+              使用统一身份登录
+            </Button>
           ) : (
-            <div className="inline-message warning">登录服务尚未开通，请联系系统管理员。</div>
+            <Alert theme="warning" message="登录服务尚未开通，请联系系统管理员。" />
           )}
           <div className="trust-list">
             <span>统一身份登录</span>
@@ -91,5 +93,5 @@ function LoginContent() {
 }
 
 export default function LoginPage() {
-  return <Suspense fallback={<main className="center-state"><div className="loading-dot" /></main>}><LoginContent /></Suspense>;
+  return <Suspense fallback={<main className="center-state"><Loading text="正在读取登录状态…" /></main>}><LoginContent /></Suspense>;
 }

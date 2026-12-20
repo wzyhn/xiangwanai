@@ -18,7 +18,7 @@ var (
 	)
 )
 
-const pastHighlightPhotoSelect = `
+var pastHighlightPhotoSelect = `
 WITH eligible_photos AS (
     SELECT
         relation.id AS relation_id,
@@ -140,14 +140,14 @@ WITH eligible_photos AS (
           (
               relation.relation_kind = 'instance_review'
               AND relation.session_id IS NULL
-              AND activity_instance.version = relation.expected_target_version
+              AND ` + publicTargetVersionSQL("activity_instance", "instance", "relation") + `
           )
           OR (
               relation.relation_kind = 'session_resources'
               AND $4::uuid IS NOT NULL
               AND relation.session_id = $4
               AND activity_session.status IN ('ended', 'archived')
-              AND activity_session.version = relation.expected_target_version
+              AND ` + publicTargetVersionSQL("activity_session", "session", "relation") + `
           )
       )
 )

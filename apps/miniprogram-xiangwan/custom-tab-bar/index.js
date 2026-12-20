@@ -1,4 +1,5 @@
 "use strict";
+const { showPageToast } = require("../utils/tdesign-feedback");
 
 const TABS = [
   { value: "pages/index/index", label: "首页", icon: "home" },
@@ -49,8 +50,7 @@ function createTabBarDefinition() {
           success: () => this.setData({ value }),
           fail: () => {
             this.syncSelection();
-            if (typeof wx.showToast === "function")
-              wx.showToast({ title: "页面暂时无法打开，请重试", icon: "none" });
+            showPageToast(this, { title: "页面暂时无法打开，请重试", icon: "none" });
           },
           complete: () => this.setData({ switching: false }),
         });

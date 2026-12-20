@@ -29,5 +29,5 @@ export function parseCompletionRecovery(value: unknown): CompletionRecovery | nu
 export function completionRecoveryPrompt(hasPending: boolean): string {
   return hasPending
     ? "上次结束请求可能未确认完成，将使用同一操作键重试。\n确认继续标记为已结束？"
-    : "确认将这一期标记为已结束？结束后将出现在小程序「往期活动」中。";
+    : "确认将这一期标记为已结束？发布回顾后，小程序「往期活动」将显示本期。";
 }

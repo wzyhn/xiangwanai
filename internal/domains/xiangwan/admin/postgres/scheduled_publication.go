@@ -296,7 +296,7 @@ WHERE tenant_id = $1 AND id = $2 AND status = 'pending'
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE xiangwan_activity_instances
-SET scheduled_at = NULL, version = version + 1, updated_at = $3
+SET status = 'draft', scheduled_at = NULL, version = version + 1, updated_at = $3
 WHERE tenant_id = $1 AND id = $2 AND status = 'pending_publish' AND version = $4
 `, catalog.tenantID, command.InstanceID, now, instanceVersion); err != nil {
 		return result, fmt.Errorf("clear instance publication schedule: %w", err)

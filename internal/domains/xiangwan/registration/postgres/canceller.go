@@ -90,6 +90,7 @@ type RegistrationCanceller struct {
 	selfPolicy    registration.SelfCancellationPolicy
 	couponPolicy  coupon.RefundPolicyEvaluator
 	now           func() time.Time
+	generationID  *uuid.UUID
 }
 
 func NewRegistrationCanceller(
@@ -117,12 +118,31 @@ func NewRegistrationCancellerWithCouponRefundPolicy(
 	}
 }
 
+// NewRegistrationCancellerForGeneration fences consumer writes against the
+// deployment generation in the same transaction as their financial effects.
+func NewRegistrationCancellerForGeneration(
+	db *sql.DB,
+	generationID uuid.UUID,
+	policy PaidSelfCancellationPolicy,
+	couponPolicy coupon.RefundPolicyEvaluator,
+) (*RegistrationCanceller, error) {
+	if db == nil || generationID == uuid.Nil {
+		return nil, ErrInvalidRegistrationCancellationCommand
+	}
+	canceller := NewRegistrationCancellerWithCouponRefundPolicy(db, policy, couponPolicy)
+	canceller.generationID = &generationID
+	return canceller, nil
+}
+
 func (canceller *RegistrationCanceller) Cancel(
 	ctx context.Context,
 	command CancelRegistrationCommand,
 ) (RegistrationCancellationResult, error) {
 	if err := validateCancellationCommand(command); err != nil {
 		return RegistrationCancellationResult{}, err
+	}
+	if canceller.generationID != nil && *canceller.generationID == uuid.Nil {
+		return RegistrationCancellationResult{}, ErrRegistrationGenerationInactive
 	}
 
 	located, err := canceller.registrations.Get(
@@ -154,6 +174,11 @@ func (canceller *RegistrationCanceller) Cancel(
 		}
 	}()
 
+	if canceller.generationID != nil {
+		if err := tx.lockActiveGeneration(ctx, command.TenantID, *canceller.generationID); err != nil {
+			return RegistrationCancellationResult{}, classifyCancellationWriteError(err)
+		}
+	}
 	if err := tx.lockSeries(ctx, located.TenantID, located.SeriesID); err != nil {
 		return RegistrationCancellationResult{}, err
 	}
@@ -899,6 +924,7 @@ type cancellationRegistrationResolver interface {
 }
 
 type cancellationTransaction interface {
+	lockActiveGeneration(context.Context, uuid.UUID, uuid.UUID) error
 	lockSeries(context.Context, uuid.UUID, uuid.UUID) error
 	lockInstance(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error
 	lockSession(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (lockedCancellationSession, error)
@@ -954,6 +980,10 @@ func newCancellationSQLTransaction(tx *sql.Tx) *cancellationSQLTransaction {
 		refunds:       refundpostgres.NewRepository(tx),
 		coupons:       couponpostgres.NewRepository(tx),
 	}
+}
+
+func (tx *cancellationSQLTransaction) lockActiveGeneration(ctx context.Context, tenantID, generationID uuid.UUID) error {
+	return (&sqlRegistrationTransaction{tx: tx.tx}).lockActiveGeneration(ctx, tenantID, generationID)
 }
 
 func (tx *cancellationSQLTransaction) lockSeries(

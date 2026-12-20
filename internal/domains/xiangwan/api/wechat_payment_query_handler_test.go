@@ -284,3 +284,34 @@ func (application *fakeWeChatPaymentQueryApplication) Query(
 	application.orderID = orderID
 	return application.result, application.err
 }
+
+func TestCashierReportAcceptsOnlyBoundedDiagnostics(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		headers []string
+		want    string
+	}{
+		{[]string{"permission"}, "permission"},
+		{[]string{"callback_missing"}, "callback_missing"},
+		{[]string{"cancelled"}, "cancelled"},
+		{[]string{"sdk_returned_success"}, "sdk_returned_success"},
+		{[]string{"permission", "sdk_failure"}, ""},
+		{[]string{"arbitrary client details"}, ""},
+	} {
+		h := http.Header{}
+		for _, text := range tc.headers {
+			h.Add("X-Xiangwan-Cashier-Result", text)
+		}
+		if got := cashierReportReason(h); got != tc.want {
+			t.Fatalf("unexpected cashier hint %q", got)
+		}
+	}
+	if value, ok := cashierReportCode([]string{"-102"}); !ok || value != -102 {
+		t.Fatalf("numeric code rejected: %v %t", value, ok)
+	}
+	for _, invalid := range [][]string{{"token=123"}, {"10000000"}, {"1", "2"}, nil} {
+		if _, ok := cashierReportCode(invalid); ok {
+			t.Fatalf("invalid code accepted: %v", invalid)
+		}
+	}
+}

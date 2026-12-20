@@ -69,9 +69,11 @@ function createPersonDetailPageDefinition(api = xiangwanApi) {
           });
         }
       } finally {
-        if (this._active && version === this._requestVersion) this.setData({ loading: false });
-        if (typeof wx !== "undefined" && typeof wx.stopPullDownRefresh === "function") {
-          wx.stopPullDownRefresh();
+        if (this._active && version === this._requestVersion) {
+          this.setData({ loading: false });
+          if (typeof wx !== "undefined" && typeof wx.stopPullDownRefresh === "function") {
+            wx.stopPullDownRefresh();
+          }
         }
       }
     },

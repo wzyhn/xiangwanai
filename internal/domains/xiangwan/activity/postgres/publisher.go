@@ -81,6 +81,31 @@ func NewPublisher(db *sql.DB) *Publisher {
 func (publisher *Publisher) Publish(
 	ctx context.Context,
 	command PublishInstanceCommand,
+) (activity.PublicationEvent, error) {
+	return publisher.publish(ctx, command, nil, nil)
+}
+
+// PublishFromCatalog authorizes and checks the original command in the
+// publication transaction before loading mutable facts for a new publication.
+// The target Instance ID must be supplied in command.Candidate.
+func (publisher *Publisher) PublishFromCatalog(
+	ctx context.Context,
+	command PublishInstanceCommand,
+	authorize func(context.Context, DBTX) error,
+	loadCandidate func(context.Context, DBTX) (activity.InstancePublicationCandidate, error),
+) (activity.PublicationEvent, error) {
+	if publisher == nil || publisher.adminGenerationID == uuid.Nil || authorize == nil ||
+		loadCandidate == nil || command.Candidate.InstanceID == uuid.Nil {
+		return activity.PublicationEvent{}, ErrInvalidPublicationCommand
+	}
+	return publisher.publish(ctx, command, authorize, loadCandidate)
+}
+
+func (publisher *Publisher) publish(
+	ctx context.Context,
+	command PublishInstanceCommand,
+	authorize func(context.Context, DBTX) error,
+	loadCandidate func(context.Context, DBTX) (activity.InstancePublicationCandidate, error),
 ) (result activity.PublicationEvent, resultErr error) {
 	if err := validatePublicationCommand(command); err != nil {
 		return activity.PublicationEvent{}, err
@@ -95,8 +120,10 @@ func (publisher *Publisher) Publish(
 			ErrInvalidPublicationCommand,
 		)
 	}
-	if err := activity.CheckInstancePublication(command.Candidate); err != nil {
-		return activity.PublicationEvent{}, err
+	if loadCandidate == nil {
+		if err := activity.CheckInstancePublication(command.Candidate); err != nil {
+			return activity.PublicationEvent{}, err
+		}
 	}
 	var operationConn *sql.Conn
 	var release func() error
@@ -140,6 +167,17 @@ func (publisher *Publisher) Publish(
 		); err != nil {
 			return activity.PublicationEvent{}, err
 		}
+		var catalogTx DBTX
+		if authorize != nil {
+			sqlTx, ok := tx.(*sqlPublicationTransaction)
+			if !ok {
+				return activity.PublicationEvent{}, errors.New("administrator publication requires a catalog SQL transaction")
+			}
+			catalogTx = sqlTx.tx
+			if err := authorize(ctx, catalogTx); err != nil {
+				return activity.PublicationEvent{}, err
+			}
+		}
 		if err := authorizeAdminPublication(
 			ctx, tx, command.TenantID, command.PublishedBy,
 			command.AdminIdentityLinkID,
@@ -178,6 +216,19 @@ func (publisher *Publisher) Publish(
 			ctx, tx, command.TenantID,
 		); err != nil {
 			return activity.PublicationEvent{}, err
+		}
+		if loadCandidate != nil {
+			candidate, err := loadCandidate(ctx, catalogTx)
+			if err != nil {
+				return activity.PublicationEvent{}, err
+			}
+			if candidate.InstanceID != command.Candidate.InstanceID {
+				return activity.PublicationEvent{}, ErrInvalidPublicationCommand
+			}
+			if err := activity.CheckInstancePublication(candidate); err != nil {
+				return activity.PublicationEvent{}, err
+			}
+			command.Candidate = candidate
 		}
 	}
 
@@ -479,6 +530,8 @@ func readAdminPublicationReferenceReadiness(
 	quickTagCodes []string,
 ) (activity.PublicationReferenceReadiness, error) {
 	var readiness activity.PublicationReferenceReadiness
+	// The latest assignment controls registration. A NULL definition is an
+	// explicit opt-out, even when an older assignment had a questionnaire.
 	err := tx.queryRowContext(ctx, `
 SELECT
     EXISTS (
@@ -505,27 +558,24 @@ SELECT
               AND tag.value ->> 'code' = selected.code
         )
     ),
-    NOT EXISTS (
-        SELECT 1
-        FROM xiangwan_instance_questionnaires
-        WHERE tenant_id = $1 AND instance_id = $2
-    ) OR EXISTS (
-        SELECT 1
+    COALESCE((
+        SELECT assignment.questionnaire_version_id IS NULL OR EXISTS (
+            SELECT 1
+            FROM xiangwan_questionnaire_versions AS version
+            WHERE version.tenant_id = assignment.tenant_id
+              AND version.instance_id = assignment.instance_id
+              AND version.questionnaire_version_id = assignment.questionnaire_version_id
+              AND version.status = 'published'
+              AND EXISTS (
+                  SELECT 1 FROM xiangwan_questionnaire_fields AS field
+                  WHERE field.questionnaire_version_id = version.questionnaire_version_id
+              )
+        )
         FROM xiangwan_instance_questionnaires AS assignment
-        JOIN xiangwan_questionnaire_versions AS version
-          ON version.tenant_id = assignment.tenant_id
-         AND version.instance_id = assignment.instance_id
-         AND version.questionnaire_version_id = assignment.questionnaire_version_id
-        WHERE assignment.tenant_id = $1
-          AND assignment.instance_id = $2
-          AND version.status = 'published'
-          AND EXISTS (
-              SELECT 1 FROM xiangwan_questionnaire_fields AS field
-              WHERE field.questionnaire_version_id = version.questionnaire_version_id
-          )
+        WHERE assignment.tenant_id = $1 AND assignment.instance_id = $2
         ORDER BY assignment.assignment_version DESC
         LIMIT 1
-    ),
+    ), TRUE),
     NOT EXISTS (
         SELECT 1
         FROM xiangwan_instance_role_bindings AS role_binding

@@ -171,11 +171,14 @@ func (starter *fakeSubmissionTransactionStarter) beginSubmissionTx(
 }
 
 type fakeSubmissionTransaction struct {
-	existing  datarights.Case
-	findErr   error
-	caseErr   error
-	eventErr  error
-	commitErr error
+	generationErr    error
+	generationTenant uuid.UUID
+	generationID     uuid.UUID
+	existing         datarights.Case
+	findErr          error
+	caseErr          error
+	eventErr         error
+	commitErr        error
 
 	principalID      uuid.UUID
 	insertedCase     datarights.Case
@@ -184,6 +187,33 @@ type fakeSubmissionTransaction struct {
 	insertEventCalls int
 	commitCalls      int
 	rollbackCalls    int
+}
+
+func (tx *fakeSubmissionTransaction) lockActiveGeneration(_ context.Context, tenantID, generationID uuid.UUID) error {
+	tx.generationTenant, tx.generationID = tenantID, generationID
+	return tx.generationErr
+}
+
+func TestDataRightsWriterFencesGenerationBeforeCaseOrReplay(t *testing.T) {
+	t.Parallel()
+	submission := validSubmission()
+	generationID := uuid.New()
+	tx := &fakeSubmissionTransaction{generationErr: ErrDataRightsGenerationInactive, existing: caseForSubmission(t, submission, time.Now().UTC())}
+	writer := &Writer{transactions: &fakeSubmissionTransactionStarter{tx: tx}, now: time.Now, generationID: &generationID}
+	_, err := writer.Submit(context.Background(), submission)
+	if !errors.Is(err, ErrDataRightsGenerationInactive) || tx.principalID != uuid.Nil || tx.insertCaseCalls != 0 || tx.insertEventCalls != 0 || tx.commitCalls != 0 || tx.rollbackCalls != 1 || tx.generationTenant != submission.TenantID || tx.generationID != generationID {
+		t.Fatalf("Submit() error=%v tx=%+v", err, tx)
+	}
+}
+
+func TestDataRightsWriterForGenerationRejectsMissingConfiguration(t *testing.T) {
+	t.Parallel()
+	if _, err := NewWriterForGeneration(nil, uuid.New()); !errors.Is(err, ErrInvalidSubmissionCommand) {
+		t.Fatalf("nil database: %v", err)
+	}
+	if _, err := NewWriterForGeneration(&sql.DB{}, uuid.Nil); !errors.Is(err, ErrInvalidSubmissionCommand) {
+		t.Fatalf("nil generation: %v", err)
+	}
 }
 
 func (tx *fakeSubmissionTransaction) lockActivePrincipal(

@@ -2,7 +2,43 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { capacityText, projectHomePage, projectSessionDetail } = require("./model");
+const { capacityText, projectHomeCard, projectHomePage, projectSessionDetail } = require("./model");
+
+test("four activity blocks keep title/text independent and retain image-group order", () => {
+  const detail = projectSessionDetail(
+    {
+      content_blocks: [
+        { type: "title", title: " 活动安排 " },
+        { type: "text", body: "第一行\n第二行" },
+        {
+          type: "image",
+          images: [
+            { url: "/api/v1/xiangwan/covers/b.png", caption: "第二张" },
+            { url: "javascript:bad" },
+            { url: "/api/v1/xiangwan/covers/a.png" },
+          ],
+        },
+        { type: "link", title: "资料", url: "https://example.com/docs?a=1&b=2" },
+        { type: "link", title: "危险", url: "javascript:alert(1)" },
+        { type: "link", title: "账号", url: "https://user:pass@example.com/docs" },
+        { type: "link", title: "换行", url: "https://example.com/%0a" },
+      ],
+    },
+    { apiBaseUrl: "https://api.example.com" },
+  );
+  assert.deepEqual(detail.contentBlocks, [
+    { type: "title", title: "活动安排" },
+    { type: "text", title: "", body: "第一行\n第二行" },
+    {
+      type: "image",
+      images: [
+        { imageUrl: "https://api.example.com/api/v1/xiangwan/covers/b.png", caption: "第二张" },
+        { imageUrl: "https://api.example.com/api/v1/xiangwan/covers/a.png", caption: "" },
+      ],
+    },
+    { type: "link", title: "资料", url: "https://example.com/docs?a=1&b=2" },
+  ]);
+});
 
 test("home projection keeps one card per Session and detail-only CTA copy", () => {
   const page = projectHomePage({
@@ -242,6 +278,26 @@ test("detail projection exposes the prototype registration summary facts", () =>
   assert.equal(detail.groupMinimumText, "成团还需 3 人");
 });
 
+test("detail counts stay concise and closed activities never prompt users to form a group", () => {
+  for (const state of ["not_open", "open", "ended", "cancelled", "closed", "in_progress"]) {
+    const detail = projectSessionDetail({
+      display: {
+        state,
+        capacity: 20,
+        confirmed_registration_count: 2,
+        sellable_capacity: 16,
+        needed_to_reach_group_minimum: 3,
+      },
+    });
+    assert.equal(detail.registrationCountText, "已报名 2 人 / 限额 20 人");
+    assert.equal(detail.remainingText, state === "open" ? "剩余 16 个名额" : "");
+    assert.equal(
+      detail.groupMinimumText,
+      ["open", "not_open"].includes(state) ? "成团还需 3 人" : "",
+    );
+  }
+});
+
 test("detail title uses the Instance with the Session as a secondary line", () => {
   const detail = projectSessionDetail({
     instance_title: "第 12 期 · AI 共创夜",
@@ -330,6 +386,7 @@ test("detail projection preserves canonical history and offline map coordinates"
     series_id: "series-1",
     session_id: "session-1",
     successful_published_instance_count: 4,
+    completed_instance_count: 3,
     historical_registration_count: 28,
     price_cents: 0,
     delivery: {
@@ -346,7 +403,7 @@ test("detail projection preserves canonical history and offline map coordinates"
   assert.equal(detail.seriesId, "series-1");
   assert.equal(detail.successfulPublishedInstanceCount, 4);
   assert.equal(detail.historicalRegistrationCount, 28);
-  assert.equal(detail.historyText, "已举办 4 期 · 累计 28 人参加");
+  assert.equal(detail.historyText, "已举办 3 期 · 累计 28 人参加");
   assert.equal(detail.longitude, 117.2);
   assert.equal(detail.latitude, 39.1);
   assert.equal(detail.canOpenLocation, true);
@@ -443,6 +500,8 @@ test("detail projection keeps named leaders and falls back to initial avatars", 
   assert.deepEqual(detail.leaders, [
     {
       displayName: "陆远",
+      description: "",
+      tags: [],
       roleLabel: "主持人",
       headline: "连续创业者",
       avatarUrl: "https://api.example.com/api/v1/xiangwan/avatars/lu.webp",
@@ -450,6 +509,8 @@ test("detail projection keeps named leaders and falls back to initial avatars", 
     },
     {
       displayName: "陈曦",
+      description: "",
+      tags: [],
       roleLabel: "分享嘉宾",
       headline: "",
       avatarUrl: "https://thirdwx.qlogo.cn/mmopen/vi_32/Q0j4TwGTfTLOZ4lJyZ8fGg/132",
@@ -457,6 +518,8 @@ test("detail projection keeps named leaders and falls back to initial avatars", 
     },
     {
       displayName: "王芳",
+      description: "",
+      tags: [],
       roleLabel: "邀约嘉宾",
       headline: "",
       avatarUrl: "",
@@ -530,4 +593,53 @@ test("detail projection joins previous review media, caps at three and requires 
     completedAt: "09-01 20:00",
     imageUrls: [],
   });
+});
+
+test("home type colours survive renamed labels and distinguish configured custom types", () => {
+  const { setActivityTypeCatalogue } = require("../../utils/activity-types");
+  setActivityTypeCatalogue([{ code: "ai_roundtable", name: "改名后的圆桌" }]);
+  try {
+    const renamed = projectHomeCard({ activity_type: "ai_roundtable" });
+    assert.equal(renamed.activityType, "改名后的圆桌");
+    assert.equal(renamed.activityTone, "yellow");
+    const tones = new Set(
+      ["a", "b", "c", "d"].map(
+        (value) => projectHomeCard({ activity_type: "a".repeat(31) + value }).activityTone,
+      ),
+    );
+    assert.ok(tones.size > 1);
+    assert.equal(projectHomeCard({ activity_type: "course" }).activityTone, "blue");
+    assert.equal(projectHomeCard({ activity_type: "competition" }).activityTone, "green");
+  } finally {
+    setActivityTypeCatalogue([]);
+  }
+});
+
+test("home titles never fall back to internal Session labels", () => {
+  const page = projectHomePage({
+    cards: [
+      { session_id: "s1", instance_title: "公开活动", session_title: "内部测试111" },
+      { session_id: "s2", series_title: "公开系列", session_title: "内部测试222" },
+      { session_id: "s3", session_title: "内部测试333" },
+    ],
+  });
+  assert.deepEqual(
+    page.cards.map((card) => card.title),
+    ["公开活动", "公开系列", "活动详情"],
+  );
+  assert.deepEqual(
+    page.cards.map((card) => card.sessionId),
+    ["s1", "s2", "s3"],
+  );
+});
+
+test("publication alone never supplies a completed history count", () => {
+  const base = { successful_published_instance_count: 9, historical_registration_count: 12 };
+  assert.equal(projectSessionDetail(base).historyText, "");
+  assert.equal(projectSessionDetail({ ...base, completed_instance_count: 0 }).historyText, "");
+  for (const value of [-1, 0.5, "3", null])
+    assert.equal(
+      projectSessionDetail({ ...base, completed_instance_count: value }).historyText,
+      "",
+    );
 });

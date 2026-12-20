@@ -108,3 +108,74 @@
   color: #8793a5;
   font-size: 23rpx;
 }
+
+.favorite-actions {
+  flex-wrap: wrap;
+}
+.favorite-date,
+.unavailable-label {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 360px) {
+  .favorite-cover {
+    width: 190rpx;
+    height: 254rpx;
+  }
+  .favorite-actions {
+    align-items: flex-start;
+    flex-direction: row;
+  }
+}
+
+.favorite-cover {
+  font-size: 44rpx;
+}
+.favorite-event-info .row-card-title {
+  margin: 0;
+  font-size: 30rpx;
+  line-height: 1.4;
+}
+.favorites-heading {
+  gap: 20rpx;
+  align-items: baseline;
+}
+.favorites-count {
+  flex: none;
+  font-size: 21rpx;
+}
+.favorite-actions {
+  align-items: center;
+  gap: 8rpx 18rpx;
+}
+.favorite-action {
+  width: 160rpx;
+}
+.favorite-date {
+  font-size: 23rpx;
+  line-height: 1.5;
+}
+.favorite-meta {
+  min-width: 0;
+  font-size: 23rpx;
+  line-height: 1.5;
+}
+.favorite-meta > text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.favorite-primary-action {
+  flex: none;
+  width: 160rpx;
+}
+.favorite-remove-action {
+  flex: none;
+  width: 132rpx;
+  margin-left: auto;
+}
+.favorite-actions .unavailable-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 23rpx;
+  line-height: 1.5;
+}

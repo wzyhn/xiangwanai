@@ -85,9 +85,28 @@ func (m *MiniApp) MsgSecCheck(ctx context.Context, appID, appSecret string, req 
 	if req.Version == 0 {
 		req.Version = contentSafetyVersion
 	}
-	var resp MsgSecCheckResponse
-	if err := m.postWithAccessToken(ctx, appID, appSecret, "/wxa/msg_sec_check", req, &resp); err != nil {
+	var raw json.RawMessage
+	if err := m.postWithAccessToken(ctx, appID, appSecret, "/wxa/msg_sec_check", req, &raw); err != nil {
 		return nil, err
+	}
+	var evidence struct {
+		ErrCode *int `json:"errcode"`
+		Result  *struct {
+			Suggest string `json:"suggest"`
+			Label   *int   `json:"label"`
+		} `json:"result"`
+		TraceID string `json:"trace_id"`
+	}
+	if json.Unmarshal(raw, &evidence) != nil || evidence.ErrCode == nil || *evidence.ErrCode != 0 ||
+		evidence.Result == nil || evidence.Result.Label == nil || strings.TrimSpace(evidence.TraceID) == "" {
+		return nil, fmt.Errorf("wechat msg_sec_check missing verdict evidence")
+	}
+	if evidence.Result.Suggest != "pass" && evidence.Result.Suggest != "review" && evidence.Result.Suggest != "risky" {
+		return nil, fmt.Errorf("wechat msg_sec_check invalid verdict")
+	}
+	var resp MsgSecCheckResponse
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("wechat msg_sec_check invalid response")
 	}
 	return &resp, nil
 }
@@ -115,6 +134,9 @@ func (m *MiniApp) postWithAccessToken(ctx context.Context, appID, appSecret, pat
 	if err != nil {
 		if shouldRetryWechatAccessTokenErr(err) {
 			refreshedToken, refreshErr := m.getAccessToken(ctx, appID, appSecret, true)
+			if refreshErr != nil {
+				return refreshErr
+			}
 			if refreshErr == nil && refreshedToken != accessToken {
 				respBody, err = m.doAccessTokenJSONRequest(ctx, refreshedToken, path, payload)
 			}
@@ -153,7 +175,7 @@ func (m *MiniApp) doAccessTokenJSONRequest(ctx context.Context, accessToken, pat
 
 	resp, err := m.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("wechat %s request failed: %w", path, err)
+		return nil, fmt.Errorf("wechat %s request failed: %w", path, sanitizeWechatRequestError(err))
 	}
 	defer resp.Body.Close()
 
@@ -163,14 +185,20 @@ func (m *MiniApp) doAccessTokenJSONRequest(ctx context.Context, accessToken, pat
 	}
 
 	var wechatErr contentSafetyError
-	if err := json.Unmarshal(respBody, &wechatErr); err == nil && wechatErr.ErrCode != 0 {
-		return nil, fmt.Errorf("wechat %s error: %d %s", path, wechatErr.ErrCode, strings.TrimSpace(wechatErr.ErrMsg))
+	if err := json.Unmarshal(respBody, &wechatErr); err != nil {
+		return nil, fmt.Errorf("wechat %s invalid response", path)
+	}
+	if wechatErr.ErrCode != 0 {
+		return nil, &APIError{Operation: path, Code: wechatErr.ErrCode}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("wechat %s HTTP status: %d", path, resp.StatusCode)
 	}
 
 	return respBody, nil
 }
 
 func shouldRetryWechatAccessTokenErr(err error) bool {
-	normalized := strings.ToLower(strings.TrimSpace(err.Error()))
-	return strings.Contains(normalized, "40001") || strings.Contains(normalized, "42001")
+	code, ok := APIErrorCode(err)
+	return ok && shouldRetryWechatAccessToken(code)
 }

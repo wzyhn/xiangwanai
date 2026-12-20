@@ -271,3 +271,49 @@ test("a cancellation receipt never crosses registration or Session identity", ()
   assert.equal(applyCancellationReceiptToDetail(crossed, receipt), crossed);
   assert.equal(detailReflectsCancellationReceipt(crossed, receipt), false);
 });
+
+for (const [received, current] of [
+  ["unknown", "closed_unpaid"],
+  ["unknown", "paid_confirmed"],
+  ["closed_unpaid", "paid_confirmed"],
+]) {
+  test(`cancelled registration accepts subsequent payment resolution ${received} -> ${current}`, () => {
+    const receipt = projectRegistrationCancellation(
+      cancellationFixture({
+        policy_version: "cancel-v3",
+        order: { order_id: ORDER_ID, payment_status: received, version: 3 },
+        next_action:
+          received === "unknown" ? "payment_confirmation_pending" : "cancellation_completed",
+      }),
+      REGISTRATION_ID,
+      SESSION_ID,
+    );
+    const detail = {
+      ...applyCancellationReceiptToDetail(
+        { registrationId: REGISTRATION_ID, sessionId: SESSION_ID },
+        receipt,
+      ),
+      orderId: ORDER_ID,
+      registrationVersion: 4,
+      paymentStatus: current,
+      state: current === "paid_confirmed" ? "refund_processing" : "cancelled",
+    };
+    assert.equal(detailReflectsCancellationReceipt(detail, receipt), true);
+    assert.equal(
+      detailReflectsCancellationReceipt({ ...detail, hasActiveAccess: true }, receipt),
+      false,
+    );
+    assert.equal(
+      detailReflectsCancellationReceipt({ ...detail, registrationVersion: 2 }, receipt),
+      false,
+    );
+    assert.equal(
+      detailReflectsCancellationReceipt({ ...detail, paymentStatus: "pending" }, receipt),
+      false,
+    );
+    assert.equal(
+      detailReflectsCancellationReceipt({ ...detail, orderId: SESSION_ID }, receipt),
+      false,
+    );
+  });
+}

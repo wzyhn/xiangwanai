@@ -20,6 +20,7 @@ import (
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/admin"
 	checkinpostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/checkin/postgres"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/coupon"
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/people"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/resource"
 	resourcepostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/resource/postgres"
 	"github.com/google/uuid"
@@ -351,6 +352,10 @@ WHERE profile.tenant_id = $1
 }
 
 type Catalog struct {
+	policyDefaults                map[string]activity.PublishedPolicy
+	registrationSettings          bool
+	scopedQuestionnaires          bool
+	managedReviews                bool
 	db                            *sql.DB
 	tenantID                      uuid.UUID
 	generationID                  uuid.UUID
@@ -566,6 +571,13 @@ func (catalog *Catalog) ListSeries(
 	if err != nil {
 		return xiangwanadmin.SeriesPage{}, err
 	}
+	seriesPointers := make([]*activity.Series, len(items))
+	for index := range items {
+		seriesPointers[index] = &items[index]
+	}
+	if err := fillSeriesActivityTypes(ctx, tx, catalog.tenantID, seriesPointers); err != nil {
+		return xiangwanadmin.SeriesPage{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return xiangwanadmin.SeriesPage{}, fmt.Errorf("commit admin Series read: %w", err)
 	}
@@ -588,13 +600,14 @@ func (catalog *Catalog) CreateSeries(
 	if !catalog.valid(ctx) || !validWriteIdentity(
 		command.ActorID, command.IdentityLinkID, command.OperationID, command.RequestID,
 	) || utf8.RuneCountInString(command.Title) < 1 ||
-		utf8.RuneCountInString(command.Title) > 200 {
+		utf8.RuneCountInString(command.Title) > 200 || !validActivityType(command.ActivityType) {
 		return activity.Series{}, xiangwanadmin.ErrInvalidCatalogRequest
 	}
 	digest, err := commandDigest(struct {
-		Title       string `json:"title"`
-		HomeVisible bool   `json:"home_visible"`
-	}{Title: command.Title, HomeVisible: command.HomeVisible})
+		Title        string                `json:"title"`
+		HomeVisible  bool                  `json:"home_visible"`
+		ActivityType activity.ActivityType `json:"activity_type"`
+	}{Title: command.Title, HomeVisible: command.HomeVisible, ActivityType: command.ActivityType})
 	if err != nil {
 		return activity.Series{}, err
 	}
@@ -620,12 +633,18 @@ func (catalog *Catalog) CreateSeries(
 		}
 		return receipt.Value, nil
 	}
+	if err := requireActivityType(ctx, tx, catalog.tenantID, command.ActivityType); err != nil {
+		return activity.Series{}, err
+	}
 	value, err := activitypostgres.NewRepository(tx).CreateSeries(ctx, activity.Series{
 		TenantID: catalog.tenantID, Title: command.Title,
 		Status: activity.SeriesStatusDraft,
 	})
 	if err != nil {
 		return activity.Series{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE xiangwan_activity_series SET activity_type = $3 WHERE tenant_id = $1 AND id = $2`, catalog.tenantID, value.ID, command.ActivityType); err != nil {
+		return activity.Series{}, fmt.Errorf("set new Series activity type: %w", err)
 	}
 	if !command.HomeVisible {
 		if _, err := tx.ExecContext(ctx, `
@@ -640,6 +659,7 @@ WHERE tenant_id = $1 AND id = $2
 			return activity.Series{}, err
 		}
 	}
+	value.ActivityType = &command.ActivityType
 	if err := writeOperationAndAudit(
 		ctx, tx, catalog.tenantID, command.ActorID, command.IdentityLinkID,
 		command.OperationID, "series.create", digest,
@@ -676,7 +696,7 @@ func (catalog *Catalog) ListInstances(
 	err = tx.QueryRowContext(ctx, `
 SELECT COUNT(*)
 FROM xiangwan_activity_instances
-WHERE tenant_id = $1
+WHERE tenant_id = $1 AND deleted_at IS NULL
   AND ($2::UUID IS NULL OR series_id = $2)
 `, catalog.tenantID, nullableUUID(seriesID)).Scan(&total)
 	if err != nil {
@@ -686,13 +706,17 @@ WHERE tenant_id = $1
 SELECT
     instance.id, instance.tenant_id, instance.series_id, instance.issue_no, instance.title,
     instance.status, instance.activity_type, TO_JSON(instance.quick_tag_codes),
-    instance.cover_image_url, instance.detail_blocks, instance.publication_version,
+    instance.cover_image_url, instance.group_join_image_url, instance.detail_blocks, instance.publication_version,
     instance.presentation_revision,
     instance.scheduled_at, instance.published_at, instance.completed_at,
     instance.version,
     instance.created_at, instance.updated_at,
     series.title,
-    COUNT(session.id)
+    COUNT(session.id),
+    (instance.status IN ('completed','archived') OR (instance.status='published'
+       AND COUNT(session.id)>0
+       AND COUNT(session.id) FILTER (WHERE session.status IN ('ended','archived') OR (session.status='published' AND session.session_end_at<=now()))>0
+       AND COUNT(session.id) FILTER (WHERE session.status IN ('cancelled','ended','archived') OR (session.status='published' AND session.session_end_at<=now()))=COUNT(session.id)))
 FROM xiangwan_activity_instances AS instance
 JOIN xiangwan_activity_series AS series
   ON series.tenant_id = instance.tenant_id
@@ -701,6 +725,7 @@ LEFT JOIN xiangwan_activity_sessions AS session
   ON session.tenant_id = instance.tenant_id
  AND session.instance_id = instance.id
 WHERE instance.tenant_id = $1
+  AND instance.deleted_at IS NULL
   AND ($2::UUID IS NULL OR instance.series_id = $2)
 GROUP BY instance.id, series.title
 ORDER BY instance.updated_at DESC, instance.id DESC
@@ -723,6 +748,11 @@ OFFSET $3 LIMIT $4
 	}
 	if err := rows.Close(); err != nil {
 		return xiangwanadmin.InstancePage{}, fmt.Errorf("close admin Instances: %w", err)
+	}
+	if catalog.managedReviews {
+		if err := fillInstanceReviewSummaries(ctx, tx, catalog.tenantID, items); err != nil {
+			return xiangwanadmin.InstancePage{}, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return xiangwanadmin.InstancePage{}, fmt.Errorf("commit admin Instance read: %w", err)
@@ -747,6 +777,9 @@ func (catalog *Catalog) GetInstance(
 	}
 	defer func() { _ = tx.Rollback() }()
 	repository := activitypostgres.NewRepository(tx)
+	if catalog.registrationSettings {
+		repository.EnableRegistrationSettings()
+	}
 	instance, err := repository.GetInstance(ctx, catalog.tenantID, instanceID)
 	if errors.Is(err, activitypostgres.ErrInstanceNotFound) {
 		return xiangwanadmin.InstanceDetail{}, xiangwanadmin.ErrTargetNotFound
@@ -756,6 +789,9 @@ func (catalog *Catalog) GetInstance(
 	}
 	series, err := repository.GetSeries(ctx, catalog.tenantID, instance.SeriesID)
 	if err != nil {
+		return xiangwanadmin.InstanceDetail{}, err
+	}
+	if err := fillSeriesActivityTypes(ctx, tx, catalog.tenantID, []*activity.Series{&series}); err != nil {
 		return xiangwanadmin.InstanceDetail{}, err
 	}
 	sessions, err := repository.ListInstanceSessions(ctx, catalog.tenantID, instanceID)
@@ -785,6 +821,16 @@ WHERE tenant_id = $1 AND instance_id = $2
 			SourceInstanceID: sourceID, SourceInstanceVersion: sourceVersion,
 			SourcePresentationRevision:   sourcePresentationRevision,
 			SourceQuestionnaireVersionID: sourceQuestionnaireVersionID.UUID,
+		}
+	}
+	if catalog.registrationSettings {
+		refs, err := instanceOperationalReferences(ctx, tx, catalog.tenantID, instanceID)
+		if err != nil {
+			return xiangwanadmin.InstanceDetail{}, err
+		}
+		now := catalog.now().UTC()
+		for i := range sessions {
+			setOperationalEditability(&sessions[i], instance.Status, refs[sessions[i].ID]+refs[uuid.Nil], now)
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -833,9 +879,13 @@ func (catalog *Catalog) GetInstanceReviewStatus(
 		return xiangwanadmin.InstanceReviewStatus{}, err
 	}
 
+	resources := resourcepostgres.NewRepository(tx)
+	if catalog.managedReviews {
+		resources = resourcepostgres.NewManagedRepository(tx)
+	}
 	status, err := readInstanceReviewStatus(
 		ctx, catalog.tenantID, instance, sessions, catalog.externalDomains,
-		resourcepostgres.NewRepository(tx),
+		resources,
 	)
 	if err != nil {
 		return xiangwanadmin.InstanceReviewStatus{}, err
@@ -982,6 +1032,17 @@ func (catalog *Catalog) CreateInstance(
 	command.CoverImageURL = strings.TrimSpace(command.CoverImageURL)
 	command.QuickTagCodes = append([]string(nil), command.QuickTagCodes...)
 	detailBlocks, detailBlocksErr := activity.NormalizeDetailBlocks(command.DetailBlocks)
+	leaders, leadersErr := people.NormalizeLeaderAssignments(command.Leaders)
+	if command.RegistrationSettings != nil {
+		normalized, e := activity.NormalizeRegistrationSettings(*command.RegistrationSettings)
+		if e != nil {
+			return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
+		}
+		command.RegistrationSettings = &normalized
+	}
+	if !activity.ValidInstanceCoverImageURL(command.GroupJoinImageURL) || (command.RegistrationSettings != nil && command.RegistrationSettings.GroupJoinEnabled && command.GroupJoinImageURL == "") {
+		return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
+	}
 	if !catalog.valid(ctx) || !validWriteIdentity(
 		command.ActorID, command.IdentityLinkID, command.OperationID, command.RequestID,
 	) || command.SeriesID == uuid.Nil || command.ExpectedSeriesVersion < 1 ||
@@ -991,14 +1052,15 @@ func (catalog *Catalog) CreateInstance(
 				command.ExpectedSourceQuestionnaireVersionID != uuid.Nil)) ||
 		(command.SourceInstanceID != uuid.Nil &&
 			(command.ExpectedSourceVersion < 1 || command.ExpectedSourcePresentationRevision < 1)) ||
-		(command.Title != "" && utf8.RuneCountInString(command.Title) > 200) ||
-		!validActivityType(command.ActivityType) ||
+		(command.Title == "" || utf8.RuneCountInString(command.Title) > 200) ||
+		(command.ActivityType != "" && !validActivityType(command.ActivityType)) ||
 		!activity.ValidQuickTagCodes(command.QuickTagCodes) ||
 		!activity.ValidInstanceCoverImageURL(command.CoverImageURL) ||
-		detailBlocksErr != nil {
+		detailBlocksErr != nil || leadersErr != nil || (command.PreviousReviewInstanceID != nil && *command.PreviousReviewInstanceID == uuid.Nil) {
 		return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
 	}
 	command.DetailBlocks = detailBlocks
+	command.Leaders = leaders
 	digestPayload := struct {
 		SeriesID      uuid.UUID              `json:"series_id"`
 		SeriesVersion int64                  `json:"series_version"`
@@ -1031,6 +1093,49 @@ func (catalog *Catalog) CreateInstance(
 		}{digestPayload, command.SourceInstanceID, command.ExpectedSourceVersion,
 			command.ExpectedSourcePresentationRevision,
 			command.ExpectedSourceQuestionnaireVersionID})
+	}
+	if command.ExpectedSourceQuestionnaireAssignmentVersion != nil {
+		if command.SourceInstanceID == uuid.Nil || *command.ExpectedSourceQuestionnaireAssignmentVersion < 0 {
+			return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
+		}
+		if err == nil {
+			digest, err = commandDigest(struct {
+				Base                           string
+				QuestionnaireAssignmentVersion int64
+			}{digest, *command.ExpectedSourceQuestionnaireAssignmentVersion})
+		}
+	}
+	if err == nil && len(leaders) > 0 {
+		digest, err = commandDigest(struct {
+			Base    string
+			Leaders []people.LeaderAssignment
+		}{digest, leaders})
+	}
+	if command.QuestionnaireConfiguration != nil {
+		normalized, e := normalizeQuestionnaireConfiguration(*command.QuestionnaireConfiguration)
+		if e != nil || normalized.ExpectedVersion != 0 {
+			return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
+		}
+		command.QuestionnaireConfiguration = &normalized
+		if err == nil {
+			digest, err = commandDigest(struct {
+				Base          string
+				Configuration *xiangwanadmin.QuestionnaireConfiguration
+			}{digest, command.QuestionnaireConfiguration})
+		}
+	}
+	if err == nil && command.PreviousReviewInstanceID != nil {
+		digest, err = commandDigest(struct {
+			Base     string
+			Previous *uuid.UUID
+		}{digest, command.PreviousReviewInstanceID})
+	}
+	if err == nil && (command.RegistrationSettings != nil || command.GroupJoinImageURL != "") {
+		digest, err = commandDigest(struct {
+			Base       string
+			Settings   *activity.RegistrationSettings
+			GroupImage string
+		}{digest, command.RegistrationSettings, command.GroupJoinImageURL})
 	}
 	if err != nil {
 		return activity.Instance{}, err
@@ -1076,15 +1181,15 @@ func (catalog *Catalog) CreateInstance(
 		}
 		return activity.Instance{}, err
 	}
-	var seriesTitle string
+	var seriesActivityType sql.NullString
 	var seriesStatus activity.SeriesStatus
 	var seriesVersion int64
 	err = tx.QueryRowContext(ctx, `
-SELECT title, status, version
+SELECT activity_type, status, version
 FROM xiangwan_activity_series
 WHERE tenant_id = $1 AND id = $2
 FOR UPDATE
-`, catalog.tenantID, command.SeriesID).Scan(&seriesTitle, &seriesStatus, &seriesVersion)
+`, catalog.tenantID, command.SeriesID).Scan(&seriesActivityType, &seriesStatus, &seriesVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return activity.Instance{}, xiangwanadmin.ErrTargetNotFound
 	}
@@ -1095,6 +1200,13 @@ FOR UPDATE
 		seriesVersion != command.ExpectedSeriesVersion {
 		return activity.Instance{}, xiangwanadmin.ErrVersionConflict
 	}
+	if !seriesActivityType.Valid || !validActivityType(activity.ActivityType(seriesActivityType.String)) {
+		return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
+	}
+	if command.ActivityType != "" && string(command.ActivityType) != seriesActivityType.String {
+		return activity.Instance{}, xiangwanadmin.ErrVersionConflict
+	}
+	command.ActivityType = activity.ActivityType(seriesActivityType.String)
 	if command.SourceInstanceID != uuid.Nil {
 		var sourceVersion, sourcePresentationRevision int64
 		if err := tx.QueryRowContext(ctx, `
@@ -1113,9 +1225,18 @@ FOR SHARE
 			sourcePresentationRevision != command.ExpectedSourcePresentationRevision {
 			return activity.Instance{}, xiangwanadmin.ErrVersionConflict
 		}
+		if command.ExpectedSourceQuestionnaireAssignmentVersion != nil {
+			var assignmentVersion int64
+			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(assignment_version),0) FROM xiangwan_instance_questionnaires WHERE tenant_id=$1 AND instance_id=$2`, catalog.tenantID, command.SourceInstanceID).Scan(&assignmentVersion); err != nil {
+				return activity.Instance{}, err
+			}
+			if assignmentVersion != *command.ExpectedSourceQuestionnaireAssignmentVersion {
+				return activity.Instance{}, xiangwanadmin.ErrVersionConflict
+			}
+		}
 		var sourceQuestionnaireVersionID uuid.UUID
 		err = tx.QueryRowContext(ctx, `
-SELECT questionnaire_version_id
+SELECT COALESCE(questionnaire_version_id,'00000000-0000-0000-0000-000000000000'::uuid)
 FROM xiangwan_instance_questionnaires
 WHERE tenant_id = $1 AND instance_id = $2
 ORDER BY assignment_version DESC
@@ -1154,13 +1275,9 @@ SELECT EXISTS(
 	if issueNo < 1 {
 		return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
 	}
-	canonicalTitle := formatInstanceTitle(issueNo, seriesTitle)
-	if utf8.RuneCountInString(canonicalTitle) > 200 {
-		return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
-	}
 	value, err := activitypostgres.NewRepository(tx).CreateInstance(ctx, activity.Instance{
 		TenantID: catalog.tenantID, SeriesID: command.SeriesID,
-		IssueNo: issueNo, Title: canonicalTitle, Status: activity.InstanceStatusDraft,
+		IssueNo: issueNo, Title: command.Title, Status: activity.InstanceStatusDraft,
 		ActivityType:  &command.ActivityType,
 		QuickTagCodes: command.QuickTagCodes,
 		CoverImageURL: command.CoverImageURL,
@@ -1168,6 +1285,56 @@ SELECT EXISTS(
 	})
 	if err != nil {
 		return activity.Instance{}, err
+	}
+	if command.GroupJoinImageURL != "" {
+		if _, e := tx.ExecContext(ctx, `UPDATE xiangwan_activity_instances SET group_join_image_url=$3 WHERE tenant_id=$1 AND id=$2`, catalog.tenantID, value.ID, command.GroupJoinImageURL); e != nil {
+			return activity.Instance{}, e
+		}
+		value.GroupJoinImageURL = command.GroupJoinImageURL
+	}
+	if command.RegistrationSettings != nil {
+		settings, _, e := catalog.writeRegistrationSettings(ctx, tx.Tx, value.ID, command.ActorID, *command.RegistrationSettings)
+		if e != nil {
+			return activity.Instance{}, e
+		}
+		value.RegistrationSettings = &settings
+	}
+	if command.QuestionnaireConfiguration != nil {
+		configuration := *command.QuestionnaireConfiguration
+		if configuration.Inherit {
+			if configuration.Scope != "series" || len(configuration.Fields) > 0 {
+				return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
+			}
+			defaults, readErr := readSeriesQuestionnaireDefaults(ctx, tx, catalog.tenantID, command.SeriesID)
+			if readErr != nil {
+				return activity.Instance{}, readErr
+			}
+			if defaults.SeriesVersion != configuration.ExpectedSeriesVersion {
+				return activity.Instance{}, xiangwanadmin.ErrVersionConflict
+			}
+			if err := catalog.inheritSeriesQuestionnaire(ctx, tx, command.ActorID, value.ID, command.SeriesID); err != nil {
+				return activity.Instance{}, err
+			}
+		} else if _, err := catalog.configureQuestionnaireTx(ctx, tx, command.ActorID, value.ID, configuration); err != nil {
+			return activity.Instance{}, err
+		}
+	} else if catalog.scopedQuestionnaires {
+		if err := catalog.inheritSeriesQuestionnaire(ctx, tx, command.ActorID, value.ID, command.SeriesID); err != nil {
+			return activity.Instance{}, err
+		}
+	}
+	if len(leaders) > 0 {
+		if err := catalog.appendInstanceLeaders(ctx, tx.Tx, value.ID, command.ActorID, 1, leaders); err != nil {
+			return activity.Instance{}, err
+		}
+	}
+	if command.PreviousReviewInstanceID != nil {
+		if _, err := resourcepostgres.AppendManualReviewSelection(ctx, tx.Tx, catalog.tenantID, command.ActorID, command.OperationID, value.ID, 0, command.PreviousReviewInstanceID, catalog.externalDomains); err != nil {
+			if errors.Is(err, resource.ErrReviewResourceConflict) || errors.Is(err, resource.ErrInvalidReviewResourceCommand) {
+				return activity.Instance{}, xiangwanadmin.ErrVersionConflict
+			}
+			return activity.Instance{}, err
+		}
 	}
 	if command.SourceInstanceID != uuid.Nil {
 		if _, err := tx.ExecContext(ctx, `
@@ -1391,72 +1558,17 @@ func (catalog *Catalog) PublishInstance(
 	) || command.InstanceID == uuid.Nil || command.ExpectedInstanceVersion < 1 {
 		return activity.PublicationEvent{}, xiangwanadmin.ErrInvalidCatalogRequest
 	}
-	// Fail uniformly before exposing target existence or readiness details. The
-	// preflight authorization and the reads it guards share one snapshot, and
-	// the Publisher repeats this authorization inside the commit transaction.
-	tx, err := catalog.beginAuthorizedRead(ctx, xiangwanadmin.Principal{
-		PrincipalID: command.ActorID, IdentityLinkID: command.IdentityLinkID,
-	})
-	if err != nil {
-		return activity.PublicationEvent{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-	repository := activitypostgres.NewRepository(tx)
-	instance, err := repository.GetInstance(ctx, catalog.tenantID, command.InstanceID)
-	if errors.Is(err, activitypostgres.ErrInstanceNotFound) {
-		return activity.PublicationEvent{}, xiangwanadmin.ErrTargetNotFound
-	}
-	if err != nil {
-		return activity.PublicationEvent{}, err
-	}
-	sessions, err := repository.ListInstanceSessions(ctx, catalog.tenantID, command.InstanceID)
-	if err != nil {
-		return activity.PublicationEvent{}, err
-	}
-	if err := activitypostgres.ValidatePublishedQuickTagCodes(
-		ctx, tx, catalog.tenantID, instance.QuickTagCodes,
-	); err != nil {
-		if errors.Is(err, activitypostgres.ErrPublicationQuickTagUnavailable) {
-			return activity.PublicationEvent{}, xiangwanadmin.ErrQuickTagNotPublished
-		}
-		return activity.PublicationEvent{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return activity.PublicationEvent{}, fmt.Errorf(
-			"commit admin publication preflight read: %w", err,
-		)
-	}
-	readiness := activity.PublicationReferenceReadiness{
-		QuestionnaireReady: true,
-		PeopleReady:        true,
-		ContentReady:       true,
-		ResourcesReady:     true,
-		QuickTagsReady:     true,
-	}
-	candidate := activity.InstancePublicationCandidate{
-		SeriesID: instance.SeriesID, InstanceID: instance.ID,
-		QuickTagCodes: append([]string(nil), instance.QuickTagCodes...),
-		Sessions:      make([]activity.SessionPublicationCandidate, 0, len(sessions)),
-	}
-	if instance.ActivityType != nil {
-		candidate.ActivityType = *instance.ActivityType
-	}
-	for _, session := range sessions {
-		value, conversionErr := publicationCandidateFromSession(session, readiness)
-		if conversionErr != nil {
-			return activity.PublicationEvent{}, conversionErr
-		}
-		candidate.Sessions = append(candidate.Sessions, value)
-	}
-	if err := activity.CheckInstancePublication(candidate); err != nil {
-		return activity.PublicationEvent{}, fmt.Errorf("%w: %w", xiangwanadmin.ErrPublicationInvalid, err)
-	}
-	event, err := catalog.publisher.Publish(ctx, activitypostgres.PublishInstanceCommand{
+	event, err := catalog.publisher.PublishFromCatalog(ctx, activitypostgres.PublishInstanceCommand{
 		TenantID: catalog.tenantID, PublishedBy: command.ActorID,
 		AdminIdentityLinkID:     command.IdentityLinkID,
 		ExpectedInstanceVersion: command.ExpectedInstanceVersion,
-		Candidate:               candidate, IdempotencyKey: command.OperationID,
-		RequestID: command.RequestID,
+		Candidate:               activity.InstancePublicationCandidate{InstanceID: command.InstanceID},
+		IdempotencyKey:          command.OperationID,
+		RequestID:               command.RequestID,
+	}, func(ctx context.Context, tx activitypostgres.DBTX) error {
+		return catalog.authorizer.lockActivityOperatorIdentity(ctx, tx, command.ActorID, command.IdentityLinkID)
+	}, func(ctx context.Context, tx activitypostgres.DBTX) (activity.InstancePublicationCandidate, error) {
+		return catalog.loadPublicationCandidate(ctx, tx, command.InstanceID)
 	})
 	if errors.Is(err, activitypostgres.ErrPublicationConflict) ||
 		errors.Is(err, activitypostgres.ErrPublicationSessionSet) ||
@@ -1482,6 +1594,53 @@ func (catalog *Catalog) PublishInstance(
 		)
 	}
 	return event, err
+}
+
+func (catalog *Catalog) loadPublicationCandidate(
+	ctx context.Context,
+	tx activitypostgres.DBTX,
+	instanceID uuid.UUID,
+) (activity.InstancePublicationCandidate, error) {
+	repository := activitypostgres.NewRepository(tx)
+	instance, err := repository.GetInstance(ctx, catalog.tenantID, instanceID)
+	if errors.Is(err, activitypostgres.ErrInstanceNotFound) {
+		return activity.InstancePublicationCandidate{}, xiangwanadmin.ErrTargetNotFound
+	}
+	if err != nil {
+		return activity.InstancePublicationCandidate{}, err
+	}
+	sessions, err := repository.ListInstanceSessions(ctx, catalog.tenantID, instanceID)
+	if err != nil {
+		return activity.InstancePublicationCandidate{}, err
+	}
+	if err := activitypostgres.ValidatePublishedQuickTagCodes(
+		ctx, tx, catalog.tenantID, instance.QuickTagCodes,
+	); err != nil {
+		return activity.InstancePublicationCandidate{}, err
+	}
+	readiness := activity.PublicationReferenceReadiness{
+		QuestionnaireReady: true,
+		PeopleReady:        true,
+		ContentReady:       true,
+		ResourcesReady:     true,
+		QuickTagsReady:     true,
+	}
+	candidate := activity.InstancePublicationCandidate{
+		SeriesID: instance.SeriesID, InstanceID: instance.ID,
+		QuickTagCodes: append([]string(nil), instance.QuickTagCodes...),
+		Sessions:      make([]activity.SessionPublicationCandidate, 0, len(sessions)),
+	}
+	if instance.ActivityType != nil {
+		candidate.ActivityType = *instance.ActivityType
+	}
+	for _, session := range sessions {
+		value, err := publicationCandidateFromSession(session, readiness)
+		if err != nil {
+			return activity.InstancePublicationCandidate{}, err
+		}
+		candidate.Sessions = append(candidate.Sessions, value)
+	}
+	return candidate, nil
 }
 
 type completionSessionRow struct {
@@ -1715,9 +1874,17 @@ func (catalog *Catalog) UpdateInstance(
 			"instance", command.InstanceID, command.RequestID, resultErr,
 		)
 	}()
+	var title string
+	if command.Title != nil {
+		title = strings.TrimSpace(*command.Title)
+	}
 	var coverImageURL string
 	if command.CoverImageURL != nil {
 		coverImageURL = strings.TrimSpace(*command.CoverImageURL)
+	}
+	var groupJoinImageURL string
+	if command.GroupJoinImageURL != nil {
+		groupJoinImageURL = strings.TrimSpace(*command.GroupJoinImageURL)
 	}
 	var detailBlocks []activity.DetailBlock
 	if command.DetailBlocks != nil {
@@ -1730,23 +1897,53 @@ func (catalog *Catalog) UpdateInstance(
 	if !catalog.valid(ctx) || !validWriteIdentity(
 		command.ActorID, command.IdentityLinkID, command.OperationID, command.RequestID,
 	) || command.InstanceID == uuid.Nil || command.ExpectedPresentationRevision < 1 ||
-		(command.CoverImageURL == nil && command.DetailBlocks == nil) ||
+		(command.Title == nil && command.CoverImageURL == nil && command.GroupJoinImageURL == nil && command.DetailBlocks == nil && command.SeriesID == nil && command.RegistrationSettings == nil) ||
+		(command.SeriesID != nil && (*command.SeriesID == uuid.Nil || command.ExpectedInstanceVersion < 1 || command.ExpectedSeriesVersion < 1)) ||
+		(command.SeriesID == nil && (command.ExpectedInstanceVersion != 0 || command.ExpectedSeriesVersion != 0)) ||
+		(command.Title != nil && (title == "" || utf8.RuneCountInString(title) > 200)) ||
 		(command.CoverImageURL != nil &&
-			!activity.ValidInstanceCoverImageURL(coverImageURL)) {
+			!activity.ValidInstanceCoverImageURL(coverImageURL)) ||
+		(command.GroupJoinImageURL != nil && !activity.ValidInstanceCoverImageURL(groupJoinImageURL)) {
 		return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
+	}
+	if command.RegistrationSettings != nil {
+		normalized, e := activity.NormalizeRegistrationSettings(*command.RegistrationSettings)
+		if e != nil {
+			return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
+		}
+		command.RegistrationSettings = &normalized
 	}
 	digest, err := commandDigest(struct {
 		InstanceID                   uuid.UUID               `json:"instance_id"`
 		ExpectedPresentationRevision int64                   `json:"expected_presentation_revision"`
 		CoverImageURL                *string                 `json:"cover_image_url"`
 		DetailBlocks                 *[]activity.DetailBlock `json:"detail_blocks"`
+		Title                        *string                 `json:"title,omitempty"`
+		GroupJoinImageURL            *string                 `json:"group_join_image_url,omitempty"`
 	}{command.InstanceID, command.ExpectedPresentationRevision,
-		command.CoverImageURL, command.DetailBlocks})
+		command.CoverImageURL, command.DetailBlocks, command.Title, command.GroupJoinImageURL})
+	if err == nil && command.RegistrationSettings != nil {
+		digest, err = commandDigest(struct {
+			Base     string
+			Settings *activity.RegistrationSettings
+		}{digest, command.RegistrationSettings})
+	}
+	if err == nil && command.SeriesID != nil {
+		digest, err = commandDigest(struct {
+			Base                           string
+			SeriesID                       uuid.UUID
+			InstanceVersion, SeriesVersion int64
+		}{digest, *command.SeriesID, command.ExpectedInstanceVersion, command.ExpectedSeriesVersion})
+	}
 	if err != nil {
 		return activity.Instance{}, err
 	}
-	tx, err := catalog.beginActivityWrite(
-		ctx, command.ActorID, command.IdentityLinkID, command.OperationID,
+	// Authorization fixes a Serializable snapshot before the cover lock wait.
+	// GC may commit a deletion while we wait, so attachment checks need fresh
+	// statements after acquiring that lock. Operation, authorization and Instance
+	// row locks plus the presentation revision continue to fence this write.
+	tx, err := catalog.beginActivityWriteWithIsolation(
+		ctx, command.ActorID, command.IdentityLinkID, command.OperationID, sql.LevelReadCommitted,
 	)
 	if err != nil {
 		return activity.Instance{}, err
@@ -1783,16 +1980,20 @@ func (catalog *Catalog) UpdateInstance(
 	); err != nil {
 		return activity.Instance{}, err
 	}
-	var storedCoverImageURL string
+	var storedTitle, storedCoverImageURL, storedGroupJoinImageURL string
+	seriesChanged, err := catalog.changeDraftSeries(ctx, tx, command, digest)
+	if err != nil {
+		return activity.Instance{}, err
+	}
 	var storedDetailBlocks []byte
 	var presentationRevision int64
 	err = tx.QueryRowContext(ctx, `
-SELECT cover_image_url, detail_blocks, presentation_revision
+SELECT title, cover_image_url, group_join_image_url, detail_blocks, presentation_revision
 FROM xiangwan_activity_instances
 WHERE tenant_id = $1 AND id = $2
 FOR UPDATE
 `, catalog.tenantID, command.InstanceID).Scan(
-		&storedCoverImageURL, &storedDetailBlocks, &presentationRevision,
+		&storedTitle, &storedCoverImageURL, &storedGroupJoinImageURL, &storedDetailBlocks, &presentationRevision,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return activity.Instance{}, xiangwanadmin.ErrTargetNotFound
@@ -1804,6 +2005,7 @@ FOR UPDATE
 		return activity.Instance{}, xiangwanadmin.ErrVersionConflict
 	}
 	coverChanged := command.CoverImageURL != nil && coverImageURL != storedCoverImageURL
+	titleChanged := command.Title != nil && title != storedTitle
 	blocksChanged := false
 	if command.DetailBlocks != nil {
 		projected, projectErr := activity.ProjectDetailBlocks(storedDetailBlocks)
@@ -1826,15 +2028,43 @@ FOR UPDATE
 		}
 		blocksChanged = string(incoming) != string(stored)
 	}
-	if coverChanged || blocksChanged {
+	if command.RegistrationSettings != nil && command.RegistrationSettings.GroupJoinEnabled {
+		nextImage := storedGroupJoinImageURL
+		if command.GroupJoinImageURL != nil {
+			nextImage = groupJoinImageURL
+		}
+		if nextImage == "" {
+			return activity.Instance{}, xiangwanadmin.ErrInvalidCatalogRequest
+		}
+	}
+	var savedSettings *activity.RegistrationSettings
+	settingsChanged := false
+	if command.RegistrationSettings != nil {
+		settings, changed, e := catalog.writeRegistrationSettings(ctx, tx.Tx, command.InstanceID, command.ActorID, *command.RegistrationSettings)
+		if e != nil {
+			return activity.Instance{}, e
+		}
+		savedSettings = &settings
+		settingsChanged = changed
+	}
+	groupChanged := command.GroupJoinImageURL != nil && groupJoinImageURL != storedGroupJoinImageURL
+	if titleChanged || coverChanged || blocksChanged || groupChanged || seriesChanged || settingsChanged {
 		updateQuery := `
 UPDATE xiangwan_activity_instances
 SET presentation_revision = presentation_revision + 1, updated_at = $3
 `
 		args := []any{catalog.tenantID, command.InstanceID, catalog.now().UTC()}
+		if command.Title != nil {
+			args = append(args, title)
+			updateQuery += fmt.Sprintf(", title = $%d\n", len(args))
+		}
 		if command.CoverImageURL != nil {
 			args = append(args, coverImageURL)
 			updateQuery += fmt.Sprintf(", cover_image_url = $%d\n", len(args))
+		}
+		if command.GroupJoinImageURL != nil {
+			args = append(args, groupJoinImageURL)
+			updateQuery += fmt.Sprintf(", group_join_image_url = $%d\n", len(args))
 		}
 		if command.DetailBlocks != nil {
 			encoded, encodeErr := json.Marshal(detailBlocks)
@@ -1873,6 +2103,7 @@ SET presentation_revision = presentation_revision + 1, updated_at = $3
 	if err != nil {
 		return activity.Instance{}, err
 	}
+	value.RegistrationSettings = savedSettings
 	if err := writeOperationAndAudit(
 		ctx, tx, catalog.tenantID, command.ActorID, command.IdentityLinkID,
 		command.OperationID, "instance.update", digest,
@@ -1947,7 +2178,10 @@ func coverFilenamesFromInstanceUpdate(
 	coverURL string,
 	detailBlocks []activity.DetailBlock,
 ) []string {
-	values := make([]string, 0, 1+len(detailBlocks))
+	values := make([]string, 0, 2+len(detailBlocks))
+	if command.GroupJoinImageURL != nil {
+		values = append(values, strings.TrimSpace(*command.GroupJoinImageURL))
+	}
 	if command.CoverImageURL != nil {
 		values = append(values, coverURL)
 	}
@@ -1955,6 +2189,9 @@ func coverFilenamesFromInstanceUpdate(
 		for _, block := range detailBlocks {
 			if block.Type == activity.DetailBlockTypeImage {
 				values = append(values, block.URL)
+				for _, image := range block.Images {
+					values = append(values, image.URL)
+				}
 			}
 		}
 	}
@@ -1962,21 +2199,16 @@ func coverFilenamesFromInstanceUpdate(
 }
 
 func coverFilenamesFromCreateInstance(command xiangwanadmin.CreateInstanceCommand) []string {
-	values := []string{command.CoverImageURL}
+	values := []string{command.CoverImageURL, command.GroupJoinImageURL}
 	for _, block := range command.DetailBlocks {
 		if block.Type == activity.DetailBlockTypeImage {
 			values = append(values, block.URL)
+			for _, image := range block.Images {
+				values = append(values, image.URL)
+			}
 		}
 	}
 	return coverFilenamesFromReferences(values...)
-}
-
-// formatInstanceTitle is the single server-side title rule shared by newly
-// created periods. The prototype and PRD use the compact Chinese form
-// “第X期系列名”; keeping it derived from the immutable issue number prevents
-// edits to a Series name or publication count from changing a period's title.
-func formatInstanceTitle(issueNo int, seriesTitle string) string {
-	return fmt.Sprintf("第%d期%s", issueNo, strings.TrimSpace(seriesTitle))
 }
 
 func coverFilenamesFromReferences(values ...string) []string {
@@ -2059,11 +2291,15 @@ func (catalog *Catalog) beginActivityWrite(
 	identityLinkID uuid.UUID,
 	operationID uuid.UUID,
 ) (*activityWriteTransaction, error) {
+	return catalog.beginActivityWriteWithIsolation(ctx, actorID, identityLinkID, operationID, sql.LevelSerializable)
+}
+
+func (catalog *Catalog) beginActivityWriteWithIsolation(ctx context.Context, actorID, identityLinkID, operationID uuid.UUID, isolation sql.IsolationLevel) (*activityWriteTransaction, error) {
 	conn, release, err := catalog.lockAdminOperation(ctx, actorID, operationID)
 	if err != nil {
 		return nil, err
 	}
-	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: isolation})
 	if err != nil {
 		return nil, fmt.Errorf(
 			"begin administrator write: %w",
@@ -2264,16 +2500,7 @@ func validWriteIdentity(
 }
 
 func validActivityType(value activity.ActivityType) bool {
-	switch value {
-	case activity.ActivityTypeAIRoundtable,
-		activity.ActivityTypeSpecialEvent,
-		activity.ActivityTypeCourse,
-		activity.ActivityTypeCompetition,
-		activity.ActivityTypeCustom:
-		return true
-	default:
-		return false
-	}
+	return activity.ValidActivityType(value)
 }
 
 func commandDigest(value any) (string, error) {
@@ -2584,11 +2811,11 @@ func scanAdminInstance(
 		&item.Instance.ID, &item.Instance.TenantID, &item.Instance.SeriesID,
 		&item.Instance.IssueNo,
 		&item.Instance.Title, &item.Instance.Status, &activityType,
-		&quickTagCodes, &item.Instance.CoverImageURL, &detailBlocks,
+		&quickTagCodes, &item.Instance.CoverImageURL, &item.Instance.GroupJoinImageURL, &detailBlocks,
 		&item.Instance.PublicationVersion, &item.Instance.PresentationRevision,
 		&scheduledAt, &publishedAt, &completedAt, &item.Instance.Version,
 		&item.Instance.CreatedAt, &item.Instance.UpdatedAt,
-		&item.SeriesTitle, &item.SessionCount,
+		&item.SeriesTitle, &item.SessionCount, &item.PastEligible,
 	)
 	if err != nil {
 		return xiangwanadmin.InstanceListItem{}, err
@@ -2618,3 +2845,5 @@ func scanAdminInstance(
 	}
 	return item, nil
 }
+
+func (catalog *Catalog) EnableManagedReviews() { catalog.managedReviews = true }
