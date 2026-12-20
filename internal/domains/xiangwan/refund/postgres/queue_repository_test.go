@@ -14,6 +14,29 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestRefundHistoryRequiresOptInAndKeepsCursorBoundToStatus(t *testing.T) {
+	tenant := uuid.New()
+	for _, status := range []refund.Status{"all", refund.StatusRefunded, refund.StatusRejected} {
+		f := refund.QueueFilter{TenantID: tenant, Status: status, Limit: 10}
+		if _, _, err := normalizeRefundQueueFilter(f); !errors.Is(err, ErrInvalidRefundQueueFilter) {
+			t.Fatal("worker queue accepted history")
+		}
+		f.IncludeHistory = true
+		if _, _, err := normalizeRefundQueueFilter(f); err != nil {
+			t.Fatal(err)
+		}
+		token, err := encodeRefundQueueCursor(f, refund.Case{ID: uuid.New(), CreatedAt: time.Now().UTC()}, "3:5")
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Cursor = token
+		f.Status = refund.StatusFailed
+		if _, _, err = normalizeRefundQueueFilter(f); !errors.Is(err, ErrStaleRefundQueueCursor) {
+			t.Fatal("history cursor crossed status")
+		}
+	}
+}
+
 func TestListQueueUsesTenantStatusAndStableKeysetCursor(t *testing.T) {
 	t.Parallel()
 
@@ -122,7 +145,7 @@ func TestListQueueRejectsInvalidOrCrossContextCursors(t *testing.T) {
 		ID:        uuid.New(),
 		TenantID:  tenantID,
 		CreatedAt: time.Now().UTC(),
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("encodeRefundQueueCursor() error = %v", err)
 	}
@@ -371,4 +394,72 @@ func refundQueueItemScanValues(
 ) []any {
 	values := refundCaseScanValues(value)
 	return append(values, seriesTitle, instanceTitle, sessionTitle)
+}
+
+func TestRefundHistoryRejectsChangedSnapshotsAndLegacyCursors(t *testing.T) {
+	first := pendingRefundCase(t)
+	filter := refund.QueueFilter{TenantID: first.TenantID, Status: refund.StatusRefunded, IncludeHistory: true, Limit: 1}
+	first.RefundStatus = refund.StatusRefunded
+	lookahead := first
+	lookahead.ID = uuid.New()
+	lookahead.CreatedAt = first.CreatedAt.Add(time.Second)
+	snapshot := "3:5"
+	readSnapshot := func(string, ...any) rowScanner { return &fakeRow{values: []any{snapshot}} }
+	reads := 0
+	repository := &Repository{db: &fakeQueryExecutor{
+		queryRow: readSnapshot,
+		queryRows: func(string, ...any) (rowsScanner, error) {
+			reads++
+			return newFakeRows(refundQueueItemScanValues(first, "Series", "Instance", "Session"), refundQueueItemScanValues(lookahead, "Series", "Instance", "Session")), nil
+		},
+	}}
+	page, err := repository.ListQueue(context.Background(), filter)
+	if err != nil || len(page.Items) != 1 || page.NextCursor == "" {
+		t.Fatalf("first page: %+v %v", page, err)
+	}
+	cursor, err := decodeRefundQueueCursor(page.NextCursor)
+	if err != nil || cursor.Version != 2 || cursor.Snapshot != snapshot {
+		t.Fatalf("history cursor: %+v %v", cursor, err)
+	}
+	filter.Cursor = page.NextCursor
+	if _, err = repository.ListQueue(context.Background(), filter); err != nil {
+		t.Fatalf("unchanged snapshot: %v", err)
+	}
+	for _, next := range []string{"3:6", "4:6"} {
+		snapshot = next
+		before := reads
+		if _, err = repository.ListQueue(context.Background(), filter); !errors.Is(err, ErrStaleRefundQueueCursor) || reads != before {
+			t.Fatalf("changed snapshot reached rows: %v", err)
+		}
+	}
+	filter.Cursor, _ = encodeRefundQueueCursor(refund.QueueFilter{TenantID: first.TenantID, Status: refund.StatusPendingManual}, first, "")
+	filter.Status = refund.StatusPendingManual
+	if _, err = repository.ListQueue(context.Background(), filter); !errors.Is(err, ErrStaleRefundQueueCursor) {
+		t.Fatalf("legacy history cursor: %v", err)
+	}
+	worker := filter
+	worker.IncludeHistory = false
+	worker.Cursor = page.NextCursor
+	worker.Status = refund.StatusRefunded
+	if _, err = repository.ListQueue(context.Background(), worker); !errors.Is(err, ErrInvalidRefundQueueFilter) {
+		t.Fatalf("history reached worker: %v", err)
+	}
+}
+
+func TestRefundHistoryRejectsChangesDuringAnEmptyPageRead(t *testing.T) {
+	calls := 0
+	repository := &Repository{db: &fakeQueryExecutor{
+		queryRow: func(string, ...any) rowScanner {
+			calls++
+			revision := "1:1"
+			if calls > 1 {
+				revision = "1:2"
+			}
+			return &fakeRow{values: []any{revision}}
+		},
+		queryRows: func(string, ...any) (rowsScanner, error) { return newFakeRows(), nil },
+	}}
+	if _, err := repository.ListQueue(context.Background(), refund.QueueFilter{TenantID: uuid.New(), IncludeHistory: true, Status: "all"}); !errors.Is(err, ErrStaleRefundQueueCursor) {
+		t.Fatalf("mixed snapshot returned: %v", err)
+	}
 }

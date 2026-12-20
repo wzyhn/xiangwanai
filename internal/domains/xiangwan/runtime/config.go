@@ -36,10 +36,12 @@ const (
 	UserAgreementVersionEnv              = "XIANGWAN_USER_AGREEMENT_VERSION"
 	CustomerServicePolicyVersionEnv      = "XIANGWAN_CUSTOMER_SERVICE_POLICY_VERSION"
 	StorageLocalDirEnv                   = "STORAGE_LOCAL_DIR"
+	RegistrationNoticeConsentRequiredEnv = "XIANGWAN_REQUIRE_REGISTRATION_NOTICE_CONSENT"
 	ManualContactEnabledEnv              = "XIANGWAN_ALLOW_MANUAL_CONTACT"
 	ManualContactPolicyVersionEnv        = "XIANGWAN_MANUAL_CONTACT_POLICY_VERSION"
 	ManualContactPolicyTextEnv           = "XIANGWAN_MANUAL_CONTACT_POLICY_TEXT"
 	PaidRegistrationEnabledEnv           = "XIANGWAN_PAID_REGISTRATION_ENABLED"
+	PaidRegistrationIntakePausedEnv      = "XIANGWAN_PAID_REGISTRATION_INTAKE_PAUSED"
 	PaymentMerchantIDEnv                 = "XIANGWAN_PAYMENT_MERCHANT_ID"
 	PaymentMerchantConfigGenerationIDEnv = "XIANGWAN_PAYMENT_MERCHANT_CONFIG_GENERATION_ID"
 	CancelPolicyVersionEnv               = "XIANGWAN_CANCEL_POLICY_VERSION"
@@ -91,6 +93,7 @@ var (
 type EnvironmentLookup func(string) (string, bool)
 
 type Config struct {
+	RefundFunding                     RefundFundingConfig
 	DatabaseDSN                       string
 	TenantID                          uuid.UUID
 	GenerationID                      uuid.UUID
@@ -106,10 +109,12 @@ type Config struct {
 	PrivacyPolicyVersion              string
 	UserAgreementVersion              string
 	CustomerServicePolicyVersion      string
+	RegistrationNoticeConsentRequired bool
 	ManualContactEnabled              bool
 	ManualContactPolicyVersion        string
 	ManualContactPolicyText           string
 	PaidRegistrationEnabled           bool
+	PaidRegistrationIntakePaused      bool
 	PaymentMerchantID                 string
 	PaymentMerchantConfigGenerationID uuid.UUID
 	CancelPolicyVersion               string
@@ -217,6 +222,14 @@ func LoadConfig(lookup EnvironmentLookup) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	requireNoticeConsent := false
+	if raw, ok := lookup(RegistrationNoticeConsentRequiredEnv); ok && strings.TrimSpace(raw) != "" {
+		var e error
+		requireNoticeConsent, e = strconv.ParseBool(strings.TrimSpace(raw))
+		if e != nil {
+			return Config{}, configError(RegistrationNoticeConsentRequiredEnv)
+		}
+	}
 	paidRegistrationEnabled, paymentMerchantID, err :=
 		loadPaidRegistrationPolicy(lookup)
 	if err != nil {
@@ -266,6 +279,13 @@ func LoadConfig(lookup EnvironmentLookup) (Config, error) {
 		// before draining existing orders.
 		return Config{}, configError(WeChatPrepayEnabledEnv)
 	}
+	intakePause, _ := lookup(PaidRegistrationIntakePausedEnv)
+	if intakePause != "" && intakePause != "true" && intakePause != "false" {
+		return Config{}, configError(PaidRegistrationIntakePausedEnv)
+	}
+	if intakePause == "true" && !prepayConfig.enabled {
+		return Config{}, configError(PaidRegistrationIntakePausedEnv)
+	}
 	avatarModerationDisabled, err := loadAvatarModerationPolicy(lookup)
 	if err != nil {
 		return Config{}, err
@@ -282,7 +302,15 @@ func LoadConfig(lookup EnvironmentLookup) (Config, error) {
 		}
 		couponGrantPolicyPublicKey = ed25519.PublicKey(decoded)
 	}
+	refundFunding, err := loadRefundFundingConfig(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+	if refundFunding.Enabled && (!adminConfig.Enabled || !prepayConfig.enabled) {
+		return Config{}, configError(RefundEnabledEnv)
+	}
 	return Config{
+		RefundFunding:                     refundFunding,
 		DatabaseDSN:                       strings.TrimSpace(databaseDSN),
 		TenantID:                          tenantID,
 		GenerationID:                      generationID,
@@ -298,10 +326,12 @@ func LoadConfig(lookup EnvironmentLookup) (Config, error) {
 		PrivacyPolicyVersion:              privacyPolicyVersion,
 		UserAgreementVersion:              userAgreementVersion,
 		CustomerServicePolicyVersion:      customerServicePolicyVersion,
+		RegistrationNoticeConsentRequired: requireNoticeConsent,
 		ManualContactEnabled:              manualContactEnabled,
 		ManualContactPolicyVersion:        manualContactPolicyVersion,
 		ManualContactPolicyText:           manualContactPolicyText,
 		PaidRegistrationEnabled:           paidRegistrationEnabled,
+		PaidRegistrationIntakePaused:      intakePause == "true",
 		PaymentMerchantID:                 paymentMerchantID,
 		PaymentMerchantConfigGenerationID: merchantConfigGenerationID,
 		CancelPolicyVersion:               cancelPolicyVersion,
@@ -355,8 +385,10 @@ func loadAdminConfig(lookup EnvironmentLookup) (AdminConfig, error) {
 	configured := false
 	values := make(map[string]string, len(names))
 	for _, name := range names {
-		value, exists := lookup(name)
-		if exists {
+		value, _ := lookup(name)
+		// Compose renders an unconfigured optional group as empty strings.
+		// Any nonempty key still requires the full group and its validation.
+		if value != "" {
 			configured = true
 		}
 		values[name] = value

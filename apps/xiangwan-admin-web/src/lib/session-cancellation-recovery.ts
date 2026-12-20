@@ -1,3 +1,5 @@
+import { clearOwnedRecoveryString, readOwnedRecoveryString, writeOwnedRecoveryString } from "./owned-recovery.ts";
+
 export type SessionCancellationPreview = {
   id: string;
   session_id: string;
@@ -46,8 +48,8 @@ export function validSessionCancellationPreview(
   );
 }
 
-export function readSessionCancellation(sessionId: string): SessionCancellationRecovery | null {
-  const raw = window.sessionStorage.getItem(key(sessionId));
+export function readSessionCancellation(sessionId: string, owner: string): SessionCancellationRecovery | null {
+  const raw = readOwnedRecoveryString(owner, key(sessionId));
   if (!raw) return null;
   const value = JSON.parse(raw) as SessionCancellationRecovery;
   if (
@@ -69,10 +71,10 @@ export function readSessionCancellation(sessionId: string): SessionCancellationR
   return value;
 }
 
-export function saveSessionCancellation(value: SessionCancellationRecovery): void {
-  window.sessionStorage.setItem(key(value.sessionId), JSON.stringify(value));
+export function saveSessionCancellation(value: SessionCancellationRecovery, owner: string): void {
+  writeOwnedRecoveryString(owner, key(value.sessionId), JSON.stringify(value));
 }
 
-export function clearSessionCancellation(sessionId: string): void {
-  window.sessionStorage.removeItem(key(sessionId));
+export function clearSessionCancellation(sessionId: string, owner: string): void {
+  clearOwnedRecoveryString(owner, key(sessionId));
 }

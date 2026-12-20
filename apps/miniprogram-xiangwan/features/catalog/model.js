@@ -9,6 +9,7 @@ const {
   formatMoney,
 } = require("../../utils/format");
 const { joinXiangwanMediaUrl } = require("../../utils/media-url");
+const { activityColourTone } = require("../../utils/activity-types");
 
 const DISPLAY_LABELS = Object.freeze({
   cancelled: "活动已取消",
@@ -146,13 +147,12 @@ function projectHomeCard(card = {}, tagLabels = {}, apiBaseUrl = "", now = null)
   return {
     sessionId: normalizeText(card.session_id),
     instanceTitle: normalizeText(card.instance_title),
-    // The card represents one Session, but its primary title is the owning
-    // Instance. Keep the exact Session title as a secondary line so two
-    // sessions in one period remain distinguishable without replacing the
-    // period title that the product contract calls for.
-    title: normalizeText(card.instance_title) || normalizeText(card.session_title),
+    // Public cards keep exact Session identity without exposing internal labels.
+    title: normalizeText(card.instance_title) || normalizeText(card.series_title) || "活动详情",
     sessionTitle: normalizeText(card.session_title),
     activityType: activityTypeLabel(card.activity_type),
+    activityTypeCode: normalizeText(card.activity_type),
+    activityTone: activityColourTone(card.activity_type),
     tags: codes.map((code) => tagLabels[code] || code).filter(Boolean),
     startAt: formatDateTime(card.session_start_at),
     endAt: formatDateTime(card.session_end_at),
@@ -218,6 +218,22 @@ function projectHomePage(page = {}, options = {}) {
 function projectContentBlock(block, apiBaseUrl) {
   if (!block || typeof block !== "object") return null;
   const type = normalizeText(block.type);
+  if (type === "title") {
+    const title = normalizeText(block.title);
+    return title ? { type: "title", title } : null;
+  }
+  if (type === "link") {
+    const title = normalizeText(block.title),
+      url = normalizeText(block.url);
+    const match = /^https:\/\/([^/?#]+)(?:[/?][^#\s]*)?$/.exec(url);
+    return title &&
+      url.length <= 2048 &&
+      match &&
+      !/[@\\\s\x00-\x1f\x7f]/.test(match[1]) &&
+      !/%(?:00|0a|0d)/i.test(url)
+      ? { type: "link", title, url }
+      : null;
+  }
   if (type === "text") {
     const title = normalizeText(block.title);
     const body = normalizeText(block.body);
@@ -225,6 +241,16 @@ function projectContentBlock(block, apiBaseUrl) {
     return { type: "text", title, body };
   }
   if (type === "image") {
+    if (Array.isArray(block.images)) {
+      const images = block.images
+        .slice(0, 20)
+        .map((image) => ({
+          imageUrl: joinXiangwanMediaUrl(apiBaseUrl, image && image.url),
+          caption: normalizeText(image && image.caption),
+        }))
+        .filter((image) => image.imageUrl);
+      return images.length ? { type: "image", images } : null;
+    }
     const imageUrl = joinXiangwanMediaUrl(apiBaseUrl, block.url);
     if (!imageUrl) return null;
     return { type: "image", imageUrl, caption: normalizeText(block.caption) };
@@ -239,6 +265,17 @@ function projectLeader(leader, apiBaseUrl) {
   return {
     displayName,
     roleLabel: normalizeText(leader.role_label),
+    description: normalizeText(leader.description).slice(0, 1200),
+    tags: [
+      ...new Set(
+        (Array.isArray(leader.tags) ? leader.tags : [])
+          .filter((tag) => typeof tag === "string")
+          .map((tag) => tag.trim())
+          .filter(
+            (tag) => tag && Array.from(tag).length <= 30 && !/[\u0000-\u001f\u007f]/.test(tag),
+          ),
+      ),
+    ].slice(0, 8),
     headline: normalizeText(leader.headline),
     avatarUrl: joinXiangwanMediaUrl(apiBaseUrl, leader.avatar_url, { allowAnyHttpsAbsolute: true }),
     avatarText: Array.from(displayName)[0] || "享",
@@ -333,6 +370,7 @@ function projectSessionDetail(detail = {}, options = {}) {
   const successfulPublishedInstanceCount = nonnegativeCount(
     detail.successful_published_instance_count,
   );
+  const completedInstanceCount = nonnegativeCount(detail.completed_instance_count);
   const historicalRegistrationCount = nonnegativeCount(detail.historical_registration_count);
   const capacity = nonnegativeCount(display.capacity);
   const confirmedRegistrationCount = nonnegativeCount(display.confirmed_registration_count);
@@ -354,12 +392,7 @@ function projectSessionDetail(detail = {}, options = {}) {
     activityTypeCode: normalizeText(detail.activity_type),
     tagItems: [
       normalizeText(delivery.mode) === "online" ? "#线上" : "#线下",
-      activityTypeLabel(detail.activity_type)
-        ? `#${activityTypeLabel(detail.activity_type)
-            .replace(/\s+/g, "")
-            .replace("AI圆桌", "AI圆桌派")
-            .replace("特别活动", "专题活动")}`
-        : "",
+      activityTypeLabel(detail.activity_type) ? `#${activityTypeLabel(detail.activity_type)}` : "",
       ...projectDetailQuickTags(detail),
     ].filter(Boolean),
     coverImageUrl: joinXiangwanMediaUrl(options.apiBaseUrl, detail.cover_image_url),
@@ -387,19 +420,28 @@ function projectSessionDetail(detail = {}, options = {}) {
       normalizeText(delivery.mode) === "offline" && longitude !== null && latitude !== null,
     successfulPublishedInstanceCount,
     historicalRegistrationCount,
+    completedInstanceCount,
     historyText:
-      successfulPublishedInstanceCount !== null && historicalRegistrationCount !== null
-        ? `已举办 ${successfulPublishedInstanceCount} 期 · 累计 ${historicalRegistrationCount} 人参加`
+      completedInstanceCount > 0 && historicalRegistrationCount !== null
+        ? `已举办 ${completedInstanceCount} 期 · 累计 ${historicalRegistrationCount} 人参加`
         : "",
     state: effectiveState,
     stateLabel: suspended ? "活动暂停" : displayStateLabel(effectiveState),
     stateTone: suspended ? "quiet" : stateTone(effectiveState),
-    remainingText: capacityText({ ...display, state: effectiveState }),
+    // The main count already shows confirmed attendance and capacity. Only
+    // open registration has a distinct sellable remainder (which excludes holds).
+    remainingText: OPEN_DISPLAY_STATES.has(effectiveState)
+      ? capacityText({ ...display, state: effectiveState })
+      : "",
     capacity,
     confirmedRegistrationCount,
     neededToReachGroupMinimum,
     groupMinimumText:
-      neededToReachGroupMinimum !== null && neededToReachGroupMinimum > 0
+      (OPEN_DISPLAY_STATES.has(effectiveState) ||
+        effectiveState === "not_open" ||
+        effectiveState === "temporarily_locked_full") &&
+      neededToReachGroupMinimum !== null &&
+      neededToReachGroupMinimum > 0
         ? `成团还需 ${neededToReachGroupMinimum} 人`
         : "",
     registrationCountText,

@@ -23,7 +23,7 @@ var (
 	)
 )
 
-const pastHighlightContextSelect = `
+var pastHighlightContextSelect = `
 WITH anchor AS (
     SELECT
         activity_instance.series_id,
@@ -42,6 +42,7 @@ WITH anchor AS (
 ),
 public_contexts AS (
     SELECT
+        relation.tenant_id,
         relation.instance_id,
         relation.session_id,
         relation.relation_kind,
@@ -116,7 +117,7 @@ history AS (
             WHERE public_context.instance_id = candidate.id
               AND public_context.session_id IS NULL
               AND public_context.relation_kind = 'instance_review'
-              AND public_context.expected_target_version = candidate.version
+              AND ` + publicTargetVersionSQL("candidate", "instance", "public_context") + `
         ) AS has_instance_public_content,
         EXISTS (
             SELECT 1
@@ -125,7 +126,7 @@ history AS (
               ON public_context.instance_id = candidate.id
              AND public_context.session_id = candidate_session.id
              AND public_context.relation_kind = 'session_resources'
-             AND public_context.expected_target_version = candidate_session.version
+             AND ` + publicTargetVersionSQL("candidate_session", "session", "public_context") + `
             WHERE candidate_session.tenant_id = $1
               AND candidate_session.instance_id = candidate.id
               AND candidate_session.status IN ('ended', 'archived')
@@ -174,7 +175,7 @@ eligible_sessions AS (
           WHERE public_context.instance_id = selected.id
             AND public_context.session_id = candidate_session.id
             AND public_context.relation_kind = 'session_resources'
-            AND public_context.expected_target_version = candidate_session.version
+            AND ` + publicTargetVersionSQL("candidate_session", "session", "public_context") + `
       )
     ORDER BY
         (candidate_session.delivery_mode = 'offline') DESC,

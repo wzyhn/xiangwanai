@@ -1,5 +1,12 @@
 {
   "navigationBarTitleText": "我的优惠券",
   "enablePullDownRefresh": true,
-  "backgroundColor": "#ffffff"
+  "backgroundColor": "#ffffff",
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-tab-panel": "/miniprogram_npm/tdesign-miniprogram/tab-panel/tab-panel",
+    "t-tabs": "/miniprogram_npm/tdesign-miniprogram/tabs/tabs",
+    "t-empty": "/miniprogram_npm/tdesign-miniprogram/empty/empty"
+  }
 }

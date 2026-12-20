@@ -1,3 +1,10 @@
 {
-  "navigationBarTitleText": "选择活动场次"
+  "navigationBarTitleText": "选择活动场次",
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-empty": "/miniprogram_npm/tdesign-miniprogram/empty/empty",
+    "t-icon": "/miniprogram_npm/tdesign-miniprogram/icon/icon",
+    "t-link": "/miniprogram_npm/tdesign-miniprogram/link/link",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading"
+  }
 }

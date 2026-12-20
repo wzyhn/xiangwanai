@@ -520,16 +520,7 @@ func ValidateGrant(value Grant) error {
 }
 
 func validActivityType(value activity.ActivityType) bool {
-	switch value {
-	case activity.ActivityTypeAIRoundtable,
-		activity.ActivityTypeSpecialEvent,
-		activity.ActivityTypeCourse,
-		activity.ActivityTypeCompetition,
-		activity.ActivityTypeCustom:
-		return true
-	default:
-		return false
-	}
+	return activity.ValidActivityType(value)
 }
 
 func validReference(value string) bool {

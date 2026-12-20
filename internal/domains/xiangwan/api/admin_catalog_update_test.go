@@ -101,13 +101,6 @@ func TestUpdateInstanceRejectsMalformedRequestsBeforeCatalog(t *testing.T) {
 	t.Parallel()
 
 	principal := xiangwanAdminPrincipalForTest()
-	called := false
-	catalog := stubAdminCatalog{
-		updateInstance: func(context.Context, xiangwanadmin.UpdateInstanceCommand) (activity.Instance, error) {
-			called = true
-			return activity.Instance{}, nil
-		},
-	}
 	instanceID := apiUUID(151).String()
 	tests := []struct {
 		name    string
@@ -118,14 +111,20 @@ func TestUpdateInstanceRejectsMalformedRequestsBeforeCatalog(t *testing.T) {
 		{name: "invalid instance id", target: "not-a-uuid", body: `{"expected_presentation_revision":1,"cover_image_url":""}`, withKey: true},
 		{name: "missing operation key", target: instanceID, body: `{"expected_presentation_revision":1,"cover_image_url":""}`},
 		{name: "no updatable field", target: instanceID, body: `{"expected_presentation_revision":1}`, withKey: true},
-		{name: "unknown field", target: instanceID, body: `{"expected_presentation_revision":1,"title":"改标题"}`, withKey: true},
+		{name: "unknown field", target: instanceID, body: `{"expected_presentation_revision":1,"activity_type":"course"}`, withKey: true},
 		{name: "malformed json", target: instanceID, body: `{"expected_presentation_revision":`, withKey: true},
 	}
 	for _, test := range tests {
 		test := test
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			called = false
+			called := false
+			catalog := stubAdminCatalog{
+				updateInstance: func(context.Context, xiangwanadmin.UpdateInstanceCommand) (activity.Instance, error) {
+					called = true
+					return activity.Instance{}, nil
+				},
+			}
 			recorder := serveAdminCatalog(
 				catalog,
 				&principal,
@@ -214,7 +213,7 @@ func TestUpdateInstancePassesExactCommandAndProjectsResponse(t *testing.T) {
 	request := httptest.NewRequest(
 		http.MethodPatch,
 		"/api/v1/xiangwan/admin/instances/"+instanceID.String(),
-		strings.NewReader(`{"expected_presentation_revision":3,"detail_blocks":[{"type":"text","title":"活动亮点","body":"三面环水"},{"type":"image","url":"/api/v1/xiangwan/covers/0123456789abcdef0123456789abcdef.jpg","caption":"现场"}]}`),
+		strings.NewReader(`{"expected_presentation_revision":3,"title":"九月市集","detail_blocks":[{"type":"text","title":"活动亮点","body":"三面环水"},{"type":"image","url":"/api/v1/xiangwan/covers/0123456789abcdef0123456789abcdef.jpg","caption":"现场"}]}`),
 	)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Idempotency-Key", operationID.String())
@@ -227,7 +226,7 @@ func TestUpdateInstancePassesExactCommandAndProjectsResponse(t *testing.T) {
 		captured.ActorID != principal.PrincipalID ||
 		captured.IdentityLinkID != principal.IdentityLinkID ||
 		captured.RequestID == "" ||
-		captured.CoverImageURL != nil || captured.DetailBlocks == nil ||
+		captured.Title == nil || *captured.Title != "九月市集" || captured.CoverImageURL != nil || captured.DetailBlocks == nil ||
 		len(*captured.DetailBlocks) != 2 {
 		t.Fatalf("UpdateInstanceCommand = %+v", captured)
 	}

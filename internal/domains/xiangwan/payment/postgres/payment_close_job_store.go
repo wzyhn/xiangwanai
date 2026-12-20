@@ -22,15 +22,20 @@ var (
 	)
 )
 
+// Leave time for a bounded read-only provider query before hold expiry.
+const paymentCloseVerificationLeadTime = 20 * time.Second
+
 type PaymentCloseJobStoreConfig struct {
-	Now     func() time.Time
-	NewUUID func() uuid.UUID
+	Now                 func() time.Time
+	NewUUID             func() uuid.UUID
+	VerifyExpiringHolds bool
 }
 
 type PaymentCloseJobStore struct {
-	transactions prepayTransactionStarter
-	now          func() time.Time
-	newUUID      func() uuid.UUID
+	transactions        prepayTransactionStarter
+	now                 func() time.Time
+	newUUID             func() uuid.UUID
+	verifyExpiringHolds bool
 }
 
 var _ payment.PaymentCloseJobStore = (*PaymentCloseJobStore)(nil)
@@ -64,9 +69,10 @@ func newPaymentCloseJobStore(
 		newUUID = uuid.New
 	}
 	return &PaymentCloseJobStore{
-		transactions: transactions,
-		now:          now,
-		newUUID:      newUUID,
+		transactions:        transactions,
+		now:                 now,
+		newUUID:             newUUID,
+		verifyExpiringHolds: config.VerifyExpiringHolds,
 	}, nil
 }
 
@@ -113,17 +119,31 @@ func (store *PaymentCloseJobStore) AcquirePaymentCloseJob(
 		return payment.PaymentCloseJobAcquisition{},
 			ErrPaymentQueryGenerationInactive
 	}
-	current, found, err := findDuePaymentCloseJobForUpdate(
-		ctx,
-		tx,
-		tenantID,
-		now,
-		merchantConfigGenerationID,
-		paymentAppID,
-		paymentMerchantID,
-	)
-	if err != nil {
-		return payment.PaymentCloseJobAcquisition{}, err
+	var current payment.PaymentCloseJob
+	var found bool
+	if store.verifyExpiringHolds {
+		current, found, err = enqueuePaymentCloseJob(
+			ctx, tx, tenantID, now, merchantConfigGenerationID, paymentAppID, paymentMerchantID, true,
+		)
+		if err != nil {
+			return payment.PaymentCloseJobAcquisition{}, err
+		}
+	}
+	if !found {
+		current, found, err = findDuePaymentCloseJobForUpdate(
+			ctx, tx, tenantID, now, merchantConfigGenerationID, paymentAppID, paymentMerchantID,
+		)
+		if err != nil {
+			return payment.PaymentCloseJobAcquisition{}, err
+		}
+	}
+	if !found {
+		current, found, err = enqueuePaymentCloseJob(
+			ctx, tx, tenantID, now, merchantConfigGenerationID, paymentAppID, paymentMerchantID, false,
+		)
+		if err != nil {
+			return payment.PaymentCloseJobAcquisition{}, err
+		}
 	}
 	if !found {
 		if err := commitPaymentCloseJobTransaction(tx); err != nil {
@@ -181,9 +201,26 @@ func (store *PaymentCloseJobStore) AcquirePaymentCloseJob(
 			Order: order,
 		}, nil
 	}
-	if order.PaymentStatus != payment.OrderStatusClosedUnpaid {
+	if order.PaymentStatus != payment.OrderStatusClosedUnpaid &&
+		order.PaymentStatus != payment.OrderStatusUnknown &&
+		order.PaymentStatus != payment.OrderStatusPending {
 		return payment.PaymentCloseJobAcquisition{},
 			ErrPaymentCloseJobTransaction
+	}
+	var closeRequest *payment.ProviderPaymentCloseRequest
+	// A held seat is eligible for verification only. A merchant close call
+	// must wait until the seat has been released.
+	if order.PaymentStatus == payment.OrderStatusClosedUnpaid {
+		closeRequest = closeRequestForJob(acquired)
+	} else {
+		hold, err := repository.GetCapacityHoldByOrder(ctx, tenantID, order.ID)
+		if err != nil {
+			return payment.PaymentCloseJobAcquisition{}, err
+		}
+		if hold.HoldStatus == payment.CapacityHoldStatusReleased ||
+			hold.HoldStatus == payment.CapacityHoldStatusExpired {
+			closeRequest = closeRequestForJob(acquired)
+		}
 	}
 	if err := commitPaymentCloseJobTransaction(tx); err != nil {
 		return payment.PaymentCloseJobAcquisition{}, err
@@ -195,19 +232,22 @@ func (store *PaymentCloseJobStore) AcquirePaymentCloseJob(
 		AmountCents: acquired.AmountCents,
 		Currency:    payment.PaymentQueryCurrency,
 	}
-	closeRequest := payment.ProviderPaymentCloseRequest{
-		AppID:      acquired.PaymentAppID,
-		MerchantID: acquired.PaymentMerchantID,
-		OutTradeNo: acquired.OutTradeNo,
-	}
 	return payment.PaymentCloseJobAcquisition{
 		Found:           true,
 		Job:             acquired,
 		Order:           order,
 		InvocationToken: ownerToken,
 		QueryRequest:    &queryRequest,
-		CloseRequest:    &closeRequest,
+		CloseRequest:    closeRequest,
 	}, nil
+}
+
+func closeRequestForJob(job payment.PaymentCloseJob) *payment.ProviderPaymentCloseRequest {
+	return &payment.ProviderPaymentCloseRequest{
+		AppID:      job.PaymentAppID,
+		MerchantID: job.PaymentMerchantID,
+		OutTradeNo: job.OutTradeNo,
+	}
 }
 
 func (store *PaymentCloseJobStore) CompletePaymentCloseJob(
@@ -280,7 +320,9 @@ func (store *PaymentCloseJobStore) CompletePaymentCloseJob(
 	}
 	var updated payment.PaymentCloseJob
 	if completion.Resolution == payment.PaymentCloseResolutionNone {
-		if order.PaymentStatus != payment.OrderStatusClosedUnpaid {
+		if order.PaymentStatus != payment.OrderStatusClosedUnpaid &&
+			order.PaymentStatus != payment.OrderStatusUnknown &&
+			order.PaymentStatus != payment.OrderStatusPending {
 			return payment.PaymentCloseJob{}, ErrPaymentCloseJobTransaction
 		}
 		updated, err = payment.RetryPaymentCloseJob(
@@ -322,6 +364,69 @@ const paymentCloseJobColumns = `
     last_provider_request_id, resolution, completed_at,
     version, created_at, updated_at
 `
+
+// An expiring seat receives a query before other work. Terminal holds can be
+// discovered when the queue has no due job. Both use the same durable lease.
+func enqueuePaymentCloseJob(
+	ctx context.Context,
+	tx prepayTransaction,
+	tenantID uuid.UUID,
+	now time.Time,
+	merchantConfigGenerationID uuid.UUID,
+	paymentAppID string,
+	paymentMerchantID string,
+	expiring bool,
+) (payment.PaymentCloseJob, bool, error) {
+	value, err := scanPaymentCloseJob(tx.queryRowContext(ctx, `
+INSERT INTO xiangwan_payment_close_jobs (
+    id, tenant_id, order_id, principal_id, payment_app_id, payment_merchant_id,
+    merchant_config_generation_id, out_trade_no, amount_cents, job_status,
+    next_attempt_at, attempt_count, version, created_at, updated_at
+)
+SELECT gen_random_uuid(), orders.tenant_id, orders.id, orders.principal_id,
+       orders.payment_app_id, orders.payment_merchant_id,
+       orders.merchant_config_generation_id, orders.merchant_order_no,
+       orders.payable_cents, 'pending', $2, 0, 1, $2, $2
+FROM xiangwan_orders AS orders
+JOIN xiangwan_capacity_holds AS hold
+  ON hold.tenant_id = orders.tenant_id AND hold.order_id = orders.id
+JOIN xiangwan_registrations AS registration
+  ON registration.tenant_id = orders.tenant_id AND registration.id = orders.registration_id
+JOIN xiangwan_payment_attempts AS attempt
+  ON attempt.tenant_id = orders.tenant_id AND attempt.order_id = orders.id
+ AND attempt.principal_id = orders.principal_id AND attempt.payment_app_id = orders.payment_app_id
+ AND attempt.payment_merchant_id = orders.payment_merchant_id
+ AND attempt.out_trade_no = orders.merchant_order_no AND attempt.amount_cents = orders.payable_cents
+WHERE orders.tenant_id = $1
+  AND (orders.merchant_config_generation_id IS NULL OR orders.merchant_config_generation_id = $3)
+  AND orders.payment_app_id = $4 AND orders.payment_merchant_id = $5
+  AND (
+      ($6 AND orders.payment_status IN ('pending', 'unknown')
+          AND hold.hold_status = 'active'
+          AND hold.expires_at > $2 AND hold.expires_at <= $7
+          AND registration.participation_status = 'pending_payment')
+      OR (NOT $6 AND orders.payment_status = 'unknown'
+          AND hold.hold_status IN ('released', 'expired')
+          AND registration.participation_status = 'cancelled')
+  )
+  AND attempt.attempt_status IN ('ready', 'unknown')
+  AND NOT EXISTS (
+      SELECT 1 FROM xiangwan_payment_close_jobs AS job
+      WHERE job.tenant_id = orders.tenant_id AND job.order_id = orders.id
+  )
+ORDER BY hold.expires_at, orders.id
+LIMIT 1
+ON CONFLICT (tenant_id, order_id) DO NOTHING
+RETURNING `+paymentCloseJobColumns, tenantID, now, merchantConfigGenerationID, paymentAppID, paymentMerchantID,
+		expiring, now.Add(paymentCloseVerificationLeadTime)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return payment.PaymentCloseJob{}, false, nil
+	}
+	if err != nil {
+		return payment.PaymentCloseJob{}, false, classifyPaymentCloseJobWriteError(err)
+	}
+	return value, true, nil
+}
 
 func findDuePaymentCloseJobForUpdate(
 	ctx context.Context,
@@ -551,6 +656,10 @@ func paymentCloseResolutionMatchesOrder(
 ) bool {
 	if resolution == payment.PaymentCloseResolutionPaymentConverged {
 		return order.PaymentStatus == payment.OrderStatusPaidConfirmed
+	}
+	if resolution == payment.PaymentCloseResolutionManualReview &&
+		order.PaymentStatus == payment.OrderStatusUnknown {
+		return true
 	}
 	return order.PaymentStatus == payment.OrderStatusClosedUnpaid
 }

@@ -1,11 +1,16 @@
 "use strict";
 
-const { formatDateTime, formatMoney } = require("../../utils/format");
+const {
+  formatCurrency,
+  formatDateTime,
+  formatMoney,
+  formatSessionRange,
+} = require("../../utils/format");
 const { paymentStatusLabel, projectRefund } = require("../registrations/model");
 
 const ORDER_STATE_LABELS = Object.freeze({
   all: "全部",
-  pending_payment: "待支付",
+  pending_payment: "待确认",
   refund_processing: "退款处理中",
   paid: "已支付",
   refunded: "已退款",
@@ -13,7 +18,7 @@ const ORDER_STATE_LABELS = Object.freeze({
 });
 
 const ORDER_OUTCOME_LABELS = Object.freeze({
-  pending_payment: "等待支付",
+  pending_payment: "报名待确认",
   payment_confirming: "支付结果确认中",
   paid_confirmed: "支付成功",
   settled_zero: "优惠后零元结算",
@@ -56,6 +61,35 @@ function projectOrderItem(item = {}, options = {}) {
     : null;
   const canContinuePayment = item.can_continue_payment === true;
   const paymentAvailable = options.wechatPaymentAvailable === true;
+  const refund = projectRefund(item.refund);
+  const hasSuccessfulRefund =
+    refund && refund.status === "refunded" && refund.successfulRefundCents > 0;
+  const confirmationPending =
+    item.payment_confirmation_pending === true || paymentStatus === "unknown";
+  const activeParticipation =
+    item.participation_status === "confirmed" && item.reservation_has_active_access === true;
+  const heroTitle = confirmationPending
+    ? "支付结果确认中"
+    : refund
+      ? refund.statusLabel
+      : outcome === "pending_payment"
+        ? "待付款"
+        : ORDER_OUTCOME_LABELS[outcome] || "订单结果待确认";
+  const guidanceText = confirmationPending
+    ? "支付结果正在确认中，请勿重复付款。"
+    : refund
+      ? "退款金额与处理进度见下方记录。"
+      : canContinuePayment
+        ? paymentAvailable
+          ? "可继续在微信支付。"
+          : "当前支付入口暂未开放，请联系活动方处理。"
+        : activeParticipation
+          ? "报名已确认，可查看参与信息。"
+          : item.participation_status === "cancelled"
+            ? "报名已取消，参与资格已失效。"
+            : outcome === "pending_payment"
+              ? "当前订单无法继续支付，可查看预约状态。"
+              : "参与状态请查看预约详情。";
   return {
     orderId: normalizeText(item.order_id),
     orderVersion: Number(item.order_version),
@@ -71,12 +105,26 @@ function projectOrderItem(item = {}, options = {}) {
     title: instanceTitle || sessionTitle,
     startAt: formatDateTime(item.session_start_at),
     endAt: formatDateTime(item.session_end_at),
+    scheduleText: formatSessionRange(item.session_start_at, item.session_end_at),
+    heroTitle,
+    guidanceText,
+    mainAmountLabel: hasSuccessfulRefund
+      ? "已退金额"
+      : actualPaidCents !== null
+        ? "实付金额"
+        : "应付金额",
+    mainAmountText: hasSuccessfulRefund
+      ? refund.successfulRefundText
+      : formatCurrency(actualPaidCents !== null ? actualPaidCents : item.payable_cents),
+    payableAmountText: formatCurrency(item.payable_cents),
+    actualPaidAmountText: actualPaidCents === null ? "" : formatCurrency(actualPaidCents),
+    registrationActionLabel: activeParticipation ? "查看参与信息" : "查看预约详情",
     participationStatus: normalizeText(item.participation_status),
     reservationState: normalizeText(item.reservation_state),
     hasActiveAccess: item.reservation_has_active_access === true,
     paymentStatus,
     paymentStatusLabel: paymentStatusLabel(paymentStatus) || "支付状态待确认",
-    paymentConfirmationPending: item.payment_confirmation_pending === true,
+    paymentConfirmationPending: confirmationPending,
     originalPriceText: formatMoney(item.original_price_cents),
     hasDiscount: Number.isSafeInteger(discountCents) && discountCents > 0,
     discountText: formatMoney(discountCents),
@@ -88,6 +136,9 @@ function projectOrderItem(item = {}, options = {}) {
     holdStatus: normalizeText(item.hold_status),
     holdStatusLabel: CAPACITY_HOLD_LABELS[normalizeText(item.hold_status)] || "锁位状态待确认",
     holdExpiresAt: formatDateTime(item.hold_expires_at),
+    hasPaymentDeadline:
+      item.hold_status === "active" &&
+      Number.isFinite(Date.parse(normalizeText(item.hold_expires_at))),
     canContinuePayment,
     canPay: canContinuePayment && paymentAvailable,
     paymentNotice:
@@ -98,7 +149,7 @@ function projectOrderItem(item = {}, options = {}) {
             ? "请在锁位截止前完成支付，结果以订单状态为准。"
             : "该订单仍可继续支付，但小程序支付入口尚未开放，请联系活动方处理。"
           : "",
-    refund: projectRefund(item.refund),
+    refund,
     state,
     stateLabel: ORDER_STATE_LABELS[state] || "状态待确认",
     stateTone: orderStateTone(state),

@@ -15,10 +15,11 @@ var ErrInvalidPrepayService = errors.New("invalid xiangwan prepay service")
 const prepayCompletionTimeout = 5 * time.Second
 
 type PrepayAcquisition struct {
-	Attempt         PaymentAttempt
-	HoldExpiresAt   time.Time
-	InvocationToken uuid.UUID
-	ProviderRequest *ProviderPrepayRequest
+	Attempt             PaymentAttempt
+	HoldExpiresAt       time.Time
+	InvocationToken     uuid.UUID
+	ProviderRequest     *ProviderPrepayRequest
+	CashierRetryAllowed bool
 }
 
 type PrepayAttemptStore interface {
@@ -112,7 +113,7 @@ func resultFromAcquisition(acquisition PrepayAcquisition) PrepayAttemptResult {
 		Attempt:       clonePaymentAttempt(acquisition.Attempt),
 		HoldExpiresAt: acquisition.HoldExpiresAt,
 	}
-	if parameters, available := acquisition.Attempt.PaymentParameters(); available {
+	if parameters, available := acquisition.Attempt.PaymentParameters(); available && acquisition.CashierRetryAllowed {
 		result.Parameters = parameters
 	}
 	return result

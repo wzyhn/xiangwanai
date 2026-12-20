@@ -1,52 +1,115 @@
 .setup-page {
-  padding-top: 34rpx;
+  padding-top: 28rpx;
+  background: linear-gradient(180deg, #eff6fc 0, #f5f7fa 560rpx);
 }
-.setup-card,
-.setup-policy {
-  padding: 34rpx 30rpx;
-  border: 1rpx solid #e6ebf1;
-  border-radius: 22rpx;
-  background: #fff;
+.setup-card {
+  margin-bottom: 28rpx;
+  padding: 32rpx 28rpx;
+  border: 0;
+  border-radius: 24rpx;
 }
-.setup-title {
-  margin-top: 12rpx;
+.setup-section-heading,
+.setup-field-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+}
+.setup-section-note {
+  flex: none;
+  color: #718093;
+  font-size: 24rpx;
+}
+.setup-page .field-label {
   color: #10233f;
-  font-size: 44rpx;
-  font-weight: 800;
+  font-size: 28rpx;
+  font-weight: 600;
+  line-height: 1.5;
 }
-.setup-description {
-  margin: 16rpx 0 34rpx;
-  color: #667386;
-  font-size: 26rpx;
-  line-height: 1.6;
+.setup-page .text-input {
+  min-height: 84rpx;
+  margin-top: 12rpx;
+  border: 1rpx solid #dce5ef;
+  border-radius: 12rpx;
+  background: #fff;
+  --td-input-bg-color: #fff;
+  --td-input-vertical-padding: 18rpx;
+  --td-input-horizontal-padding: 22rpx;
 }
-.setup-card .field-label {
-  margin-top: 22rpx;
+.setup-page .text-area {
+  margin-top: 12rpx;
+  border: 1rpx solid #dce5ef;
+  border-radius: 12rpx;
+  background: #fff;
+  --td-textarea-background-color: #fff;
+  --td-textarea-padding: 22rpx;
 }
-.setup-optional-heading {
-  margin-top: 36rpx;
+.setup-phone-field,
+.setup-introduction-field {
+  padding-top: 26rpx;
+  border-top: 1rpx solid #edf1f6;
 }
-.setup-policy {
-  margin-top: 20rpx;
+.setup-tag-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin-top: 16rpx;
+  --td-button-default-border-color: #e3e9f0;
+  --td-button-default-color: #53677e;
 }
-.setup-policy .section-heading {
+.setup-page .profile-tag-entry {
+  gap: 12rpx;
+}
+.setup-page .profile-tag-entry .text-input {
   margin-top: 0;
 }
-.setup-policy-text {
-  margin: 18rpx 0 8rpx;
-  padding: 20rpx;
-  border-radius: 12rpx;
-  background: #f7fafc;
-  color: #39475b;
-  font-size: 24rpx;
+.setup-page .profile-tag-add {
+  width: 104rpx;
+}
+.setup-optional-notice {
+  margin-top: 16rpx;
+  color: #718093;
+  font-size: 23rpx;
   line-height: 1.65;
-  white-space: pre-wrap;
 }
-.setup-save {
-  margin-top: 28rpx;
-  width: 100%;
+.setup-profile-state,
+.setup-optional-error {
+  margin-top: 18rpx;
+  padding: 18rpx 20rpx;
+  border-radius: 12rpx;
+  background: #f5f7fa;
 }
-.setup-skip {
+.setup-optional-error .field-error {
+  margin-top: 0;
+  margin-bottom: 8rpx;
+}
+.setup-policy {
+  margin: 20rpx 4rpx 0;
+}
+.setup-form-error {
   margin-top: 12rpx;
-  width: 100%;
+  color: #a7484c;
+  font-size: 25rpx;
+  line-height: 1.6;
+}
+/* Actions follow the form instead of overlapping fields or the keyboard. */
+.setup-actions {
+  margin-top: 24rpx;
+}
+.setup-state {
+  display: flex;
+  align-items: center;
+  flex-direction: column;
+  gap: 20rpx;
+}
+.setup-state-title {
+  color: #10233f;
+  font-size: 32rpx;
+  font-weight: 600;
+}
+
+.setup-tag-option {
+  width: calc(33.3333% - 8rpx);
+  min-width: 0;
+  flex: none;
 }

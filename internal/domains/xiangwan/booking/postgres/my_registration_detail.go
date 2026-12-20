@@ -42,7 +42,13 @@ func (repository *Repository) GetRegistrationDetail(
 		at = time.Now()
 	}
 	asOf := at.UTC()
+	guidanceProjection := `instance_guidance.group_join_image_url, ''::TEXT AS group_join_hint,`
+	if repository.registrationSettings {
+		guidanceProjection = `CASE WHEN COALESCE((instance_guidance.registration_settings->>'group_join_enabled')::BOOLEAN,TRUE) THEN instance_guidance.group_join_image_url ELSE '' END AS group_join_image_url,
+    COALESCE(instance_guidance.registration_settings->>'group_join_hint','') AS group_join_hint,`
+	}
 	query := myRegistrationsQueryPrefix + `
+` + guidanceProjection + `
     registration_detail.*,
     registration_snapshot.contact_name,
     registration_snapshot.contact_phone_e164,
@@ -57,6 +63,9 @@ FROM (
       AND principal_id = $2
       AND registration_id = $4
 ) AS registration_detail
+JOIN xiangwan_activity_instances AS instance_guidance
+  ON instance_guidance.tenant_id = registration_detail.tenant_id
+ AND instance_guidance.id = registration_detail.instance_id
 LEFT JOIN xiangwan_registration_snapshots AS registration_snapshot
   ON registration_snapshot.tenant_id = registration_detail.tenant_id
  AND registration_snapshot.principal_id = registration_detail.principal_id
@@ -132,6 +141,8 @@ LIMIT 2
 }
 
 type myRegistrationDetailRowScanner struct {
+	groupJoinHint                 string
+	groupJoinImageURL             string
 	row                           rowScanner
 	sessionCancellationReceiptID  uuid.NullUUID
 	sessionCancellationReason     sql.NullString
@@ -149,7 +160,8 @@ type myRegistrationDetailRowScanner struct {
 func (scanner *myRegistrationDetailRowScanner) Scan(
 	destinations ...any,
 ) error {
-	allDestinations := make([]any, 0, len(destinations)+11)
+	allDestinations := make([]any, 0, len(destinations)+12)
+	allDestinations = append(allDestinations, &scanner.groupJoinImageURL, &scanner.groupJoinHint)
 	allDestinations = append(allDestinations, destinations...)
 	allDestinations = append(
 		allDestinations,
@@ -215,6 +227,8 @@ func scanMyRegistrationDetail(
 	detail, err := booking.ProjectMyRegistrationDetail(
 		booking.MyRegistrationDetailFacts{
 			Item:                 item,
+			GroupJoinImageURL:    scanner.groupJoinImageURL,
+			GroupJoinHint:        scanner.groupJoinHint,
 			Contact:              contact,
 			SessionCancellation:  sessionCancellation,
 			InstanceCancellation: instanceCancellation,

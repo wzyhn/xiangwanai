@@ -1,6 +1,7 @@
 package peoplepostgres
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/people"
 	"context"
 	"crypto/sha256"
@@ -117,6 +118,11 @@ func (a *BindingInvitationAcceptor) Preview(ctx context.Context, owner uuid.UUID
 	return result, tx.Commit()
 }
 func (a *BindingInvitationAcceptor) Accept(ctx context.Context, owner, operation uuid.UUID, code string, expectedVersion int64, consent bool) (result BindingInvitationConfirmation, resultErr error) {
+	if a != nil {
+		current := *a
+		current.privacyPolicy = activity.CurrentPolicyVersion(ctx, "privacy", a.privacyPolicy)
+		a = &current
+	}
 	defer func() {
 		var pg *pgconn.PgError
 		if errors.As(resultErr, &pg) && (pg.Code == "23505" || pg.Code == "40001" || pg.Code == "40P01") {

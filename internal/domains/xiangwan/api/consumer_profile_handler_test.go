@@ -2,7 +2,9 @@ package xiangwanapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -293,4 +295,53 @@ func (application *fakeConsumerProfileApplication) Update(
 	application.updatePrincipalID = principalID
 	application.updateRequest = request
 	return application.receipt, application.err
+}
+
+// Empty extension fields are a normal first-use state, not an invalid response.
+func TestConsumerProfileEmptyTagsUseJSONArrayOnEveryProjection(t *testing.T) {
+	for _, tags := range [][]string{nil, {}, {"AI"}} {
+		t.Run(fmt.Sprint(len(tags), tags == nil), func(t *testing.T) {
+			fields := consumerprofile.Fields{Tags: tags}
+			snapshot := consumerprofile.Snapshot{
+				Published: consumerprofile.PublishedProfile{Fields: fields},
+				Pending:   &consumerprofile.PendingUpdate{Fields: fields, CandidateVersion: 1},
+			}
+			profile := projectConsumerProfile(apiUUID(31), snapshot)
+			update := projectConsumerProfileUpdate(consumerprofile.MutationReceipt{Fields: fields})
+			for name, value := range map[string]any{"read": profile, "update": update} {
+				encoded, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var body map[string]json.RawMessage
+				if err := json.Unmarshal(encoded, &body); err != nil {
+					t.Fatal(err)
+				}
+				keys := []string{"profile", "pending_update"}
+				if name == "update" {
+					keys = []string{"candidate"}
+				}
+				for _, key := range keys {
+					var item struct {
+						Tags json.RawMessage `json:"tags"`
+					}
+					if err := json.Unmarshal(body[key], &item); err != nil {
+						t.Fatal(err)
+					}
+					if len(item.Tags) == 0 || string(item.Tags) == "null" {
+						t.Fatalf("%s %s returned non-array tags: %s", name, key, encoded)
+					}
+					var got []string
+					if err := json.Unmarshal(item.Tags, &got); err != nil || len(got) != len(tags) {
+						t.Fatalf("tags changed: %s, %v", item.Tags, err)
+					}
+					for i := range got {
+						if got[i] != tags[i] {
+							t.Fatalf("tag order changed: %s", item.Tags)
+						}
+					}
+				}
+			}
+		})
+	}
 }

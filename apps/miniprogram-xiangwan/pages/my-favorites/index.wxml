@@ -1,25 +1,49 @@
 <view class="page favorites-page">
   <view class="state-panel" wx:if="{{needsLogin}}">
     <view>登录后查看自己收藏的活动</view>
-    <t-button block theme="primary" shape="round" t-class="primary-button inline-action" loading="{{loading}}" bindtap="loginAndLoad">微信登录</t-button>
+    <t-button
+      block
+      theme="primary"
+      shape="round"
+      t-class="primary-button inline-action"
+      loading="{{loading}}"
+      bindtap="loginAndLoad"
+      >微信登录</t-button
+    >
     <view class="form-error" wx:if="{{errorMessage}}">{{errorMessage}}</view>
   </view>
 
   <block wx:else>
+    <view class="list-refreshing" wx:if="{{loading && items.length}}"
+      ><t-loading theme="circular" size="28rpx" /><text>正在更新列表…</text></view
+    >
     <view class="favorites-heading">
       <view class="section-heading">想去的活动</view>
-      <view class="favorites-count" wx:if="{{items.length}}">{{items.length}} 场</view>
+      <view class="favorites-count" wx:if="{{items.length}}">已加载 {{items.length}} 个系列</view>
     </view>
-    <view class="state-panel" wx:if="{{loading && !items.length}}"><t-loading theme="circular" size="40rpx" text="正在加载收藏…" /></view>
+    <view class="state-panel" wx:if="{{loading && !items.length}}"
+      ><t-loading theme="circular" size="40rpx" text="正在加载收藏…"
+    /></view>
     <view class="state-panel state-error" wx:elif="{{errorMessage && !items.length}}">
       <view>{{errorMessage}}</view>
-      <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry">重新加载</t-button>
+      <t-button theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry"
+        >重新加载</t-button
+      >
     </view>
-    <view class="quiet-empty" wx:elif="{{emptyMessage}}">{{emptyMessage}}</view>
+    <view class="quiet-empty" wx:elif="{{emptyMessage}}"
+      ><t-empty
+        icon="{{ {name: 'info-circle', size: '80rpx', color: '#b8c6d6'} }}"
+        description="{{emptyMessage}}"
+      /><t-button theme="primary" variant="text" t-class="text-button" bindtap="browseActivities"
+        >去看看活动</t-button
+      ></view
+    >
     <view class="success-banner" wx:if="{{successMessage}}">{{successMessage}}</view>
     <view class="state-panel state-error" wx:if="{{errorMessage && items.length}}">
       <view>当前仍展示上次成功加载的收藏：{{errorMessage}}</view>
-      <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry">重新加载</t-button>
+      <t-button theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry"
+        >重新加载</t-button
+      >
     </view>
 
     <view class="favorite-event-row" wx:for="{{items}}" wx:key="seriesId">
@@ -28,48 +52,83 @@
       </view>
       <view class="favorite-event-info">
         <view class="row-card-head">
-          <view class="state-tag {{item.stateTone === 'alert' ? 'state-alert' : item.stateTone === 'warm' ? 'state-warm' : item.stateTone === 'quiet' ? 'state-quiet' : ''}}">{{item.statusLabel}}</view>
+          <view
+            class="state-tag {{item.stateTone === 'alert' ? 'state-alert' : item.stateTone === 'warm' ? 'state-warm' : item.stateTone === 'quiet' ? 'state-quiet' : ''}}"
+            >{{item.statusLabel}}</view
+          >
         </view>
         <view class="row-card-title">{{item.title}}</view>
         <view class="favorite-date" wx:if="{{item.favoritedAt}}">收藏于 {{item.favoritedAt}}</view>
         <view class="favorite-meta" wx:if="{{item.favoriteAvatars.length || item.wantCountText}}">
-          <view class="avatar-stack" wx:if="{{item.favoriteAvatars.length}}">
-            <image
+          <t-avatar-group wx:if="{{item.favoriteAvatars.length}}" size="40rpx" t-class="avatar-stack">
+            <t-avatar
               wx:for="{{item.favoriteAvatars}}"
               wx:for-item="avatar"
+              wx:for-index="avatarIndex"
               wx:key="*this"
-              class="stack-avatar"
-              style="{{index > 0 ? 'margin-left: -12rpx; ' : ''}}z-index: {{item.favoriteAvatars.length - index}};"
-              src="{{avatar}}"
-              mode="aspectFill"
+              image="{{avatar}}"
+              hide-on-load-failed="{{true}}"
+              custom-style="{{avatarIndex === 0 ? 'margin-left: 0;' : ''}}"
+              aria-hidden="{{true}}"
               data-series-id="{{item.seriesId}}"
               data-url="{{avatar}}"
               binderror="onFavoriteAvatarError"
             />
-          </view>
+          </t-avatar-group>
           <text wx:if="{{item.wantCountText}}">{{item.wantCountText}}</text>
         </view>
         <view class="favorite-actions">
-        <t-button block theme="default" variant="outline" shape="round"
-          t-class="secondary-button favorite-action"
-          wx:if="{{item.sessionsAvailable}}"
-          data-series-id="{{item.seriesId}}"
-          bindtap="openSessions"
-        >查看活动</t-button>
-        <view class="unavailable-label" wx:else>当前没有公开场次</view>
-        <t-button block theme="primary" variant="text" size="small"
-          t-class="text-button remove-action"
-          disabled="{{removingSeriesId === item.seriesId}}"
-          loading="{{removingSeriesId === item.seriesId}}"
-          data-series-id="{{item.seriesId}}"
-          data-title="{{item.title}}"
-          bindtap="removeFavorite"
-        >取消收藏</t-button>
+          <view class="favorite-primary-action" wx:if="{{item.sessionsAvailable}}"
+            ><t-button
+              block
+              theme="primary"
+              size="small"
+              shape="rectangle"
+              custom-style="width:100%;height:60rpx;margin:0;padding:0;border-radius:10rpx;font-size:22rpx;"
+              data-series-id="{{item.seriesId}}"
+              bindtap="openSessions"
+              >查看活动</t-button
+            ></view
+          >
+          <view class="unavailable-label" wx:else>当前没有公开场次</view>
+          <view class="favorite-remove-action"
+            ><t-button
+              theme="primary"
+              variant="text"
+              size="small"
+              custom-style="width:100%;height:60rpx;margin:0;padding:0;font-size:22rpx;"
+              disabled="{{removingSeriesId === item.seriesId}}"
+              loading="{{removingSeriesId === item.seriesId}}"
+              data-series-id="{{item.seriesId}}"
+              data-title="{{item.title}}"
+              bindtap="removeFavorite"
+              >取消收藏</t-button
+            ></view
+          >
         </view>
       </view>
     </view>
 
+    <view class="list-pagination-error" wx:if="{{loadMoreError}}"
+      ><view>{{loadMoreError}}</view
+      ><t-button theme="primary" variant="text" t-class="text-button" bindtap="retryMore"
+        >重试加载更多</t-button
+      ></view
+    >
     <view class="list-footer" wx:if="{{loadingMore}}">正在加载更多…</view>
-    <view class="list-footer" wx:elif="{{items.length && !nextCursor}}">已展示全部收藏<text wx:if="{{asOf}}"> · 截至 {{asOf}}</text></view>
+    <view class="list-footer" wx:elif="{{items.length && !nextCursor}}"
+      >已展示全部收藏<text wx:if="{{asOf}}"> · 截至 {{asOf}}</text></view
+    >
   </block>
 </view>
+
+<t-dialog
+  visible="{{!!uiDialog}}"
+  title="{{uiDialog ? uiDialog.title : ''}}"
+  content="{{uiDialog ? uiDialog.content : ''}}"
+  confirm-btn="{{uiDialog.confirmButton}}"
+  cancel-btn="{{uiDialog.showCancel ? uiDialog.cancelText : null}}"
+  bindconfirm="confirmPageDialog"
+  bindcancel="cancelPageDialog"
+  bindclose="cancelPageDialog"
+/>

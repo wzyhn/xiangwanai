@@ -138,7 +138,7 @@ func (catalog *Catalog) GetRegistration(
 		catalog.tenantID, registrationID, principal.PrincipalID,
 		principal.IdentityLinkID).Scan(
 		&detail.ID, &detail.SeriesID, &detail.InstanceID, &detail.SessionID,
-		&detail.InstanceTitle, &detail.SessionTitle, &contactName, &contactPhone,
+		&detail.InstanceTitle, &detail.SessionTitle, &detail.SessionStartAt, &detail.SessionEndAt, &contactName, &contactPhone,
 		&detail.ParticipationStatus, &paymentStatus, &refundStatus,
 		&detail.CheckinStatus, &detail.CreatedAt, &detail.UpdatedAt,
 		&priceCents, &detail.InstancePublicationVersion,
@@ -282,6 +282,7 @@ const registrationCountSQL = `SELECT COUNT(*) ` + registrationFilterSQL
 const registrationListItemProjection = `
     registration.id, registration.series_id, registration.instance_id,
     registration.session_id, instance.title, session.title,
+    session.session_start_at, session.session_end_at,
     COALESCE(snapshot.contact_name, ''),
     COALESCE(snapshot.contact_phone_e164, ''),
     registration.participation_status,
@@ -319,6 +320,7 @@ const registrationDetailSQL = `
 SELECT
     registration.id, registration.series_id, registration.instance_id,
     registration.session_id, instance.title, session.title,
+    session.session_start_at, session.session_end_at,
     COALESCE(snapshot.contact_name, ''),
     COALESCE(snapshot.contact_phone_e164, ''),
     registration.participation_status,
@@ -445,7 +447,7 @@ func scanRegistrationItem(row registrationRowScanner) (
 	var refundStatus sql.NullString
 	err := row.Scan(
 		&item.ID, &item.SeriesID, &item.InstanceID, &item.SessionID,
-		&item.InstanceTitle, &item.SessionTitle, &contactName, &contactPhone,
+		&item.InstanceTitle, &item.SessionTitle, &item.SessionStartAt, &item.SessionEndAt, &contactName, &contactPhone,
 		&item.ParticipationStatus, &paymentStatus, &refundStatus,
 		&item.CheckinStatus, &item.CreatedAt, &item.UpdatedAt,
 	)

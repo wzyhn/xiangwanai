@@ -1,23 +1,42 @@
 <view class="page detail-page">
-  <view class="state-panel" wx:if="{{loading}}"><t-loading theme="circular" size="40rpx" text="正在加载活动详情…" /></view>
+  <view class="state-panel" wx:if="{{loading}}"
+    ><t-loading theme="circular" size="40rpx" text="正在加载活动详情…"
+  /></view>
   <view class="state-panel state-error" wx:elif="{{errorMessage}}">
     <view>{{errorMessage}}</view>
-    <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry">重新加载</t-button>
+    <t-button
+      block
+      theme="primary"
+      variant="text"
+      size="small"
+      t-class="text-button"
+      bindtap="retry"
+      >重新加载</t-button
+    >
   </view>
 
   <block wx:elif="{{detail}}">
     <view class="detail-body">
       <!-- 原型 .tagline -->
       <view class="tagline">
-        <view
+        <t-tag
           wx:for="{{detail.tagItems}}"
           wx:key="*this"
-          class="tag {{index === 0 ? 'tag-blue' : 'tag-yellow'}}"
-        >{{item}}</view>
-        <view wx:if="{{detail.state !== 'open'}}" class="state-tag {{detail.stateTone === 'alert' ? 'state-alert' : detail.stateTone === 'quiet' ? 'state-quiet' : 'state-warm'}}">{{detail.stateLabel}}</view>
+          t-class="activity-type-tag {{index === 0 ? 'activity-type-tag-blue' : 'activity-type-tag-yellow'}}"
+          size="medium"
+          variant="light"
+          max-width="100%"
+          >{{item}}</t-tag
+        >
+        <t-tag
+          wx:if="{{detail.state !== 'open'}}"
+          theme="{{detail.stateTone === 'alert' ? 'danger' : detail.stateTone === 'quiet' ? 'default' : 'warning'}}"
+          size="medium"
+          variant="light"
+          >{{detail.stateLabel}}</t-tag
+        >
       </view>
       <view class="detail-title">{{detail.title}}</view>
-      <view class="detail-instance" wx:if="{{detail.sessionTitle && detail.sessionTitle !== detail.title}}">场次：{{detail.sessionTitle}}</view>
       <view class="detail-stats" wx:if="{{detail.historyText}}">{{detail.historyText}}</view>
 
       <!-- 原型图标信息卡：时间 / 地点 / 报名情况 -->
@@ -26,71 +45,201 @@
           <view class="meta-icon"><t-icon name="time" size="30rpx" color="#10233f" /></view>
           <view class="meta-copy">
             <text class="meta-label">时间</text>
-            <text class="meta-value">{{detail.scheduleDateText}} · {{detail.scheduleTimeText}}</text>
+            <text class="meta-value"
+              >{{detail.scheduleDateText}} · {{detail.scheduleTimeText}}</text
+            >
           </view>
         </view>
-        <view class="meta-row" bindtap="openLocation" hover-class="{{detail.canOpenLocation ? 'meta-row-pressed' : ''}}">
+        <view id="activity-location" class="meta-row">
           <view class="meta-icon"><t-icon name="location" size="30rpx" color="#10233f" /></view>
           <view class="meta-copy">
             <text class="meta-label">地点</text>
-            <text class="meta-value">{{detail.deliveryMode === 'online' ? ('线上 · ' + (detail.onlineMode || '参与方式以活动通知为准')) : (detail.venue || detail.area)}}</text>
-            <text class="meta-note" wx:if="{{detail.deliveryMode === 'offline' && detail.address}}">{{detail.address}}</text>
+            <text class="meta-value"
+              >{{detail.deliveryMode === 'online' ? ('线上 · ' + (detail.onlineMode ||
+              '参与方式以活动通知为准')) : (detail.venue || detail.area)}}</text
+            >
+            <text class="meta-note" wx:if="{{detail.deliveryMode === 'offline' && detail.address}}"
+              >{{detail.address}}</text
+            >
+            <view class="meta-actions" wx:if="{{detail.deliveryMode === 'offline' && (detail.canOpenLocation || detail.address)}}">
+              <view class="meta-action" wx:if="{{detail.canOpenLocation}}">
+                <t-button id="detail-open-map" block size="small" theme="primary" variant="outline" bindtap="openLocation">打开地图</t-button>
+              </view>
+              <view class="meta-action" wx:if="{{detail.address}}">
+                <t-button id="detail-copy-address" block size="small" theme="default" variant="text" bindtap="copyLocationAddress">复制地址</t-button>
+              </view>
+            </view>
           </view>
-          <t-icon wx:if="{{detail.canOpenLocation}}" name="chevron-right" size="28rpx" color="#8b98a8" />
         </view>
         <view class="meta-row">
           <view class="meta-icon"><t-icon name="usergroup" size="30rpx" color="#10233f" /></view>
           <view class="meta-copy">
             <text class="meta-label">报名情况</text>
             <text class="meta-value">{{detail.registrationCountText}}</text>
-            <text class="meta-note" wx:if="{{detail.remainingText && detail.registrationCountText !== detail.remainingText}}">{{detail.remainingText}}</text>
-            <text class="meta-note" wx:if="{{detail.groupMinimumText}}">{{detail.groupMinimumText}}</text>
+            <text
+              class="meta-note"
+              wx:if="{{detail.remainingText && detail.registrationCountText !== detail.remainingText}}"
+              >{{detail.remainingText}}</text
+            >
+            <text class="meta-note" wx:if="{{detail.groupMinimumText}}"
+              >{{detail.groupMinimumText}}</text
+            >
           </view>
         </view>
       </view>
 
-      <view class="detail-section-title" wx:if="{{detail.contentBlocks.length || detail.coverImageUrl}}">活动详情</view>
-      <image wx:if="{{detail.coverImageUrl}}" class="content-block-image detail-cover-fallback" src="{{detail.coverImageUrl}}" mode="widthFix" binderror="onDetailCoverError" />
-      <!-- 图文详情:content_blocks 按序渲染,封面与内容块可同时展示 -->
+      <view
+        class="detail-section-title"
+        wx:if="{{detail.contentBlocks.length}}"
+        >活动详情</view
+      >
+      <!-- 正文只展示运营明确添加的 content_blocks；封面有独立用途。 -->
       <view class="detail-content-flow" wx:if="{{detail.contentBlocks.length}}">
         <block wx:for="{{detail.contentBlocks}}" wx:key="index" wx:for-item="block">
-          <view wx:if="{{block.type === 'text'}}" class="content-block">
+          <view wx:if="{{block.type === 'title'}}" class="content-block content-chip"
+            >{{block.title}}</view
+          >
+          <view wx:elif="{{block.type === 'text'}}" class="content-block">
             <view class="content-chip" wx:if="{{block.title}}">{{block.title}}</view>
             <view class="content-block-body" wx:if="{{block.body}}">{{block.body}}</view>
           </view>
           <view wx:elif="{{block.type === 'image'}}" class="content-block">
-            <image
-              wx:if="{{block.imageUrl}}"
-              class="content-block-image"
-              src="{{block.imageUrl}}"
-              mode="widthFix"
+            <block wx:if="{{block.images}}">
+              <view
+                wx:for="{{block.images}}"
+                wx:for-item="photo"
+                wx:for-index="photoIndex"
+                wx:key="index"
+                class="content-group-image"
+              >
+                <block wx:if="{{photo.imageUrl && !photo.failed}}">
+                  <t-image
+                    wx:for="{{[detailRenderVersion]}}"
+                    wx:for-item="imageRevision"
+                    wx:for-index="imageRenderIndex"
+                    wx:key="*this"
+                    t-class="content-block-image"
+                    src="{{photo.imageUrl}}"
+                    width="100%"
+                    shape="round"
+                    custom-style="display: block; width: 100%;"
+                    aria-label="{{photo.caption || '查看活动图片'}}"
+                    mode="widthFix"
+                    data-block-index="{{index}}"
+                    data-image-index="{{photoIndex}}"
+                    data-image-url="{{photo.imageUrl}}"
+                    data-revision="{{imageRevision}}"
+                    bindtap="previewContentImages"
+                    binderror="onContentBlockImageError"
+                  />
+                </block>
+                <view wx:else class="content-block-image-fallback">
+                  <text>图片暂时加载失败</text>
+                  <t-button wx:if="{{photo.imageUrl}}" variant="text" size="small"
+                    data-block-index="{{index}}" data-image-index="{{photoIndex}}"
+                    data-image-url="{{photo.imageUrl}}" data-revision="{{detailRenderVersion}}" bindtap="retryContentImage">重新加载</t-button>
+                </view>
+                <view class="content-block-caption" wx:if="{{photo.caption}}"
+                  >{{photo.caption}}</view
+                >
+              </view>
+            </block>
+            <block wx:else>
+              <block wx:if="{{block.imageUrl && !block.failed}}">
+                <t-image
+                  wx:for="{{[detailRenderVersion]}}"
+                  wx:for-item="imageRevision"
+                  wx:for-index="imageRenderIndex"
+                  wx:key="*this"
+                  t-class="content-block-image"
+                  src="{{block.imageUrl}}"
+                  width="100%"
+                  shape="round"
+                  custom-style="display: block; width: 100%;"
+                  aria-label="{{block.caption || '查看活动图片'}}"
+                  mode="widthFix"
+                  data-block-index="{{index}}"
+                  data-image-url="{{block.imageUrl}}"
+                  data-revision="{{imageRevision}}"
+                  bindtap="previewContentImages"
+                  binderror="onContentBlockImageError"
+                />
+              </block>
+              <view wx:else class="content-block-image-fallback">
+                <text>图片暂时加载失败</text>
+                <t-button wx:if="{{block.imageUrl}}" variant="text" size="small"
+                  data-block-index="{{index}}" data-image-url="{{block.imageUrl}}"
+                  data-revision="{{detailRenderVersion}}" bindtap="retryContentImage">重新加载</t-button>
+              </view>
+              <view class="content-block-caption" wx:if="{{block.caption}}">{{block.caption}}</view>
+            </block>
+          </view>
+          <view wx:elif="{{block.type === 'link'}}" class="content-block">
+            <t-button
+              id="activity-content-link-{{index}}"
+              theme="primary"
+              variant="text"
+              block
+              t-class="content-detail-link"
               data-block-index="{{index}}"
-              binderror="onContentBlockImageError"
-            />
-            <view wx:else class="content-block-image-fallback">图片暂不可用</view>
-            <view class="content-block-caption" wx:if="{{block.caption}}">{{block.caption}}</view>
+              data-revision="{{detailRenderVersion}}"
+              bindtap="copyContentLink"
+              aria-label="复制链接：{{block.title || '相关资料'}}"
+              custom-style="display: flex; width: 100%; height: auto; min-height: 112rpx; padding: 22rpx 24rpx; margin: 0; border-radius: 16rpx; background: #f3f7fb; white-space: normal; text-align: left;"
+            >
+              <view class="content-resource-row"
+                ><view class="content-resource-icon"
+                  ><t-icon name="link" size="34rpx" color="#526d88" /></view
+                ><view class="content-resource-copy"
+                  ><view class="content-resource-title">{{block.title || '相关资料'}}</view
+                  ><view class="content-resource-caption">链接资料</view></view
+                ><text class="content-resource-action">复制</text></view
+              >
+            </t-button>
           </view>
         </block>
       </view>
 
       <!-- 本场领队:横向滚动人物列,纯展示不跳转 -->
       <view class="detail-section-block leaders-card" wx:if="{{detail.leaders.length}}">
-        <view class="detail-card-title">本场领队 <text class="detail-card-action">认识新伙伴</text></view>
+        <view class="detail-card-title"
+          >本场领队 <text class="detail-card-action">认识新伙伴</text></view
+        >
         <scroll-view scroll-x enhanced show-scrollbar="{{false}}" class="leaders-scroll">
           <view class="leaders-row">
-            <view class="leader-item" wx:for="{{detail.leaders}}" wx:key="index">
-              <image
-                wx:if="{{item.avatarUrl}}"
-                class="leader-avatar leader-avatar-image"
-                src="{{item.avatarUrl}}"
-                mode="aspectFill"
-                data-index="{{index}}"
-                binderror="onLeaderAvatarError"
-              />
+            <view
+              class="leader-item"
+              wx:for="{{detail.leaders}}"
+              wx:key="index"
+              data-index="{{index}}"
+              data-revision="{{detailRenderVersion}}"
+              bindtap="openLeader"
+              aria-role="button"
+              aria-label="查看{{item.displayName}}的本场身份"
+            >
+              <block wx:if="{{item.avatarUrl}}">
+                <t-image
+                  wx:for="{{[detailRenderVersion]}}"
+                  wx:for-item="avatarRevision"
+                  wx:for-index="avatarIndex"
+                  wx:key="*this"
+                  t-class="leader-avatar leader-avatar-image"
+                  src="{{item.avatarUrl}}"
+                  shape="circle"
+                  width="108rpx"
+                  height="108rpx"
+                  mode="aspectFill"
+                  loading=""
+                  aria-hidden="{{true}}"
+                  data-index="{{index}}"
+                  data-revision="{{avatarRevision}}"
+                  data-url="{{item.avatarUrl}}"
+                  bind:error="onLeaderAvatarError"
+                />
+              </block>
               <view wx:else class="avatar-circle leader-avatar">{{item.avatarText}}</view>
               <view class="leader-name">{{item.displayName}}</view>
               <view class="leader-role" wx:if="{{item.roleLabel}}">{{item.roleLabel}}</view>
-              <view class="leader-role" wx:if="{{item.headline}}">{{item.headline}}</view>
             </view>
           </view>
         </scroll-view>
@@ -98,42 +247,91 @@
 
       <!-- 往期精彩:上一期回顾三图网格 + 查看更多 -->
       <view class="detail-section-block previous-review-card" wx:if="{{detail.previousReview}}">
-        <view class="detail-card-title">往期精彩
-          <view class="review-more" bindtap="openPreviousReview" hover-class="review-more-pressed"><text>查看更多</text><t-icon name="chevron-right" size="24rpx" color="#29476c" /></view>
+        <view class="detail-card-title">
+          <text>往期精彩</text>
+          <view class="review-more-action">
+            <t-button
+              id="open-previous-review"
+              theme="primary"
+              variant="text"
+              size="small"
+              t-class="review-more"
+              aria-label="查看更多往期精彩"
+              bindtap="openPreviousReview"
+              >查看更多<t-icon slot="suffix" name="chevron-right" size="24rpx" /></t-button
+            >
+          </view>
         </view>
         <view
           class="review-grid review-grid-{{detail.previousReview.imageUrls.length}}"
           wx:if="{{detail.previousReview.imageUrls.length}}"
         >
-          <image
+          <view
             wx:for="{{detail.previousReview.imageUrls}}"
             wx:key="*this"
             class="review-grid-image"
-            src="{{item}}"
-            mode="aspectFill"
-            data-review-index="{{index}}"
-            binderror="onPreviousReviewImageError"
-          />
+            bindtap="openPreviousReview"
+            aria-role="button"
+            aria-label="查看完整往期回顾"
+          >
+            <t-image
+              wx:for="{{[detailRenderVersion]}}"
+              wx:for-item="imageRevision"
+              wx:for-index="imageRenderIndex"
+              wx:key="*this"
+              src="{{item}}"
+              width="100%"
+              height="100%"
+              mode="aspectFill"
+              custom-style="display:block;width:100%;height:100%;"
+              aria-hidden="{{true}}"
+              data-url="{{item}}"
+              data-instance-id="{{detail.previousReview.instanceId}}"
+              data-revision="{{imageRevision}}"
+              bind:error="onPreviousReviewImageError"
+            />
+          </view>
         </view>
       </view>
 
       <!-- 只有不可报名时保留原因；可报名态使用原型底部主按钮承载入口。 -->
-      <view class="detail-section" wx:if="{{!detail.registrationReady || statusErrorMessage || alreadyRegistered}}">
+      <view
+        class="detail-section"
+        wx:if="{{!detail.registrationReady || statusErrorMessage || alreadyRegistered}}"
+      >
         <view class="content-chip">报名说明</view>
         <view class="truth-note">报名时间：{{detail.registrationWindow}}</view>
-        <view class="content-text" wx:if="{{detail.registrationReady && !statusErrorMessage}}">进入报名表后填写联系人和活动问卷，最后一步会展示本场费用与完整信息。</view>
-        <view class="content-text" wx:elif="{{alreadyRegistered}}">{{detail.registrationNotice}}</view>
-        <view class="content-text" wx:elif="{{detail.paidRegistrationPending}}">{{detail.registrationNotice}}</view>
+        <view class="content-text" wx:if="{{detail.registrationReady && !statusErrorMessage}}"
+          >进入报名表后填写联系人和活动问卷，最后一步会展示本场费用与完整信息。</view
+        >
+        <view class="content-text" wx:elif="{{alreadyRegistered}}"
+          >{{detail.registrationNotice}}</view
+        >
+        <view class="content-text" wx:elif="{{detail.paidRegistrationPending}}"
+          >{{detail.registrationNotice}}</view
+        >
         <view class="content-text" wx:else>{{detail.registrationNotice}}</view>
-        <view class="truth-note" wx:if="{{detail.registrationReady}}">提交时会重新确认价格和剩余名额。</view>
+        <view class="truth-note" wx:if="{{detail.registrationReady}}"
+          >提交时会重新确认价格和剩余名额。</view
+        >
         <view class="state-error" wx:if="{{statusErrorMessage}}">
           <view>{{statusErrorMessage}}</view>
-          <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="retry">刷新状态</t-button>
+          <t-button
+            block
+            theme="primary"
+            variant="text"
+            size="small"
+            t-class="text-button"
+            bindtap="retry"
+            >刷新状态</t-button
+          >
         </view>
       </view>
 
       <view class="favorite-feedback" wx:if="{{favoriteMessage}}">{{favoriteMessage}}</view>
-      <view class="favorite-feedback favorite-feedback-error" wx:if="{{favoriteError}}">{{favoriteError}}</view>
+      <view class="favorite-feedback favorite-feedback-error" wx:if="{{favoriteError}}"
+        >{{favoriteError}}</view
+      >
     </view>
 
     <!-- 原型 .action-bar -->
@@ -143,16 +341,217 @@
         <view class="action-bar-price-label">报名费用</view>
         <view>{{detail.price}}</view>
       </view>
-      <view class="action-bar-tool {{favoriteSaved ? 'action-bar-tool-active' : ''}}" bindtap="favoriteSeries">
-        <t-icon name="{{favoriteSaved ? 'heart-filled' : 'heart'}}" size="40rpx" color="{{favoriteSaved ? '#c69014' : '#718093'}}" />
-        <text>{{favoriteSaving ? '保存中' : favoriteSaved ? '已想去' : '想去'}}</text>
+      <t-button
+        theme="primary"
+        variant="text"
+        custom-style="width: 80rpx; height: 88rpx; padding: 0; margin: 0; font-size: 20rpx; line-height: 1.3;"
+        t-class="action-bar-tool {{favoriteSaved ? 'action-bar-tool-active' : ''}}"
+        disabled="{{favoriteSaving || favoriteSaved}}"
+        bindtap="favoriteSeries"
+        aria-label="{{favoriteSaved ? '已标记想去' : '想去这个活动'}}"
+        ><view class="action-bar-tool-content">
+          <t-icon
+            name="{{favoriteSaved ? 'heart-filled' : 'heart'}}"
+            size="36rpx"
+            color="{{favoriteSaved ? '#c69014' : '#718093'}}"
+          />
+          <text>{{favoriteSaving ? '保存中' : favoriteSaved ? '已想去' : '想去'}}</text>
+        </view></t-button
+      >
+      <t-button
+        theme="primary"
+        variant="text"
+        custom-style="width: 80rpx; height: 88rpx; padding: 0; margin: 0; font-size: 20rpx; line-height: 1.3;"
+        t-class="action-bar-tool"
+        open-type="share"
+        ><view class="action-bar-tool-content">
+          <t-icon name="share" size="36rpx" color="#718093" />
+          <text>邀请</text>
+        </view></t-button
+      >
+      <view class="action-bar-button">
+        <t-button
+          theme="primary"
+          block
+          t-class="action-bar-primary"
+          wx:if="{{alreadyRegistered && currentRegistrationState === 'registered'}}"
+          id="detail-open-group"
+          bindtap="openGroupJoin"
+          >扫码进群</t-button
+        >
+        <t-button
+          theme="primary"
+          block
+          t-class="action-bar-primary"
+          wx:elif="{{alreadyRegistered}}"
+          bindtap="openExistingRegistration"
+          >查看报名详情</t-button
+        >
+        <t-button
+          theme="primary"
+          block
+          t-class="action-bar-primary"
+          wx:else
+          disabled="{{!detail.registrationReady || statusRefreshing || registrationStarting || statusErrorMessage}}"
+          bindtap="startRegistration"
+          >{{statusRefreshing || registrationStarting ? '正在确认状态…' : statusErrorMessage ?
+          '状态待更新' : detail.ctaLabel}}</t-button
+        >
       </view>
-      <button class="action-bar-tool" open-type="share">
-        <t-icon name="share" size="40rpx" color="#718093" />
-        <text>邀请</text>
-      </button>
-      <button class="action-bar-primary" wx:if="{{alreadyRegistered}}" bindtap="openExistingRegistration">查看报名详情</button>
-      <button class="action-bar-primary" wx:else disabled="{{!detail.registrationReady || statusRefreshing || registrationStarting || statusErrorMessage}}" bindtap="startRegistration">{{statusRefreshing || registrationStarting ? '正在确认状态…' : statusErrorMessage ? '状态待更新' : detail.ctaLabel}}</button>
     </view>
   </block>
+  <t-popup
+    visible="{{!!selectedLeader}}"
+    placement="bottom"
+    bindvisible-change="closeLeader"
+    custom-style="border-radius: 28rpx 28rpx 0 0; overflow: hidden;"
+  >
+    <view
+      wx:if="{{selectedLeader}}"
+      class="leader-modal"
+      catchtap="ignoreLeaderTap"
+      aria-role="dialog"
+      aria-label="本场人物"
+    >
+      <view class="leader-modal-header">
+        <block wx:if="{{selectedLeader.avatarUrl}}">
+          <t-image
+            wx:for="{{[leaderAvatarVersion]}}"
+            wx:for-item="avatarRevision"
+            wx:key="*this"
+            t-class="leader-modal-avatar"
+            src="{{selectedLeader.avatarUrl}}"
+            shape="circle"
+            width="120rpx"
+            height="120rpx"
+            mode="aspectFill"
+            loading=""
+            aria-hidden="{{true}}"
+            data-revision="{{avatarRevision}}"
+            data-url="{{selectedLeader.avatarUrl}}"
+            bind:error="onSelectedLeaderAvatarError"
+          />
+        </block>
+        <view wx:else class="avatar-circle leader-modal-avatar">{{selectedLeader.avatarText}}</view>
+        <view class="leader-modal-copy">
+          <view class="leader-modal-name">{{selectedLeader.displayName}}</view>
+          <view class="leader-modal-role" wx:if="{{selectedLeader.roleLabel}}"
+            >{{selectedLeader.roleLabel}}</view
+          >
+        </view>
+        <t-button
+          id="leader-close"
+          theme="primary"
+          variant="text"
+          shape="square"
+          size="small"
+          icon="close"
+          t-class="leader-modal-close"
+          aria-label="关闭人物资料"
+          bindtap="closeLeader"
+        />
+      </view>
+      <scroll-view
+        class="leader-modal-body"
+        scroll-y
+        enhanced
+        show-scrollbar="{{false}}"
+        style="height: {{leaderBodyHeight ? leaderBodyHeight + 'px' : 'auto'}};"
+      >
+        <view class="leader-modal-body-content">
+          <view class="leader-modal-headline" wx:if="{{selectedLeader.headline}}">{{selectedLeader.headline}}</view>
+          <view class="leader-modal-section-title" wx:if="{{selectedLeader.tags[0]}}"
+            >本场标签</view
+          >
+          <view class="leader-modal-tags" wx:if="{{selectedLeader.tags[0]}}">
+            <view class="leader-modal-tag" wx:for="{{selectedLeader.tags}}" wx:key="*this">
+              <t-tag t-class="leader-modal-tag" theme="primary" variant="light" shape="round"
+                ><text class="leader-modal-tag-label">{{item}}</text></t-tag
+              >
+            </view>
+          </view>
+          <block wx:if="{{selectedLeader.description}}">
+            <view class="leader-modal-section-title">本场介绍</view>
+            <view class="leader-modal-description">{{selectedLeader.description}}</view>
+          </block>
+        </view>
+      </scroll-view>
+    </view>
+  </t-popup>
 </view>
+
+<t-toast id="page-toast" />
+
+<t-popup
+  visible="{{groupJoinVisible}}"
+  placement="center"
+  bindvisible-change="closeGroupJoin"
+  custom-style="width: 88vw; max-width: 560px; border-radius: 28rpx; overflow: hidden; transform: translate3d(-50%, -50%, 0); --td-popup-transition: opacity 240ms ease;"
+>
+  <view class="group-join-dialog" aria-role="dialog" aria-label="加入活动群">
+    <view class="group-join-heading">加入活动群</view>
+    <scroll-view
+      scroll-y
+      enhanced
+      show-scrollbar="{{false}}"
+      class="group-join-scroll"
+      style="height: {{groupJoinBodyHeight ? groupJoinBodyHeight + 'px' : '58vh'}};"
+    >
+      <view class="group-join-body">
+        <t-loading wx:if="{{groupJoinLoading}}" theme="circular" text="正在核对进群信息…" />
+        <view wx:elif="{{groupJoinError}}" class="group-join-hint"
+          >{{groupJoinError}}<t-button variant="text" bindtap="openGroupJoin"
+            >重新查询</t-button
+          ></view
+        >
+        <block wx:elif="{{groupJoinVisible && groupJoinImageUrl}}">
+          <view wx:if="{{!groupJoinImageFailed}}" class="group-join-image">
+            <t-image
+              wx:for="{{[groupJoinImageVersion]}}"
+              wx:for-item="imageVersion"
+              wx:key="*this"
+              id="group-join-poster"
+              src="{{groupJoinImageUrl}}"
+              width="100%"
+              height="{{groupJoinImageHeight ? groupJoinImageHeight + 'px' : '280rpx'}}"
+              custom-style="display: block; width: 100%;"
+              mode="aspectFit"
+              aria-label="活动群二维码，点击放大"
+              show-menu-by-longpress="{{true}}"
+              data-group-version="{{imageVersion}}"
+              data-url="{{groupJoinImageUrl}}"
+              bindtap="previewGroupImage"
+              binderror="groupImageError"
+              bindload="groupImageLoaded"
+            />
+          </view>
+          <view wx:else class="group-join-hint"
+            >图片加载失败<t-button id="group-join-retry-image" variant="text" bindtap="openGroupJoin"
+              >重新加载</t-button
+            ></view
+          >
+          <view class="group-join-hint" wx:if="{{!groupJoinImageFailed}}"
+            >{{groupJoinHint || "长按识别二维码加入活动群"}}</view
+          >
+          <view class="group-join-caption" wx:if="{{!groupJoinImageFailed}}">点击图片可放大查看</view>
+        </block>
+      </view>
+    </scroll-view>
+    <view class="group-join-footer">
+      <t-button
+        theme="primary"
+        block
+        shape="round"
+        custom-style="width: 100%;"
+        bindtap="closeGroupJoin"
+        >关闭</t-button
+      >
+      <view class="group-join-links"
+        ><t-button variant="text" bindtap="openExistingRegistration">查看报名进度</t-button
+        ><t-button wx:if="{{groupJoinOrderId}}" variant="text" bindtap="openGroupOrder"
+          >查看订单</t-button
+        ></view
+      >
+    </view>
+  </view>
+</t-popup>

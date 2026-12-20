@@ -3,9 +3,38 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { projectRegistrationDetail, projectRegistrationsPage } = require("./model");
+const { formatSessionRange } = require("../../utils/format");
 
 const REGISTRATION_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION_ID = "22222222-2222-4222-8222-222222222222";
+
+test("schedule summaries use Shanghai dates and preserve cross-day and cross-year boundaries", () => {
+  assert.equal(
+    formatSessionRange("2026-10-24T06:00:00Z", "2026-10-24T09:00:00Z"),
+    "2026年10月24日 14:00–17:00",
+  );
+  assert.equal(
+    formatSessionRange("2026-10-24T15:00:00Z", "2026-10-24T17:00:00Z"),
+    "2026年10月24日 23:00 至 10月25日 01:00",
+  );
+  assert.equal(
+    formatSessionRange("2026-12-31T15:00:00Z", "2026-12-31T17:00:00Z"),
+    "2026年12月31日 23:00 至 2027年01月01日 01:00",
+  );
+  assert.equal(formatSessionRange("invalid", "2026-10-24T09:00:00Z"), "活动时间待确认");
+});
+
+test("registration fees distinguish free activities, zero-value orders and missing amounts", () => {
+  const view = (order) =>
+    projectRegistrationDetail({
+      registration: { ...registrationFixture(), ...(order ? { order } : {}) },
+    });
+  assert.equal(view().paymentText, "免费");
+  const zero = view({ order_id: "order", payment_status: "settled_zero", payable_cents: 0 });
+  assert.equal(zero.paymentText, "¥0.00");
+  assert.equal(zero.paymentStatusText, "零元结算");
+  assert.equal(view({ order_id: "order", payment_status: "pending" }).paymentText, "金额待确认");
+});
 
 test("existing order identity and continuation eligibility remain independent server facts", () => {
   const orderId = "33333333-3333-4333-8333-333333333333";
@@ -48,6 +77,25 @@ function registrationFixture() {
     checkin: { status: "not_checked_in" },
   };
 }
+
+test("cancelled participation shows invalid eligibility while retaining recorded checkin history", () => {
+  const view = (checkin) =>
+    projectRegistrationDetail({
+      registration: {
+        ...registrationFixture(),
+        participation_status: "cancelled",
+        state: "cancelled",
+        has_active_access: false,
+        checkin,
+      },
+    });
+  assert.equal(view({ status: "not_checked_in" }).checkinText, "签到资格已失效");
+  assert.equal(view({ status: "revoked" }).checkinText, "签到已撤销");
+  assert.match(
+    view({ status: "checked_in", checked_in_at: "2026-09-20T11:00:00Z" }).checkinText,
+    /已于.*签到/,
+  );
+});
 
 test("registration list projects the server view state without deriving a client terminal state", () => {
   const page = projectRegistrationsPage({
@@ -178,6 +226,26 @@ test("registration detail exposes payment and refund as separate server facts", 
   assert.equal(detail.refund.successfulRefundText, "¥0.00");
   assert.equal(detail.refund.updatedAt, "09-18 10:00");
   assert.equal(detail.canSelfCancel, false);
+});
+
+test("a completed partial refund preserves the independent paid amount", () => {
+  const detail = projectRegistrationDetail({
+    registration: {
+      ...registrationFixture(),
+      state: "refunded",
+      order: { payment_status: "paid_confirmed", payable_cents: 8800 },
+      refund: {
+        refund_status: "refunded",
+        requested_refund_cents: 8800,
+        successful_refund_cents: 4400,
+      },
+    },
+    cancellation_action: "unavailable",
+  });
+  assert.equal(detail.paymentStatusText, "已支付");
+  assert.equal(detail.refund.statusLabel, "已部分退款");
+  assert.equal(detail.refund.requestedRefundText, "¥88.00");
+  assert.equal(detail.refund.successfulRefundText, "¥44.00");
 });
 
 test("registration detail restores the persisted coupon decision after reopening", () => {

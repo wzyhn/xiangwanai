@@ -449,7 +449,7 @@ func lockReviewMediaTarget(
 	var status string
 	err := tx.QueryRowContext(ctx, `
 SELECT status FROM xiangwan_activity_instances
-WHERE tenant_id = $1 AND id = $2 FOR SHARE
+WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL FOR UPDATE
 `, tenantID, instanceID).Scan(&status)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -458,6 +458,15 @@ WHERE tenant_id = $1 AND id = $2 FOR SHARE
 		return err
 	}
 	if sessionID == nil {
+		if status == "published" {
+			var ended bool
+			if err = tx.QueryRowContext(ctx, `SELECT count(*)>0 AND count(*) FILTER(WHERE status IN ('ended','archived') OR(status='published' AND session_end_at<=now()))>0 AND count(*) FILTER(WHERE status IN ('cancelled','ended','archived') OR(status='published' AND session_end_at<=now()))=count(*) FROM xiangwan_activity_sessions WHERE tenant_id=$1 AND instance_id=$2`, tenantID, instanceID).Scan(&ended); err != nil {
+				return err
+			}
+			if ended {
+				return nil
+			}
+		}
 		if status != "completed" && status != "archived" {
 			return xiangwanadmin.ErrMediaUploadConflict
 		}

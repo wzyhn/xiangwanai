@@ -3,12 +3,60 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { request, uploadFile } = require("./http");
+const { createXiangwanAppDefinition } = require("../app");
+
+test("expired-request recovery renews login without opening the contact form", async (t) => {
+  const app = createXiangwanAppDefinition();
+  app.globalData = {
+    ...app.globalData,
+    apiBaseUrl: "https://api.xiangwanai.cn",
+    accessToken: "expired-token",
+    principalId: "same-principal",
+  };
+  app.runtimeReady = Promise.resolve();
+  app.refreshXiangwanProfile = async () => null;
+  let contactForms = 0;
+  app.ensureContactSetup = async () => {
+    contactForms++;
+    throw new Error("A background retry must not require contact input");
+  };
+  app.weconqAuth = {
+    clearAuthSession() {
+      app.globalData.accessToken = "";
+      app.globalData.principalId = "";
+    },
+    async ensureSession() {
+      app.globalData.accessToken = "fresh-token";
+      app.globalData.principalId = "same-principal";
+      return { principalId: "same-principal" };
+    },
+  };
+  const tokens = [];
+  global.getApp = () => app;
+  global.wx = {
+    request(options) {
+      tokens.push(options.header.Authorization);
+      options.success(
+        tokens.length === 1
+          ? { statusCode: 401, data: { code: 10002 } }
+          : { statusCode: 200, data: { code: 0, data: { items: [] } } },
+      );
+    },
+  };
+  t.after(() => {
+    delete global.getApp;
+    delete global.wx;
+  });
+  assert.deepEqual(await request({ url: "/api/v1/xiangwan/me/registrations" }), { items: [] });
+  assert.deepEqual(tokens, ["Bearer expired-token", "Bearer fresh-token"]);
+  assert.equal(contactForms, 0);
+});
 
 test("bodyless profile reads clear the shared JSON content type default", async (t) => {
   const calls = [];
   global.getApp = () => ({
     globalData: {
-      apiBaseUrl: "https://api.weconq.cn",
+      apiBaseUrl: "https://api.xiangwanai.cn",
       accessToken: "profile-token",
     },
   });
@@ -44,14 +92,17 @@ test("uploadFile recovers authentication once and retries with the refreshed tok
   const headers = [];
   const app = {
     globalData: {
-      apiBaseUrl: "https://api.weconq.cn",
+      apiBaseUrl: "https://api.xiangwanai.cn",
       accessToken: "expired-token",
+      principalId: "same-principal",
     },
     resetRejectedSession() {
       this.globalData.accessToken = "";
+      this.globalData.principalId = "";
     },
     async ensureAuthenticated() {
       this.globalData.accessToken = "fresh-token";
+      this.globalData.principalId = "same-principal";
     },
   };
   global.getApp = () => app;
@@ -80,8 +131,16 @@ test("uploadFile recovers authentication once and retries with the refreshed tok
   });
 
   assert.deepEqual(result, { ok: true });
-  assert.deepEqual(headers, [
-    { Authorization: "Bearer expired-token" },
-    { Authorization: "Bearer fresh-token" },
-  ]);
+  assert.deepEqual(
+    headers.map((header) => header.Authorization),
+    ["Bearer expired-token", "Bearer fresh-token"],
+  );
+  for (const header of headers) {
+    assert.equal(
+      header["Content-Type"],
+      undefined,
+      "wx.uploadFile must choose its multipart boundary",
+    );
+    assert.match(header["X-Request-ID"], /^fe-/);
+  }
 });

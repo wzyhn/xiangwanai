@@ -288,6 +288,8 @@ func (h *PeopleBindingHandler) Accept(c *gin.Context) {
 }
 func writePeopleBindingError(c *gin.Context, err error) {
 	switch {
+	case isCurrentPolicyConflict(err):
+		writeError(c, errx.NewConflict("People binding facts changed"))
 	case errors.Is(err, peoplepostgres.ErrBindingInvitationInvalid):
 		writeError(c, errx.NewBadRequest("invalid People binding request"))
 	case errors.Is(err, peoplepostgres.ErrBindingInvitationUnavailable):

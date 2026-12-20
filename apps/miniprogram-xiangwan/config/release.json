@@ -1,11 +1,11 @@
 {
   "productCode": "wq-xiangwan",
-  "appId": "wx05ff9791f73fe3bd",
-  "appIdStatus": "customer-provided",
-  "productionApiBaseUrl": "https://api.weconq.cn",
+  "appId": "wx53bc6cde603394ce",
+  "appIdStatus": "approved",
+  "productionApiBaseUrl": "https://api.xiangwanai.cn",
   "productionApiBaseUrlStatus": "approved",
   "privacyPolicyStatus": "approved",
-  "wechatPrivacyGuideStatus": "pending",
+  "wechatPrivacyGuideStatus": "approved",
   "backendDeploymentStatus": "approved",
-  "realDeviceAcceptanceStatus": "pending"
+  "realDeviceAcceptanceStatus": "approved"
 }

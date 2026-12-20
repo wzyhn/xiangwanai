@@ -20,10 +20,20 @@ var ErrPastActivityProjection = errors.New(
 	"xiangwan past activity projection mismatch",
 )
 
+// Completion is owned by the Instance lifecycle, independently of publication.
+// Counting Instances preserves one period across multiple Sessions and archives.
+const completedInstanceCountProjection = `(SELECT COUNT(*)
+    FROM xiangwan_activity_instances AS completed_instance
+    WHERE completed_instance.tenant_id = activity_series.tenant_id
+      AND completed_instance.series_id = activity_series.id
+      AND completed_instance.status IN ('completed', 'archived')
+      AND completed_instance.completed_at IS NOT NULL)`
+
 const pastActivityProjection = `
     activity_series.id,
     activity_series.title,
     activity_series.successful_published_instance_count,
+    ` + completedInstanceCountProjection + `,
     activity_series.historical_registration_count,
     activity_instance.id,
     activity_instance.title,
@@ -75,6 +85,9 @@ func (repository *Repository) ListPastActivities(
 
 	var query strings.Builder
 	query.WriteString(pastActivitiesQueryPrefix)
+	if repository.requirePublishedReviews {
+		query.WriteString(" AND " + PublicReviewExistsSQL("activity_instance.tenant_id", "activity_instance.id") + "\n")
+	}
 	args := []any{
 		normalized.TenantID,
 		normalized.ActivityType,
@@ -239,6 +252,7 @@ func scanPastActivityItem(row rowScanner) (activity.PastActivityItem, error) {
 		&item.SeriesID,
 		&item.SeriesTitle,
 		&item.SuccessfulPublishedInstanceCount,
+		&item.CompletedInstanceCount,
 		&item.HistoricalRegistrationCount,
 		&item.InstanceID,
 		&item.InstanceTitle,

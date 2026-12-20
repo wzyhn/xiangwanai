@@ -136,3 +136,9 @@ Coupon requires an invalidated current ledger. These events do not alter this
 package's Coupon ledger or provider financial facts. Native PostgreSQL tests
 cover both paths, audit rollback and immutable history; operational rules are
 in [the correction SOP](../../../../apps/xiangwan-admin-web/docs/coupon-correction-sop.md).
+
+Confirmation previews use `PreviewDiscount` and PostgreSQL `ReadLedger` inside
+a read-only transaction. Owner, scope, minimum price, available balance and the
+existing ten-minute hold horizon are checked without appending a hold. Real
+redemption still uses the original locked writer; displayed discounts grant no
+reservation or entitlement.

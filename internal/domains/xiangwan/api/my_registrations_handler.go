@@ -48,7 +48,7 @@ func (handler *MyRegistrationsHandler) RegisterRoutes(group *gin.RouterGroup) {
 // @Description Returns only the token principal's exact Registration, Session, payment, Refund, and check-in facts from PostgreSQL.
 // @Tags xiangwan
 // @Produce json
-// @Param state query string false "Registration view state" Enums(all, pending_payment, registered, cancelled, refund_processing, refunded, ended)
+// @Param state query string false "Registration view state; cancelled_any includes cancellation and refund history" Enums(all, pending_payment, registered, cancelled, cancelled_any, refund_processing, refunded, ended)
 // @Param cursor query string false "Opaque owner-bound stable cursor"
 // @Param limit query int false "Page size (1..100)" minimum(1) maximum(100) default(20)
 // @Security BearerAuth
@@ -109,7 +109,7 @@ func parseMyRegistrationsRequest(
 	request := MyRegistrationsRequest{}
 	if values, exists := query["state"]; exists {
 		request.State = booking.MyRegistrationState(values[0])
-		if !booking.ValidMyRegistrationState(request.State) {
+		if !booking.ValidMyRegistrationFilterState(request.State) {
 			return MyRegistrationsRequest{}, ErrInvalidMyRegistrationsRequest
 		}
 	}

@@ -1,27 +1,54 @@
 .person-detail-page {
   padding-top: 24rpx;
+  background: #ffffff;
 }
-
-.person-hero {
-  text-align: center;
+.person-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 24rpx;
+  padding: 28rpx 0 36rpx;
+  border-bottom: 1rpx solid #e6ebf1;
 }
-
 .person-avatar-large {
-  width: 132rpx;
-  height: 132rpx;
-  margin: 28rpx auto 0;
-  font-size: 50rpx;
+  --td-avatar-bg-color: #eaf1fa;
+  --td-avatar-content-color: #526d89;
 }
-
-.person-hero .detail-title {
-  margin-top: 20rpx;
+.person-top-copy {
+  flex: 1;
+  min-width: 0;
 }
-
-.person-introduction {
-  margin-top: 22rpx;
-  color: #31445e;
-  font-size: 27rpx;
-  line-height: 1.85;
+.person-top-name {
+  color: #10233f;
+  font-size: 36rpx;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.person-top-headline {
+  margin-top: 8rpx;
+  color: #526d89;
+  font-size: 24rpx;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.person-detail-page .content-text {
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  font-size: 28rpx;
+  line-height: 1.8;
+}
+
+.person-biography {
+  padding: 32rpx 0 16rpx;
+}
+.person-biography .section-heading {
+  margin: 0 0 20rpx;
+  font-size: 30rpx;
+}
+.person-published {
+  border-top: 1rpx solid #edf1f6;
+  padding-top: 24rpx;
+  color: #8b98a8;
+  font-size: 22rpx;
+  line-height: 1.6;
 }

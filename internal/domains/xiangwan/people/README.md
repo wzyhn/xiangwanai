@@ -71,3 +71,19 @@ consumer authentication. The production reader rechecks the active Principal
 inside its repeatable-read transaction; it never searches PeopleProfile text
 to guess a binding and never publishes submitted HostApplication contact or
 narrative fields.
+
+## Instance display identities
+
+Migration 836 adds append-only `xiangwan_instance_leader_versions`. These
+operator-authored display assignments are distinct from Canonical benefit
+roles and trusted People bindings. The production Session detail reader is
+`postgres.PresentationReader`: it reads only the latest explicit Instance
+list, preserves its order, joins the existing active consumer nickname/avatar,
+and exposes only the per-Instance role, description and tags. It does not
+fall back to legacy benefit-role bindings or publish private profile fields.
+The administrative user directory derives tenant membership from existing
+profile/contact/registration facts; it does not create a second user master.
+Saving uses the live admin generation/identity/Grant, expected leader version,
+operation receipt and audit in one transaction. Initial lists commit with
+Instance creation. Revocation is a new list version, retaining all prior
+assignments and leaving users, registrations and financial/benefit facts alone.

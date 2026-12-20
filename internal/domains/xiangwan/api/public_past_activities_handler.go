@@ -144,6 +144,7 @@ type PublicPastActivityItemResponse struct {
 	SeriesID                         string                  `json:"series_id"`
 	SeriesTitle                      string                  `json:"series_title"`
 	SuccessfulPublishedInstanceCount int                     `json:"successful_published_instance_count"`
+	CompletedInstanceCount           int                     `json:"completed_instance_count"`
 	HistoricalRegistrationCount      int64                   `json:"historical_registration_count"`
 	InstanceID                       string                  `json:"instance_id"`
 	InstanceTitle                    string                  `json:"instance_title"`
@@ -169,6 +170,7 @@ func projectPublicPastActivitiesResponse(
 			SeriesID:                         item.SeriesID.String(),
 			SeriesTitle:                      item.SeriesTitle,
 			SuccessfulPublishedInstanceCount: item.SuccessfulPublishedInstanceCount,
+			CompletedInstanceCount:           item.CompletedInstanceCount,
 			HistoricalRegistrationCount:      item.HistoricalRegistrationCount,
 			InstanceID:                       item.InstanceID.String(),
 			InstanceTitle:                    item.InstanceTitle,

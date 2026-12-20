@@ -1,4 +1,5 @@
 import type { InstanceDetail, InstanceDetailBlock, QuestionnaireFieldType, Session } from "./types";
+import { canonicalDetailBlocks } from "./detail-blocks.ts";
 
 export type ActivityCopySession = {
   sessionTitle: string;
@@ -26,13 +27,15 @@ export type ActivityCopySource = {
   version: number;
   presentationRevision: number;
   questionnaireVersionId: string;
+  questionnaireScope?:"series"|"instance";
+  questionnaireAssignmentVersion?:number;
 };
 
 export type ActivityCopyPrefill = ActivityCopySession & {
   copySource: ActivityCopySource;
   seriesId: string;
   seriesTitle: string;
-  activityType: "ai_roundtable" | "special_event" | "course" | "competition" | "custom";
+  activityType: string;
   quickTags: string;
   activitySummary: string;
   coverImageUrl: string;
@@ -54,14 +57,15 @@ export type ActivityCopyPrefill = ActivityCopySession & {
 
 function copySessionConfig(source: Session): ActivityCopySession {
   const priceCents = source.price_cents;
+  const capacity = source.capacity || 30;
   const priceYuan = typeof priceCents === "number" && Number.isSafeInteger(priceCents) && priceCents >= 0
     ? (priceCents / 100).toFixed(2) : "0.00";
   return {
     sessionTitle: source.title,
     registrationStartAt: "", registrationEndAt: "", sessionStartAt: "", sessionEndAt: "",
-    capacity: source.capacity || 30,
+    capacity,
     groupMinimum: source.group_minimum || 1,
-    lowStockThreshold: source.low_stock_threshold || 5,
+    lowStockThreshold: source.low_stock_threshold || Math.min(5, Math.max(1, capacity - 1)),
     priceYuan,
     deliveryMode: source.delivery_mode || "offline",
     area: source.area === "online" ? "hexi" : source.area || "hexi",
@@ -89,11 +93,7 @@ export function activityCopyPrefill(detail: InstanceDetail): ActivityCopyPrefill
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(questionnaireVersionId))) return null;
   const sessions = [...detail.sessions].sort((left, right) =>
     left.sort_order - right.sort_order || left.id.localeCompare(right.id));
-  const blocks = (detail.instance.detail_blocks || []).map((block) => ({ ...block }));
-  const summaryIndex = blocks.findIndex((block) => block.type === "text" && block.title.trim() === "简介");
-  const summary = summaryIndex >= 0 && blocks[summaryIndex].type === "text"
-    ? blocks[summaryIndex].body : "";
-  if (summaryIndex >= 0) blocks.splice(summaryIndex, 1);
+  const blocks = canonicalDetailBlocks(detail.instance.detail_blocks || []);
   return {
     ...copySessionConfig(sessions[0]),
     copySource: {
@@ -106,7 +106,7 @@ export function activityCopyPrefill(detail: InstanceDetail): ActivityCopyPrefill
     seriesTitle: detail.series.title,
     activityType: detail.instance.activity_type || "ai_roundtable",
     quickTags: detail.instance.quick_tag_codes.join(", "),
-    activitySummary: summary,
+    activitySummary: "",
     coverImageUrl: detail.instance.cover_image_url || "",
     detailBlocks: blocks,
     questionnairePrivacyPurpose: detail.questionnaire.privacy_purpose || "用于本次活动报名与现场组织",

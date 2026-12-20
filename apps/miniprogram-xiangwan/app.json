@@ -5,6 +5,8 @@
     "pages/person-detail/index",
     "pages/past-activities/index",
     "pages/activity-review/index",
+    "pages/works/index",
+    "pages/work-detail/index",
     "pages/session-collection/index",
     "pages/external-resource/index",
     "pages/session-detail/index",
@@ -32,17 +34,6 @@
     "navigationBarTitleText": "享玩 AI",
     "backgroundColor": "#ffffff",
     "backgroundTextStyle": "dark"
-  },
-  "usingComponents": {
-    "t-button": "tdesign-miniprogram/button/button",
-    "t-calendar": "tdesign-miniprogram/calendar/calendar",
-    "t-checkbox-group": "tdesign-miniprogram/checkbox-group/checkbox-group",
-    "t-loading": "tdesign-miniprogram/loading/loading",
-    "t-empty": "tdesign-miniprogram/empty/empty",
-    "t-icon": "tdesign-miniprogram/icon/icon",
-    "t-input": "tdesign-miniprogram/input/input",
-    "t-radio-group": "tdesign-miniprogram/radio-group/radio-group",
-    "t-textarea": "tdesign-miniprogram/textarea/textarea"
   },
   "tabBar": {
     "color": "#7b7a75",

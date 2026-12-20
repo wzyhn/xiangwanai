@@ -1,6 +1,7 @@
 package xiangwanruntime
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"context"
 	"errors"
 	"time"
@@ -65,7 +66,7 @@ func (policy *runtimePaidCancellationPolicy) EvaluateSelfCancellation(
 	decision, err := policy.selfPolicy.EvaluateSelfCancellation(ctx, input)
 	if err != nil ||
 		registration.ValidateSelfCancellationPolicyDecision(decision) != nil ||
-		decision.PolicyVersion != policy.version {
+		decision.PolicyVersion != activity.CurrentPolicyVersion(ctx, "cancellation", policy.version) {
 		return registration.SelfCancellationPolicyDecision{},
 			ErrInvalidCancellationPolicy
 	}

@@ -1,6 +1,7 @@
 package xiangwanapi
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -68,6 +69,7 @@ func (handler *AdminCatalogHandler) ListCouponCorrections(c *gin.Context) {
 			RecordedAt:           item.RecordedAt.UTC().Format(time.RFC3339Nano),
 			HandlingStatus:       item.HandlingStatus,
 			HandlingVersion:      item.HandlingVersion,
+			CanRegisterResult:    item.CanRegisterResult,
 			EvidenceKind:         item.EvidenceKind,
 			AdjustmentCents:      strconv.FormatInt(item.AdjustmentCents, 10),
 		}
@@ -96,6 +98,7 @@ type AdminCouponCorrectionResponse struct {
 	RecordedAt           string `json:"recorded_at"`
 	HandlingStatus       string `json:"handling_status"`
 	HandlingVersion      int64  `json:"handling_version"`
+	CanRegisterResult    bool   `json:"can_register_result"`
 	EvidenceKind         string `json:"evidence_kind,omitempty"`
 	AdjustmentCents      string `json:"adjustment_cents"`
 }
@@ -110,7 +113,7 @@ type AdminCouponCorrectionPageResponse struct {
 
 // TransitionCouponCorrection godoc
 // @Summary Record two-person manual handling of a revoked-Checkin Coupon exception
-// @Description A tenant super_admin starts the case; a different super_admin may record official external financial evidence for a redeemed Coupon, or ledger-proved invalidation for a never-redeemed Coupon. This does not call a provider or change Coupon/Order facts.
+// @Description A tenant super_admin starts the case; a different super_admin may record official external financial evidence for a redeemed Coupon, or ledger-proved invalidation for a never-redeemed Coupon. A post-receipt-miss refusal of the original handler includes data.reason=coupon_correction_requires_independent_reviewer. This does not call a provider or change Coupon/Order facts.
 // @Tags xiangwan-admin
 // @Accept json
 // @Produce json
@@ -168,6 +171,11 @@ func (handler *AdminCatalogHandler) TransitionCouponCorrection(c *gin.Context) {
 			AdjustmentCents:   amount, OperatorNote: payload.OperatorNote,
 		})
 	if err != nil {
+		if errors.Is(err, xiangwanadmin.ErrCouponCorrectionRequiresIndependentReviewer) {
+			writeErrorWithData(c, errx.New(errx.CodeXiangwanAdminScopeForbidden, "coupon correction requires an independent reviewer"),
+				gin.H{"reason": "coupon_correction_requires_independent_reviewer"})
+			return
+		}
 		writeAdminCatalogError(c, err)
 		return
 	}

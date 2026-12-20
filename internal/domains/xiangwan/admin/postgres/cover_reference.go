@@ -25,7 +25,8 @@ var ErrInvalidCoverReferenceQuery = errors.New(
 // still referenced by any activity Instance, either as its cover_image_url
 // or inside its detail_blocks JSONB text. It backs the upload-time orphan GC.
 type CoverImageReferenceQuerier struct {
-	tenantID uuid.UUID
+	tenantID       uuid.UUID
+	managedReviews bool
 }
 
 func NewCoverImageReferenceQuerier(tenantID uuid.UUID) (*CoverImageReferenceQuerier, error) {
@@ -33,6 +34,14 @@ func NewCoverImageReferenceQuerier(tenantID uuid.UUID) (*CoverImageReferenceQuer
 		return nil, ErrInvalidCoverReferenceQuery
 	}
 	return &CoverImageReferenceQuerier{tenantID: tenantID}, nil
+}
+
+func NewManagedCoverImageReferenceQuerier(tenantID uuid.UUID) (*CoverImageReferenceQuerier, error) {
+	q, err := NewCoverImageReferenceQuerier(tenantID)
+	if q != nil {
+		q.managedReviews = true
+	}
+	return q, err
 }
 
 // Referenced runs one lightweight EXISTS probe with a LIKE on both reference
@@ -48,17 +57,22 @@ func (querier *CoverImageReferenceQuerier) Referenced(
 		return false, ErrInvalidCoverReferenceQuery
 	}
 	var referenced bool
-	err := queryer.QueryRowContext(ctx, `
+	query := `
 SELECT EXISTS (
     SELECT 1
     FROM xiangwan_activity_instances
     WHERE tenant_id = $1
       AND (
           cover_image_url LIKE '%' || $2 || '%'
+          OR group_join_image_url LIKE '%' || $2 || '%'
           OR detail_blocks::TEXT LIKE '%' || $2 || '%'
       )
 )
-`, querier.tenantID, filename).Scan(&referenced)
+`
+	if querier.managedReviews {
+		query += ` OR xiangwan_managed_review_image_referenced($1,$2)`
+	}
+	err := queryer.QueryRowContext(ctx, query, querier.tenantID, filename).Scan(&referenced)
 	if err != nil {
 		return false, fmt.Errorf("probe xiangwan cover reference: %w", err)
 	}

@@ -1,3 +1,14 @@
 {
-  "navigationBarTitleText": "完善报名信息"
+  "navigationBarTitleText": "完善报名信息",
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-checkbox-group": "/miniprogram_npm/tdesign-miniprogram/checkbox-group/checkbox-group",
+    "t-input": "/miniprogram_npm/tdesign-miniprogram/input/input",
+    "t-link": "/miniprogram_npm/tdesign-miniprogram/link/link",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-textarea": "/miniprogram_npm/tdesign-miniprogram/textarea/textarea",
+    "t-tag": "/miniprogram_npm/tdesign-miniprogram/tag/tag",
+    "t-icon": "/miniprogram_npm/tdesign-miniprogram/icon/icon",
+    "t-checkbox": "/miniprogram_npm/tdesign-miniprogram/checkbox/checkbox"
+  }
 }

@@ -1,5 +1,7 @@
 "use strict";
 
+const { managedActivityTypeName } = require("./activity-types");
+
 const AREA_LABELS = Object.freeze({
   all: "全部区域",
   heping: "和平区",
@@ -16,8 +18,8 @@ const AREA_LABELS = Object.freeze({
 
 const ACTIVITY_TYPE_LABELS = Object.freeze({
   all: "全部类型",
-  ai_roundtable: "AI 圆桌",
-  special_event: "特别活动",
+  ai_roundtable: "AI 圆桌派",
+  special_event: "专题活动",
   course: "课程",
   competition: "赛事",
   custom: "自定义活动",
@@ -57,6 +59,7 @@ function shanghaiDateParts(value) {
   const twoDigits = (part) => (part < 10 ? `0${part}` : String(part));
   const weekday = ["日", "一", "二", "三", "四", "五", "六"][shanghai.getUTCDay()];
   return {
+    year: String(shanghai.getUTCFullYear()),
     month: twoDigits(shanghai.getUTCMonth() + 1),
     day: twoDigits(shanghai.getUTCDate()),
     hour: twoDigits(shanghai.getUTCHours()),
@@ -64,6 +67,22 @@ function shanghaiDateParts(value) {
     displayDate: `${twoDigits(shanghai.getUTCMonth() + 1)}月${twoDigits(shanghai.getUTCDate())}日 周${weekday}`,
     time: `${twoDigits(shanghai.getUTCHours())}:${twoDigits(shanghai.getUTCMinutes())}`,
   };
+}
+
+function formatSessionRange(start, end) {
+  const first = shanghaiDateParts(start);
+  const last = shanghaiDateParts(end);
+  if (!first || !last) return "活动时间待确认";
+  const date = (parts, includeYear) =>
+    `${includeYear ? parts.year + "年" : ""}${parts.month}月${parts.day}日`;
+  const sameDay = first.year === last.year && first.month === last.month && first.day === last.day;
+  return sameDay
+    ? `${date(first, true)} ${first.time}–${last.time}`
+    : `${date(first, true)} ${first.time} 至 ${date(last, first.year !== last.year)} ${last.time}`;
+}
+
+function formatCurrency(cents) {
+  return Number.isSafeInteger(cents) && cents >= 0 ? `¥${(cents / 100).toFixed(2)}` : "金额待确认";
 }
 
 function formatEventDate(value, endValue = "") {
@@ -96,7 +115,11 @@ function areaLabel(value) {
 }
 
 function activityTypeLabel(value) {
-  return ACTIVITY_TYPE_LABELS[normalizeText(value)] || "活动";
+  return (
+    managedActivityTypeName(normalizeText(value)) ||
+    ACTIVITY_TYPE_LABELS[normalizeText(value)] ||
+    "活动"
+  );
 }
 
 function registrationStateLabel(value) {
@@ -110,9 +133,11 @@ module.exports = {
   activityTypeLabel,
   areaLabel,
   formatDateTime,
+  formatCurrency,
   formatEventDate,
   formatEventTimeRange,
   formatMoney,
+  formatSessionRange,
   maskPhone,
   registrationStateLabel,
 };

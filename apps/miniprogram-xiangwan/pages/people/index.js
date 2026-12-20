@@ -12,22 +12,33 @@ function createPeoplePageDefinition(api = xiangwanApi) {
       asOf: "",
       loading: true,
       loadingMore: false,
+      loadMoreError: "",
       errorMessage: "",
       emptyMessage: "",
     },
 
     onLoad() {
       this._active = true;
+      this._skipShow = true;
       void this.loadPeople(false);
     },
 
     onShow() {
       this._active = true;
+      if (this._skipShow) {
+        this._skipShow = false;
+        return;
+      }
+      void this.loadPeople(false);
+    },
+
+    onHide() {
+      this._active = false;
+      this._requestVersion = Number(this._requestVersion || 0) + 1;
     },
 
     onUnload() {
-      this._active = false;
-      this._requestVersion = Number(this._requestVersion || 0) + 1;
+      this.onHide();
     },
 
     onPullDownRefresh() {
@@ -35,17 +46,25 @@ function createPeoplePageDefinition(api = xiangwanApi) {
     },
 
     onReachBottom() {
-      if (this.data.nextCursor && !this.data.loadingMore) void this.loadPeople(true);
+      if (this.data.nextCursor && !this.data.loadingMore && !this.data.loadMoreError)
+        void this.loadPeople(true);
     },
 
     async loadPeople(append) {
-      if (append && (!this.data.nextCursor || this.data.loadingMore)) return;
+      if (!this._active) return;
+      if (append && (!this.data.nextCursor || this.data.loading || this.data.loadingMore)) return;
       const version = Number(this._requestVersion || 0) + 1;
       this._requestVersion = version;
       this.setData(
         append
-          ? { loadingMore: true, errorMessage: "" }
-          : { loading: true, errorMessage: "", emptyMessage: "" },
+          ? { loadingMore: true, loadMoreError: "" }
+          : {
+              loading: true,
+              loadingMore: false,
+              errorMessage: "",
+              loadMoreError: "",
+              emptyMessage: "",
+            },
       );
       try {
         const page = projectPeoplePage(
@@ -65,15 +84,24 @@ function createPeoplePageDefinition(api = xiangwanApi) {
           this.setData({ nextCursor: "" });
           return this.loadPeople(false);
         }
-        this.setData({ errorMessage: getUserMessage(error, "社区人物加载失败，请稍后重试") });
+        this.setData({
+          [append ? "loadMoreError" : "errorMessage"]: getUserMessage(
+            error,
+            "社区人物加载失败，请稍后重试",
+          ),
+        });
       } finally {
         if (this._active && version === this._requestVersion) {
           this.setData({ loading: false, loadingMore: false });
-        }
-        if (typeof wx !== "undefined" && typeof wx.stopPullDownRefresh === "function") {
-          wx.stopPullDownRefresh();
+          if (typeof wx !== "undefined" && typeof wx.stopPullDownRefresh === "function") {
+            wx.stopPullDownRefresh();
+          }
         }
       }
+    },
+
+    retryMore() {
+      return this.loadPeople(true);
     },
 
     retry() {
@@ -81,6 +109,7 @@ function createPeoplePageDefinition(api = xiangwanApi) {
     },
 
     openPerson(event) {
+      if (!this._active || this.data.loading) return;
       let peopleId;
       try {
         peopleId = canonicalUUID(event.currentTarget.dataset.peopleId, "社区人物");

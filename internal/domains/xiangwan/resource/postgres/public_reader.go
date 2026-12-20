@@ -79,7 +79,7 @@ func (repository *Repository) ListPublishedInstanceReview(
 		tenantID == uuid.Nil || instanceID == uuid.Nil {
 		return nil, ErrInvalidPublicResourceQuery
 	}
-	rows, err := repository.db.queryContext(ctx, publishedResourceSelect+`
+	rows, err := repository.db.queryContext(ctx, repository.managedPublicSQL(publishedResourceSelect)+`
 WHERE relation.tenant_id = $1
   AND relation.instance_id = $2
   AND relation.relation_kind = 'instance_review'
@@ -87,7 +87,7 @@ WHERE relation.tenant_id = $1
   AND relation.access_policy = 'public'
   AND publication.access_policy = 'public'
   AND instance.status IN ('completed', 'archived')
-  AND instance.version = relation.expected_target_version
+  AND `+publicTargetVersionSQL("instance", "instance", "relation")+`
 ORDER BY relation.sort_order ASC, publication.published_at ASC, relation.id ASC
 LIMIT 201
 `, tenantID, instanceID)
@@ -112,13 +112,13 @@ func (repository *Repository) ListPublishedSessionResources(
 	if principalID != nil {
 		principalArgument = *principalID
 	}
-	rows, err := repository.db.queryContext(ctx, publishedResourceSelect+`
+	rows, err := repository.db.queryContext(ctx, repository.managedPublicSQL(publishedResourceSelect)+`
 WHERE relation.tenant_id = $1
   AND relation.session_id = $2
   AND relation.relation_kind = 'session_resources'
   AND instance.status IN ('published', 'completed', 'archived')
   AND session.status IN ('published', 'ended', 'archived')
-  AND session.version = relation.expected_target_version
+  AND `+publicTargetVersionSQL("session", "session", "relation")+`
   AND (
       relation.access_policy = 'public'
       OR (

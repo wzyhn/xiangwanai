@@ -171,6 +171,8 @@ func codeToHTTP(code errx.Code) int {
 		return http.StatusTooManyRequests
 	case errx.CodeCommunityModerationRejected:
 		return http.StatusUnprocessableEntity
+	case errx.CodeCommunityTreeUnavailable:
+		return http.StatusServiceUnavailable
 
 	// study 30101-30199 (note / parse — schedule/timetable 移到 30401-30499)
 	case errx.CodeStudyNoteNotFound:
@@ -246,6 +248,11 @@ func codeToHTTP(code errx.Code) int {
 	case errx.CodeBillingUndoExpired:
 		return http.StatusGone
 	case errx.CodeBillingLedgerConflict:
+		return http.StatusConflict
+	case errx.CodeBillingSaleClosed, errx.CodeBillingProductUnavailable, errx.CodeBillingPlatformUnverified:
+		return http.StatusForbidden
+	case errx.CodeBillingPurchasePending, errx.CodeBillingAlreadyOwned, errx.CodeBillingUpgradeSourceMissing,
+		errx.CodeBillingRefundHold, errx.CodeBillingRefundIneligible, errx.CodeBillingProviderPending:
 		return http.StatusConflict
 
 	// syncpkg 40201-40299

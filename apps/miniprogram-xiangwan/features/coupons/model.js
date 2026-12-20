@@ -1,6 +1,11 @@
 "use strict";
 
-const { activityTypeLabel, formatDateTime, formatMoney } = require("../../utils/format");
+const {
+  formatSessionRange,
+  activityTypeLabel,
+  formatDateTime,
+  formatMoney,
+} = require("../../utils/format");
 
 const COUPON_STATE_LABELS = Object.freeze({
   all: "全部",
@@ -57,6 +62,7 @@ function projectCouponItem(item = {}) {
         : `满 ${formatMoney(minimumOrderCents)} 可用`,
     validFrom: formatDateTime(item.valid_from),
     expiresAt: formatDateTime(item.expires_at),
+    validityText: formatSessionRange(item.valid_from, item.expires_at),
     grantKind: normalizeText(item.grant_kind),
     grantKindLabel: GRANT_KIND_LABELS[normalizeText(item.grant_kind)] || "活动权益",
     applicabilityText: applicabilityText(item.applicability),

@@ -160,7 +160,7 @@ func (service *PaymentCloseService) ProcessNext(
 	defer cancel()
 	if providerErr != nil {
 		resolution := PaymentCloseResolutionNone
-		if providerOrderAbsent(providerErr) {
+		if providerOrderAbsent(providerErr) && acquisition.Order.PaymentStatus == OrderStatusClosedUnpaid {
 			resolution = PaymentCloseResolutionProviderAbsent
 		}
 		return service.complete(
@@ -286,7 +286,9 @@ func (service *PaymentCloseService) ProcessNext(
 			completion,
 		)
 	case ProviderTradeStateRefund:
-		completion.Resolution = PaymentCloseResolutionManualReview
+		if acquisition.CloseRequest != nil {
+			completion.Resolution = PaymentCloseResolutionManualReview
+		}
 		return service.complete(
 			completionContext,
 			acquisition,
@@ -301,6 +303,9 @@ func (service *PaymentCloseService) ProcessNext(
 			completion,
 		)
 	case ProviderTradeStateNotPay:
+		if acquisition.CloseRequest == nil {
+			return service.complete(completionContext, acquisition, &observation, completion)
+		}
 		return service.closeUnpaidProviderOrder(
 			ctx,
 			completionContext,
@@ -328,7 +333,7 @@ func (service *PaymentCloseService) closeUnpaidProviderOrder(
 		*acquisition.CloseRequest,
 	)
 	if closeErr != nil {
-		if providerOrderAlreadyClosed(closeErr) {
+		if providerOrderAlreadyClosed(closeErr) && acquisition.Order.PaymentStatus == OrderStatusClosedUnpaid {
 			completion.Resolution = PaymentCloseResolutionProviderClosed
 			return service.complete(
 				completionContext,
@@ -358,7 +363,12 @@ func (service *PaymentCloseService) closeUnpaidProviderOrder(
 			completion,
 		)
 	}
-	completion.Resolution = PaymentCloseResolutionProviderClosed
+	// A local unknown remains unresolved until the next signed merchant query
+	// returns a terminal state. A close acknowledgment alone does not create
+	// a transaction observation or a local unpaid fact.
+	if acquisition.Order.PaymentStatus == OrderStatusClosedUnpaid {
+		completion.Resolution = PaymentCloseResolutionProviderClosed
+	}
 	if closeResult.ProviderRequestID != "" {
 		completion.ProviderRequestID = closeResult.ProviderRequestID
 	}

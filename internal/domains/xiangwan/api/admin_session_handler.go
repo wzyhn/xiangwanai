@@ -72,6 +72,7 @@ func (handler *AdminCatalogHandler) UpdateSession(c *gin.Context) {
 		InstanceID: instanceID, SessionID: sessionID,
 		ExpectedInstanceVersion: payload.ExpectedInstanceVersion,
 		ExpectedSessionVersion:  payload.ExpectedSessionVersion,
+		ConfirmPublishedChange:  payload.ConfirmPublishedChange, ChangeReason: payload.ChangeReason,
 		Title:                   payload.Title,
 		RegistrationStartAt:     registrationStart,
 		RegistrationEndAt:       registrationEnd,
@@ -109,6 +110,8 @@ func (handler *AdminCatalogHandler) sessionManagement(c *gin.Context) (xiangwana
 }
 
 type UpdateAdminSessionRequest struct {
+	ConfirmPublishedChange  bool                  `json:"confirm_published_change,omitempty"`
+	ChangeReason            string                `json:"change_reason,omitempty"`
 	ExpectedInstanceVersion int64                 `json:"expected_instance_version"`
 	ExpectedSessionVersion  int64                 `json:"expected_session_version"`
 	Title                   string                `json:"title"`

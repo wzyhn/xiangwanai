@@ -1,1 +1,9 @@
-{ "navigationBarTitleText": "绑定人物资料" }
+{
+  "navigationBarTitleText": "绑定人物资料",
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-checkbox": "/miniprogram_npm/tdesign-miniprogram/checkbox/checkbox",
+    "t-checkbox-group": "/miniprogram_npm/tdesign-miniprogram/checkbox-group/checkbox-group",
+    "t-textarea": "/miniprogram_npm/tdesign-miniprogram/textarea/textarea"
+  }
+}

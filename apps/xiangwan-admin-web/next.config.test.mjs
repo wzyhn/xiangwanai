@@ -19,10 +19,13 @@ test("credentials and non-origin components cannot enter the public build", () =
     assert.notEqual(load(origin).status, 0);
 });
 test("exact public and internal origins produce the expected same-origin rewrites", () => {
-  for (const origin of ["https://api.example", "http://127.0.0.1:8082", "http://api:8080"]) {
+  for (const origin of ["https://api.xiangwanai.cn", "https://api.example", "http://127.0.0.1:8082", "http://api:8080"]) {
     const result = load(origin);
     assert.equal(result.status, 0, result.stderr);
-    const rewrites = JSON.parse(result.stdout);
+    const config = JSON.parse(result.stdout);
+    assert.equal(config.beforeFiles, undefined, "external proxies must not precede local File upload handlers");
+    assert.equal(config.afterFiles, undefined, "dynamic File handlers run before fallback rewrites");
+    const rewrites = config.fallback;
     assert.ok(rewrites.length >= 4);
     assert.ok(rewrites.every((rewrite) => rewrite.destination.startsWith(`${origin}/api/v1/xiangwan/`)));
   }

@@ -1,0 +1,180 @@
+<template name="resource-documents">
+<view
+      wx:for="{{review.documents}}"
+      wx:for-item="document"
+      wx:key="relationId"
+      class="review-document"
+    >
+      <view class="review-section-title" wx:if="{{document.title !== review.instanceTitle}}"
+        >{{document.title}}</view
+      >
+      <view class="{{document.kind === 'photos' ? 'review-photo-grid' : 'review-flow'}}">
+        <view
+          wx:for="{{document.blocks}}"
+          wx:for-item="block"
+          wx:key="blockId"
+          class="review-block {{document.kind === 'photos' ? 'review-photo-cell' : ''}}"
+        >
+          <view wx:if="{{!block.available}}" class="resource-unavailable"
+            >{{block.unavailableText || '该资源暂不可访问'}}</view
+          >
+          <view
+            wx:elif="{{block.isText}}"
+            class="{{block.isHeading ? 'review-section-title review-block-heading' : 'review-text'}}"
+            >{{block.text}}</view
+          >
+          <block wx:elif="{{block.isImage && block.mediaUrl}}">
+            <view wx:if="{{!failedImages[block.mediaUrl]}}" class="review-photo-frame">
+              <t-image
+                wx:for="{{[reviewRenderVersion]}}"
+                wx:for-item="imageRevision"
+                wx:for-index="imageRenderIndex"
+                wx:key="*this"
+                id="review-image-{{block.blockId}}"
+                t-class="{{document.kind === 'photos' ? 'review-photo' : 'review-image'}}"
+                src="{{block.mediaUrl}}"
+                width="100%"
+                height="{{document.kind === 'photos' ? (document.blocks.length === 1 ? '360rpx' : '250rpx') : ''}}"
+                shape="round"
+                custom-style="display: block; width: 100%;"
+                aria-label="{{block.label || '查看活动图片'}}"
+                mode="{{document.kind === 'photos' ? 'aspectFill' : 'widthFix'}}"
+                lazy="{{true}}"
+                data-url="{{block.mediaUrl}}"
+                data-revision="{{imageRevision}}"
+                bindtap="previewReviewImage"
+                binderror="handleMediaError"
+              />
+              <view wx:if="{{block.isCover}}" class="review-photo-cover">
+                <t-tag size="small" theme="primary" variant="dark" shape="round">封面</t-tag>
+              </view>
+            </view>
+            <view wx:else class="resource-unavailable"
+              ><view>图片未加载成功</view
+              ><t-button
+                id="review-media-retry-{{block.blockId}}"
+                theme="primary"
+                variant="text"
+                size="small"
+                data-url="{{block.mediaUrl}}"
+                data-revision="{{reviewRenderVersion}}"
+                bindtap="retryMedia"
+                >重试此图片</t-button
+              ></view
+            >
+          </block>
+          <block wx:elif="{{(block.isVideo || block.isAudio) && block.mediaUrl}}">
+            <view wx:if="{{block.label}}" class="review-media-title">{{block.label}}</view>
+            <view wx:if="{{failedImages[block.mediaUrl]}}" class="resource-unavailable"
+              ><view>{{block.isAudio ? '音频' : '视频'}}暂时无法播放</view
+              ><t-button
+                id="review-media-retry-{{block.blockId}}"
+                theme="primary"
+                variant="text"
+                size="small"
+                data-url="{{block.mediaUrl}}"
+                data-revision="{{reviewRenderVersion}}"
+                bindtap="retryMedia"
+                >重试播放</t-button
+              ></view
+            >
+            <video
+              wx:elif="{{block.isVideo}}"
+              class="review-video"
+              src="{{block.mediaUrl}}"
+              controls
+              show-center-play-btn
+              data-url="{{block.mediaUrl}}"
+              data-revision="{{reviewRenderVersion}}"
+              binderror="handleMediaError"
+            />
+            <audio
+              wx:else
+              class="review-audio"
+              src="{{block.mediaUrl}}"
+              name="{{block.label}}"
+              author="享玩 AI"
+              controls
+              data-url="{{block.mediaUrl}}"
+              data-revision="{{reviewRenderVersion}}"
+              binderror="handleMediaError"
+            />
+          </block>
+          <t-button
+            wx:elif="{{block.isExternalLink && (block.externalUrl || block.hasVideoChannel)}}"
+            block
+            theme="default"
+            variant="text"
+            t-class="review-resource-button"
+            custom-style="width:100%;height:auto;min-height:104rpx;padding:0;border:0;white-space:normal;text-align:left;"
+            id="review-link-{{block.blockId}}"
+            data-block-id="{{block.blockId}}"
+            bindtap="openExternalResource"
+            aria-label="{{block.hasVideoChannel ? '打开视频号：' : '打开资料：'}}{{block.label}}"
+          >
+            <view class="review-resource-row">
+              <view class="review-resource-icon"
+                ><t-icon
+                  name="{{block.hasVideoChannel ? 'film' : 'link'}}"
+                  size="32rpx"
+                  color="#526d89"
+              /></view>
+              <view class="review-resource-copy"
+                ><view class="review-resource-title">{{block.label}}</view
+                ><view class="review-resource-note"
+                  >{{resourceErrors[block.blockId] || block.subtitle || (block.hasVideoChannel ?
+                  '视频号回顾' : '公开活动资料')}}</view
+                ></view
+              >
+              <view class="review-resource-action"
+                >打开<t-icon name="chevron-right" size="24rpx"
+              /></view>
+            </view>
+          </t-button>
+          <t-button
+            wx:elif="{{block.isDownload && block.mediaUrl}}"
+            block
+            theme="default"
+            variant="text"
+            t-class="review-resource-button"
+            custom-style="width:100%;height:auto;min-height:104rpx;padding:0;border:0;white-space:normal;text-align:left;"
+            disabled="{{downloading}}"
+            id="review-file-{{block.blockId}}"
+            data-block-id="{{block.blockId}}"
+            data-url="{{block.mediaUrl}}"
+            bindtap="openMediaResource"
+            aria-label="下载资料：{{block.label}}"
+          >
+            <view class="review-resource-row">
+              <view class="review-resource-icon"
+                ><t-icon name="file" size="32rpx" color="#526d89"
+              /></view>
+              <view class="review-resource-copy"
+                ><view class="review-resource-title">{{block.label}}</view
+                ><view
+                  class="review-resource-note {{resourceErrors[block.blockId] ? 'review-resource-note-error' : ''}}"
+                  >{{resourceErrors[block.blockId] || block.subtitle || '公开活动文件'}}</view
+                ></view
+              >
+              <view class="review-resource-action"
+                ><t-loading
+                  wx:if="{{downloading && downloadingBlockId === block.blockId}}"
+                  theme="circular"
+                  size="28rpx"
+                /><text
+                  >{{downloading && downloadingBlockId === block.blockId ? '下载中' :
+                  (resourceErrors[block.blockId] ? '重试' : '下载')}}</text
+                ></view
+              >
+            </view>
+          </t-button>
+          <view wx:elif="{{block.isImage}}" class="resource-unavailable"
+            >图片暂不可用，请重新加载回顾</view
+          >
+          <view wx:else class="resource-unavailable">资源地址暂不可用</view>
+        </view>
+      </view>
+    </view>
+
+
+</template>

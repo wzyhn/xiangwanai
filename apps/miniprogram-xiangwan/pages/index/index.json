@@ -1,5 +1,20 @@
 {
   "navigationBarTitleText": "享玩 AI",
   "enablePullDownRefresh": true,
-  "backgroundColor": "#ffffff"
+  "backgroundColor": "#ffffff",
+  "usingComponents": {
+    "t-avatar": "/miniprogram_npm/tdesign-miniprogram/avatar/avatar",
+    "t-avatar-group": "/miniprogram_npm/tdesign-miniprogram/avatar-group/avatar-group",
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-calendar": "/miniprogram_npm/tdesign-miniprogram/calendar/calendar",
+    "t-cell": "/miniprogram_npm/tdesign-miniprogram/cell/cell",
+    "t-check-tag": "/miniprogram_npm/tdesign-miniprogram/check-tag/check-tag",
+    "t-dropdown-item": "/miniprogram_npm/tdesign-miniprogram/dropdown-item/dropdown-item",
+    "t-dropdown-menu": "/miniprogram_npm/tdesign-miniprogram/dropdown-menu/dropdown-menu",
+    "t-empty": "/miniprogram_npm/tdesign-miniprogram/empty/empty",
+    "t-icon": "/miniprogram_npm/tdesign-miniprogram/icon/icon",
+    "t-image": "/miniprogram_npm/tdesign-miniprogram/image/image",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-tag": "/miniprogram_npm/tdesign-miniprogram/tag/tag"
+  }
 }

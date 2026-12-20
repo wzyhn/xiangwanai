@@ -1,5 +1,14 @@
 {
-  "navigationBarTitleText": "我的报名",
+  "navigationBarTitleText": "我的预约",
   "enablePullDownRefresh": true,
-  "backgroundColor": "#ffffff"
+  "backgroundColor": "#ffffff",
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-cell": "/miniprogram_npm/tdesign-miniprogram/cell/cell",
+    "t-empty": "/miniprogram_npm/tdesign-miniprogram/empty/empty",
+    "t-icon": "/miniprogram_npm/tdesign-miniprogram/icon/icon",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-tab-panel": "/miniprogram_npm/tdesign-miniprogram/tab-panel/tab-panel",
+    "t-tabs": "/miniprogram_npm/tdesign-miniprogram/tabs/tabs"
+  }
 }

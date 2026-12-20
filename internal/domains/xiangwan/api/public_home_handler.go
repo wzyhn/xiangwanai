@@ -30,6 +30,41 @@ func NewPublicHomeHandler(service publicHomeApplication) *PublicHomeHandler {
 
 func (handler *PublicHomeHandler) RegisterRoutes(group *gin.RouterGroup) {
 	group.GET("/home-sessions", handler.GetHomeSessions)
+	group.GET("/activity-types", handler.GetActivityTypes)
+}
+
+// GetActivityTypes exposes only public names and stable codes. Usage counts,
+// administrator identities and deletion/version metadata stay private.
+func (handler *PublicHomeHandler) GetActivityTypes(c *gin.Context) {
+	if handler == nil || handler.service == nil {
+		writeError(c, errx.NewInternal("activity types unavailable"))
+		return
+	}
+	service, ok := handler.service.(interface {
+		ReadActivityTypes(context.Context) ([]activity.ActivityTypeDefinition, error)
+	})
+	if !ok {
+		writeError(c, errx.NewInternal("activity types unavailable"))
+		return
+	}
+	if len(c.Request.URL.Query()) != 0 {
+		writeError(c, errx.NewBadRequest("invalid activity types query"))
+		return
+	}
+	items, err := service.ReadActivityTypes(c.Request.Context())
+	if err != nil {
+		writeError(c, errx.NewInternal("activity types unavailable"))
+		return
+	}
+	type publicType struct {
+		Code activity.ActivityType `json:"code"`
+		Name string                `json:"name"`
+	}
+	result := make([]publicType, 0, len(items))
+	for _, item := range items {
+		result = append(result, publicType{Code: item.Code, Name: item.Name})
+	}
+	response.OK(c, gin.H{"items": result})
 }
 
 // GetHomeSessions godoc

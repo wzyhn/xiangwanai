@@ -356,6 +356,7 @@ func validPublicSessionDetail(
 		SessionID:                        sessionID,
 		PublicationVersion:               2,
 		SuccessfulPublishedInstanceCount: 4,
+		CompletedInstanceCount:           1,
 		HistoricalRegistrationCount:      28,
 		InstanceTitle:                    "AI Roundtable",
 		SessionTitle:                     "Sunday Session",

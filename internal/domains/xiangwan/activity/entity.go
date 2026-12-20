@@ -40,6 +40,8 @@ type Series struct {
 	ID                               uuid.UUID
 	TenantID                         uuid.UUID
 	Title                            string
+	ActivityType                     *ActivityType
+	ActivityTypeLocked               bool
 	Status                           SeriesStatus
 	IsRecurring                      bool
 	HomeVisible                      bool
@@ -66,6 +68,8 @@ type Instance struct {
 	Status               InstanceStatus
 	ActivityType         *ActivityType
 	QuickTagCodes        []string
+	RegistrationSettings *RegistrationSettings
+	GroupJoinImageURL    string
 	CoverImageURL        string
 	DetailBlocks         []DetailBlock
 	PublicationVersion   int64
@@ -82,6 +86,9 @@ type Instance struct {
 // share. Nullable planning fields allow incomplete drafts; the database and
 // publication decision require them before a public lifecycle state.
 type Session struct {
+	OperationalEditable          bool
+	OperationalEditReason        string
+	OperationalReferenceCount    int64
 	ID                           uuid.UUID
 	TenantID                     uuid.UUID
 	InstanceID                   uuid.UUID

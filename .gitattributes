@@ -6,3 +6,4 @@
 *.webp -text
 *.ico -text
 *.woff2 -text
+*.woff -text

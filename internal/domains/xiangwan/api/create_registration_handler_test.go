@@ -294,6 +294,7 @@ func TestCreateRegistrationHandlerMapsSafeFailures(t *testing.T) {
 		{name: "paid Session unavailable", err: paymentpostgres.ErrPaidRegistrationUnavailable, wantStatus: http.StatusConflict, wantText: "内容已更新，请刷新后重试", wantReason: "registration_facts_changed"},
 		{name: "merchant config unavailable", err: paymentpostgres.ErrPaymentMerchantConfigUnavailable, wantStatus: http.StatusServiceUnavailable, wantText: "service unavailable"},
 		{name: "paid questionnaire changed", err: paymentpostgres.ErrPaidRegistrationQuestionnaireConflict, wantStatus: http.StatusConflict, wantText: "内容已更新，请刷新后重试", wantReason: "registration_facts_changed"},
+		{name: "paid coupon unavailable", err: paymentpostgres.ErrCouponPaymentUnavailable, wantStatus: http.StatusConflict, wantText: "内容已更新，请刷新后重试", wantReason: "registration_coupon_unavailable"},
 		{name: "paid idempotency conflict", err: paymentpostgres.ErrPaidRegistrationIdempotencyConflict, wantStatus: http.StatusConflict, wantText: "内容已更新，请刷新后重试", wantReason: "idempotency_key_conflict"},
 		{name: "paid capacity conflict", err: paymentpostgres.ErrPaidRegistrationCapacityConflict, wantStatus: http.StatusConflict, wantText: "内容已更新，请刷新后重试", wantReason: "registration_facts_changed"},
 		{name: "stale questionnaire", err: registrationpostgres.ErrRegistrationQuestionnaireConflict, wantStatus: http.StatusConflict, wantText: "内容已更新，请刷新后重试", wantReason: "registration_facts_changed"},

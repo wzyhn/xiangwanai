@@ -7,14 +7,20 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/payment"
+	paymentpostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/payment/postgres"
+	"github.com/wzyhn/xiangwanai/internal/pkg/logx"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestPaymentCloseWorkerDrainsJobsThenStopsWithContext(t *testing.T) {
@@ -33,6 +39,7 @@ func TestPaymentCloseWorkerDrainsJobsThenStopsWithContext(t *testing.T) {
 	generationGate := &fakeWorkerGenerationGate{}
 	schemaGate := &fakePaymentCloseSchemaGate{}
 	worker := &PaymentCloseWorker{
+		holdExpirer:                &fakeWorkerHoldExpirer{},
 		processor:                  processor,
 		generationGate:             generationGate,
 		schemaGate:                 schemaGate,
@@ -60,6 +67,7 @@ func TestPaymentCloseWorkerReturnsProcessingFailure(t *testing.T) {
 
 	processingError := payment.ErrPaymentCloseMerchantIdentityMismatch
 	worker := &PaymentCloseWorker{
+		holdExpirer: &fakeWorkerHoldExpirer{},
 		processor: &fakePaymentCloseProcessor{
 			process: func() (payment.PaymentCloseJob, bool, error) {
 				return payment.PaymentCloseJob{}, false, processingError
@@ -97,6 +105,7 @@ func TestPaymentCloseWorkerRetriesLeaseLoss(t *testing.T) {
 		return payment.PaymentCloseJob{}, false, nil
 	}
 	worker := &PaymentCloseWorker{
+		holdExpirer:                &fakeWorkerHoldExpirer{},
 		processor:                  processor,
 		generationGate:             &fakeWorkerGenerationGate{},
 		schemaGate:                 &fakePaymentCloseSchemaGate{},
@@ -118,6 +127,7 @@ func TestPaymentCloseWorkerReadinessFailsBeforeProcessing(t *testing.T) {
 	inactive := errors.New("inactive generation")
 	processor := &fakePaymentCloseProcessor{}
 	worker := &PaymentCloseWorker{
+		holdExpirer:                &fakeWorkerHoldExpirer{},
 		processor:                  processor,
 		generationGate:             &fakeWorkerGenerationGate{err: inactive},
 		schemaGate:                 &fakePaymentCloseSchemaGate{},
@@ -317,4 +327,195 @@ func (gate *fakePaymentCloseSchemaGate) CheckPaymentCloseIdentity(
 ) error {
 	gate.calls++
 	return gate.err
+}
+
+type fakeWorkerHoldExpirer struct {
+	calls         int
+	expire        func(int) ([]paymentpostgres.ExpiredCapacityHold, error)
+	expireContext func(context.Context, int) ([]paymentpostgres.ExpiredCapacityHold, error)
+}
+
+func (expirer *fakeWorkerHoldExpirer) ExpireDue(ctx context.Context, limit int) ([]paymentpostgres.ExpiredCapacityHold, error) {
+	expirer.calls++
+	if expirer.expireContext != nil {
+		return expirer.expireContext(ctx, limit)
+	}
+	if expirer.expire != nil {
+		return expirer.expire(limit)
+	}
+	return nil, nil
+}
+
+func TestPaymentCloseWorkerExpiresHoldsBeforeCloseReconciliation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	expirer := &fakeWorkerHoldExpirer{}
+	expirer.expire = func(limit int) ([]paymentpostgres.ExpiredCapacityHold, error) {
+		if limit != paymentCloseHoldExpiryBatch {
+			t.Fatalf("unbounded expiry batch: %d", limit)
+		}
+		if expirer.calls == 1 {
+			return nil, paymentpostgres.ErrCapacityHoldExpiryTransaction
+		}
+		return []paymentpostgres.ExpiredCapacityHold{{}}, nil
+	}
+	processor := &fakePaymentCloseProcessor{}
+	processor.process = func() (payment.PaymentCloseJob, bool, error) {
+		processor.calls++
+		if expirer.calls != processor.calls {
+			t.Fatalf("expiry did not precede provider reconciliation")
+		}
+		if processor.calls == 2 {
+			cancel()
+		}
+		return payment.PaymentCloseJob{}, false, nil
+	}
+	worker := &PaymentCloseWorker{processor: processor, holdExpirer: expirer,
+		generationGate: &fakeWorkerGenerationGate{}, schemaGate: &fakePaymentCloseSchemaGate{},
+		tenantID: uuid.New(), generationID: uuid.New(), paymentAppID: "wx1234567890abcdef",
+		paymentMerchantID: "1900000109", merchantConfigGenerationID: uuid.New(), pollInterval: time.Millisecond}
+	if err := worker.Run(ctx); err != nil || expirer.calls != 2 || processor.calls != 2 {
+		t.Fatalf("expiry retry/drain: %v calls %d/%d", err, expirer.calls, processor.calls)
+	}
+}
+
+func TestPaymentCloseWorkerRejectsRetiredHoldExpiryBeforeProviderWork(t *testing.T) {
+	expirer := &fakeWorkerHoldExpirer{expire: func(int) ([]paymentpostgres.ExpiredCapacityHold, error) {
+		return nil, paymentpostgres.ErrPaidRegistrationGenerationInactive
+	}}
+	processor := &fakePaymentCloseProcessor{}
+	worker := &PaymentCloseWorker{processor: processor, holdExpirer: expirer,
+		generationGate: &fakeWorkerGenerationGate{}, schemaGate: &fakePaymentCloseSchemaGate{},
+		tenantID: uuid.New(), generationID: uuid.New(), paymentAppID: "wx1234567890abcdef",
+		paymentMerchantID: "1900000109", merchantConfigGenerationID: uuid.New(), pollInterval: time.Millisecond}
+	err := worker.Run(context.Background())
+	if !errors.Is(err, paymentpostgres.ErrPaidRegistrationGenerationInactive) || processor.calls != 0 {
+		t.Fatalf("retired expiry reached provider: %v %d", err, processor.calls)
+	}
+	worker.holdExpirer = nil
+	if err := worker.Run(context.Background()); !errors.Is(err, ErrInvalidPaymentCloseWorker) {
+		t.Fatalf("missing expiry accepted: %v", err)
+	}
+}
+
+func TestPaymentCloseWorkerReconcilesBetweenPersistentExpiryBatches(t *testing.T) {
+	for _, conflict := range []bool{false, true} {
+		t.Run(fmt.Sprint("conflict=", conflict), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			var sequence []string
+			expirer := &fakeWorkerHoldExpirer{expire: func(limit int) ([]paymentpostgres.ExpiredCapacityHold, error) {
+				sequence = append(sequence, "expiry")
+				if limit != paymentCloseHoldExpiryBatch {
+					t.Fatalf("unbounded batch: %d", limit)
+				}
+				batch := make([]paymentpostgres.ExpiredCapacityHold, limit)
+				if conflict {
+					return batch[:1], paymentpostgres.ErrCapacityHoldExpiryTransaction
+				}
+				return batch, nil
+			}}
+			processor := &fakePaymentCloseProcessor{}
+			processor.process = func() (payment.PaymentCloseJob, bool, error) {
+				processor.calls++
+				sequence = append(sequence, "close")
+				if processor.calls == 3 {
+					cancel()
+				}
+				return payment.PaymentCloseJob{}, true, nil
+			}
+			worker := &PaymentCloseWorker{processor: processor, holdExpirer: expirer,
+				generationGate: &fakeWorkerGenerationGate{}, schemaGate: &fakePaymentCloseSchemaGate{}, tenantID: uuid.New(), generationID: uuid.New(),
+				paymentAppID: "wx1234567890abcdef", paymentMerchantID: "1900000109", merchantConfigGenerationID: uuid.New(), pollInterval: time.Millisecond}
+			if err := worker.Run(ctx); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"expiry", "close", "expiry", "close", "expiry", "close"}
+			if !reflect.DeepEqual(sequence, want) {
+				t.Fatalf("expiry starved close reconciliation: %v", sequence)
+			}
+		})
+	}
+}
+
+func TestPaymentCloseWorkerBoundsExpiryWaitAndKeepsProviderTurn(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var expiryContexts []context.Context
+	expirer := &fakeWorkerHoldExpirer{expireContext: func(expiryCtx context.Context, limit int) ([]paymentpostgres.ExpiredCapacityHold, error) {
+		expiryContexts = append(expiryContexts, expiryCtx)
+		deadline, ok := expiryCtx.Deadline()
+		if !ok || time.Until(deadline) > paymentCloseHoldExpiryTimeout || time.Until(deadline) <= 0 {
+			t.Fatal("expiry lock wait has no bounded deadline")
+		}
+		return nil, context.DeadlineExceeded
+	}}
+	processor := &fakePaymentCloseProcessor{process: func() (payment.PaymentCloseJob, bool, error) {
+		if len(expiryContexts) != 1 || !errors.Is(expiryContexts[0].Err(), context.Canceled) {
+			t.Fatal("expiry context was not released before provider work")
+		}
+		if ctx.Err() != nil {
+			t.Fatal("expiry timeout cancelled the provider context")
+		}
+		cancel()
+		return payment.PaymentCloseJob{}, true, nil
+	}}
+	worker := &PaymentCloseWorker{processor: processor, holdExpirer: expirer,
+		generationGate: &fakeWorkerGenerationGate{}, schemaGate: &fakePaymentCloseSchemaGate{}, tenantID: uuid.New(), generationID: uuid.New(),
+		paymentAppID: "wx1234567890abcdef", paymentMerchantID: "1900000109", merchantConfigGenerationID: uuid.New(), pollInterval: time.Millisecond}
+	if err := worker.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPaymentCloseWorkerStopsBeforeProviderWhenCancelledDuringExpiry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	expirer := &fakeWorkerHoldExpirer{expire: func(int) ([]paymentpostgres.ExpiredCapacityHold, error) { cancel(); return nil, nil }}
+	processor := &fakePaymentCloseProcessor{}
+	worker := &PaymentCloseWorker{processor: processor, holdExpirer: expirer,
+		generationGate: &fakeWorkerGenerationGate{}, schemaGate: &fakePaymentCloseSchemaGate{}, tenantID: uuid.New(), generationID: uuid.New(),
+		paymentAppID: "wx1234567890abcdef", paymentMerchantID: "1900000109", merchantConfigGenerationID: uuid.New(), pollInterval: time.Millisecond}
+	if err := worker.Run(ctx); err != nil || processor.calls != 0 {
+		t.Fatalf("shutdown dispatched provider work: %v calls=%d", err, processor.calls)
+	}
+}
+
+func TestPaymentCloseWorkerLogsPersistedOutcomesWithoutRawPaymentData(t *testing.T) {
+	t.Parallel()
+	core, entries := observer.New(zap.InfoLevel)
+	ctx, cancel := context.WithCancel(logx.WithContext(context.Background(), zap.New(core)))
+	defer cancel()
+	tradeState := payment.ProviderTradeStateNotPay
+	requestID := "WX-REQUEST-1"
+	unsafeCode := "raw detail with payer information"
+	job := payment.PaymentCloseJob{ID: uuid.New(), OrderID: uuid.New(),
+		JobStatus: payment.PaymentCloseJobStatusCompleted, AttemptCount: 2,
+		Resolution: payment.PaymentCloseResolutionProviderClosed, LastTradeState: &tradeState,
+		LastProviderRequestID: &requestID, LastErrorCode: &unsafeCode, OutTradeNo: "private-merchant-order"}
+	worker := &PaymentCloseWorker{
+		holdExpirer: &fakeWorkerHoldExpirer{}, generationGate: &fakeWorkerGenerationGate{},
+		schemaGate: &fakePaymentCloseSchemaGate{}, tenantID: uuid.New(), generationID: uuid.New(),
+		paymentAppID: "wx1234567890abcdef", paymentMerchantID: "1900000109",
+		merchantConfigGenerationID: uuid.New(), pollInterval: time.Hour,
+		processor: &fakePaymentCloseProcessor{
+			process: func() (payment.PaymentCloseJob, bool, error) {
+				cancel()
+				return job, true, nil
+			},
+		},
+	}
+	if err := worker.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	logged := entries.FilterMessage("xiangwan payment close result").All()
+	if len(logged) != 1 {
+		t.Fatalf("expected one durable outcome log, got %d", len(logged))
+	}
+	fields := logged[0].ContextMap()
+	if fields["order_id"] != job.OrderID.String() || fields["job_id"] != job.ID.String() ||
+		fields["resolution"] != "provider_closed" || fields["provider_request_id"] != requestID ||
+		fields["trade_state"] != "NOTPAY" || fields["error_code"] != nil || fields["out_trade_no"] != nil {
+		t.Fatalf("unexpected fields: %+v", fields)
+	}
 }

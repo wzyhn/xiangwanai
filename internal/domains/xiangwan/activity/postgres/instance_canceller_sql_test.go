@@ -364,6 +364,7 @@ func instanceCancellationInstanceDriverValues(
 		sessionCancellationDriverString((*string)(value.ActivityType)),
 		quickTagCodes,
 		value.CoverImageURL,
+		value.GroupJoinImageURL,
 		detailBlocks,
 		value.PublicationVersion,
 		value.PresentationRevision,

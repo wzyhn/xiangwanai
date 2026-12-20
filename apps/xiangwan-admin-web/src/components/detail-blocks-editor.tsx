@@ -1,254 +1,442 @@
 "use client";
 
-import { ArrowDown, ArrowUp, ImagePlus, Info, Trash2, Type } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import type { CSSProperties } from "react";
-import { ApiError } from "@/lib/api";
-import { activityImageAccept, resolveActivityImageUrl, uploadActivityImage, validateActivityImage } from "@/lib/images";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  TextformatBoldIcon,
+  ImageAddIcon,
+  LinkIcon,
+  DeleteIcon,
+  TypographyIcon,
+} from "tdesign-icons-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Button, Image, Textarea } from "tdesign-react";
+import { ActivityEditorInput } from "./activity-editor-input";
+import { displayError } from "@/lib/api";
+import {
+  activityImageAccept,
+  resolveActivityImageUrl,
+  uploadActivityImage,
+  validateActivityImage,
+} from "@/lib/images";
+import {
+  detailBlockImages,
+  detailBlockImageMaxCount,
+  detailBlockMaxCount,
+} from "@/lib/detail-blocks";
 import type { InstanceDetailBlock } from "@/lib/types";
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function isDetailBlock(value: unknown): value is InstanceDetailBlock {
-  if (!isRecord(value)) return false;
-  if (value.type === "text") {
-    return typeof value.title === "string" && typeof value.body === "string";
-  }
-  if (value.type === "image") {
-    return typeof value.url === "string" &&
-      (value.caption === undefined || typeof value.caption === "string");
-  }
-  return false;
-}
-
-export function isDetailBlockList(value: unknown): value is InstanceDetailBlock[] {
-  return Array.isArray(value) && value.every(isDetailBlock);
-}
-
-// 长度上限与服务端按 Unicode 码点(rune)计数保持一致;输入框不用原生
-// maxLength,它按 UTF-16 码元计数(一个 emoji 计 2),同一字符串两种口径
-// 结果不同(codex review 2026-09-20)。超限由 validateDetailBlocks 拦截。
-export const detailBlockTitleMaxRunes = 120;
-export const detailBlockBodyMaxRunes = 4000;
-export const detailBlockCaptionMaxRunes = 200;
-// 与服务端 MaxInstanceDetailBlocks(internal/domains/xiangwan/activity)保持一致。
-export const detailBlockMaxCount = 20;
-
-export function validateDetailBlocks(blocks: InstanceDetailBlock[]): string {
-  if (blocks.length > detailBlockMaxCount) {
-    return `图文详情最多 ${detailBlockMaxCount} 个内容块，请删除多余的内容块`;
-  }
-  for (let index = 0; index < blocks.length; index += 1) {
-    const block = blocks[index];
-    if (block.type === "text") {
-      if (!block.title.trim() || !block.body.trim()) {
-        return `第 ${index + 1} 个图文详情文字块需要填写标题和正文，不需要的块可以删除`;
-      }
-      // 服务端按 rune 计数限制长度,这里用相同口径校验([...str].length)。
-      if ([...block.title].length > detailBlockTitleMaxRunes) {
-        return `第 ${index + 1} 个图文详情文字块标题最长 ${detailBlockTitleMaxRunes} 字`;
-      }
-      if ([...block.body].length > detailBlockBodyMaxRunes) {
-        return `第 ${index + 1} 个图文详情文字块正文最长 ${detailBlockBodyMaxRunes} 字`;
-      }
-    } else {
-      if (!block.url.trim()) {
-        return `第 ${index + 1} 个图文详情图片块尚未上传图片`;
-      }
-      if ([...(block.caption || "")].length > detailBlockCaptionMaxRunes) {
-        return `第 ${index + 1} 个图文详情图片块说明文字最长 ${detailBlockCaptionMaxRunes} 字`;
-      }
-    }
-  }
-  return "";
-}
-
-export function serializeDetailBlocks(blocks: InstanceDetailBlock[]): InstanceDetailBlock[] {
-  return blocks.map((block) => {
-    if (block.type === "text") {
-      return { type: "text", title: block.title.trim(), body: block.body.trim() };
-    }
-    const caption = (block.caption || "").trim();
-    return caption
-      ? { type: "image", url: block.url.trim(), caption }
-      : { type: "image", url: block.url.trim() };
-  });
-}
-
-const blockItemStyle: CSSProperties = {
-  border: "1px solid var(--line)",
-  borderRadius: 8,
-  padding: 12,
-  marginTop: 10,
-  display: "grid",
-  gap: 10,
-};
-
-const blockHeadStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 8,
-  flexWrap: "wrap",
-};
-
-const blockButtonStyle: CSSProperties = {
-  minHeight: 0,
-  padding: "6px 10px",
-};
+export {
+  canonicalDetailBlocks,
+  detailBlockBodyMaxRunes,
+  isDetailBlockList,
+  serializeDetailBlocks,
+  validateDetailBlocks,
+} from "@/lib/detail-blocks";
 
 export function DetailBlocksEditor({
   blocks,
   onChange,
   disabled,
   onError,
+  onBusyChange,
+  coverImageUrl = "",
+  maxBlocks = detailBlockMaxCount,
+  uploadImage = uploadActivityImage,
 }: {
   blocks: InstanceDetailBlock[];
   onChange: (blocks: InstanceDetailBlock[]) => void;
   disabled: boolean;
   onError: (message: string) => void;
+  onBusyChange?: (busy: boolean) => void;
+  coverImageUrl?: string;
+  maxBlocks?: number;
+  uploadImage?: (file: File) => Promise<string>;
 }) {
-  const [uploadingIndex, setUploadingIndex] = useState<number | null>(null);
-  const reachedMaxBlocks = blocks.length >= detailBlockMaxCount;
-  // 上传是异步的:continuation 触发时必须基于最新 blocks(用户在途编辑过
-  // 标题/正文/说明),否则旧的闭包快照会回滚这些编辑(codex review 2026-09-20)。
+  const editorId = useId();
+  const [uploading, setUploading] = useState<number | null>(null);
+  const [progress, setProgress] = useState("");
   const blocksRef = useRef(blocks);
+  const active = useRef(true);
   useEffect(() => {
     blocksRef.current = blocks;
   }, [blocks]);
-
-  function updateBlock(index: number, block: InstanceDetailBlock) {
-    onChange(blocksRef.current.map((item, position) => (position === index ? block : item)));
-  }
-
-  function moveBlock(index: number, offset: -1 | 1) {
-    const target = index + offset;
-    const latest = blocksRef.current;
-    if (target < 0 || target >= latest.length) return;
-    const next = [...latest];
-    [next[index], next[target]] = [next[target], next[index]];
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const locked = disabled || uploading !== null;
+  function change(next: InstanceDetailBlock[]) {
+    blocksRef.current = next;
     onChange(next);
   }
-
-  async function uploadBlockImage(index: number, file: File, input: HTMLInputElement) {
-    const validationError = validateActivityImage(file);
-    if (validationError) {
-      onError(validationError);
+  function update(index: number, block: InstanceDetailBlock) {
+    change(blocksRef.current.map((item, position) => (position === index ? block : item)));
+  }
+  function move(index: number, offset: number) {
+    const next = [...blocksRef.current];
+    [next[index], next[index + offset]] = [next[index + offset], next[index]];
+    change(next);
+  }
+  async function upload(index: number, files: File[], input: HTMLInputElement) {
+    const block = blocksRef.current[index];
+    if (locked || block?.type !== "image" || !files.length) return;
+    const existing = detailBlockImages(block);
+    const error = files.map(validateActivityImage).find(Boolean);
+    if (error || files.length + existing.length > detailBlockImageMaxCount) {
+      onError(error || `每组最多 ${detailBlockImageMaxCount} 张图片，请减少选择的文件`);
       input.value = "";
       return;
     }
-    setUploadingIndex(index);
+    setUploading(index);
+    onBusyChange?.(true);
     onError("");
+    let added = 0;
     try {
-      const url = await uploadActivityImage(file);
-      const block = blocksRef.current[index];
-      if (block?.type === "image") updateBlock(index, { ...block, url });
+      for (const file of files) {
+        if (!active.current) return;
+        setProgress(`正在上传 ${added + 1}/${files.length}`);
+        const url = await uploadImage(file);
+        if (!active.current) return;
+        const current = blocksRef.current[index];
+        if (current?.type !== "image") return;
+        update(index, { type: "image", images: [...detailBlockImages(current), { url }] });
+        added += 1;
+      }
     } catch (reason) {
-      onError(reason instanceof ApiError
-        ? "图片上传失败，请确认格式与大小后重试。"
-        : "图片上传失败，请稍后重试。");
+      if (active.current)
+        onError(
+          `已上传 ${added}/${files.length} 张。${displayError(reason)} 已成功图片保留，请重新选择剩余文件。`,
+        );
     } finally {
-      setUploadingIndex(null);
       input.value = "";
+      if (active.current) {
+        setUploading(null);
+        setProgress("");
+        onBusyChange?.(false);
+      }
     }
+  }
+  const labels = { title: "标题", text: "文本", image: "图片组", link: "链接" };
+  function containsCover(items: InstanceDetailBlock[]) {
+    return items.some(
+      (block) =>
+        block.type === "image" &&
+        detailBlockImages(block).some((image) => image.url === coverImageUrl),
+    );
+  }
+  const coverIncluded = containsCover(blocks);
+
+  function addBlock(block: InstanceDetailBlock) {
+    if (locked || blocksRef.current.length >= maxBlocks) return;
+    change([...blocksRef.current, block]);
   }
 
   return (
-    <div>
-      {blocks.length === 0 && (
-        <p className="brand-hero-hint"><Info /> 尚未添加图文详情块，可按需添加文字或图片块，保存后按顺序展示在活动详情中。</p>
-      )}
-      {blocks.map((block, index) => (
-        <div style={blockItemStyle} key={index}>
-          <div style={blockHeadStyle}>
-            <select
-              value={block.type}
-              disabled={disabled || uploadingIndex !== null}
-              aria-label={`第 ${index + 1} 块类型`}
-              style={{ padding: "6px 10px", border: "1px solid var(--line)", borderRadius: 5, fontSize: 12, color: "var(--navy)", background: "#fff" }}
-              onChange={(event) => {
-                updateBlock(index, event.target.value === "image"
-                  ? { type: "image", url: "", caption: "" }
-                  : { type: "text", title: "", body: "" });
-              }}
-            >
-              <option value="text">文字块</option>
-              <option value="image">图片块</option>
-            </select>
-            <span className="brand-hero-hint" style={{ margin: 0, flex: 1 }}>第 {index + 1} 块</span>
-            <button type="button" className="secondary-button" style={blockButtonStyle} disabled={disabled || uploadingIndex !== null || index === 0} onClick={() => moveBlock(index, -1)}><ArrowUp /> 上移</button>
-            <button type="button" className="secondary-button" style={blockButtonStyle} disabled={disabled || uploadingIndex !== null || index === blocks.length - 1} onClick={() => moveBlock(index, 1)}><ArrowDown /> 下移</button>
-            <button type="button" className="secondary-button" style={blockButtonStyle} disabled={disabled || uploadingIndex !== null} onClick={() => onChange(blocks.filter((_, position) => position !== index))}><Trash2 /> 删除</button>
-          </div>
-          {block.type === "text" ? (
-            <div className="field-grid">
-              <label className="full">标题 <span className="required-mark" aria-hidden="true">*</span>
-                <input
-                  value={block.title}
-                  disabled={disabled}
-                  aria-invalid={[...block.title].length > detailBlockTitleMaxRunes || undefined}
-                  onChange={(event) => updateBlock(index, { ...block, title: event.target.value })}
-                  placeholder="例如：本期话题" required={true} aria-required={true}
-                />
-                <span className="field-count" data-over={[...block.title].length > detailBlockTitleMaxRunes} aria-live="polite">
-                  {[...block.title].length}/{detailBlockTitleMaxRunes}
-                </span>
-              </label>
-              <label className="full">正文 <span className="required-mark" aria-hidden="true">*</span>
-                <textarea
-                  rows={4}
-                  value={block.body}
-                  disabled={disabled}
-                  aria-invalid={[...block.body].length > detailBlockBodyMaxRunes || undefined}
-                  onChange={(event) => updateBlock(index, { ...block, body: event.target.value })}
-                  placeholder="支持多行文本" required={true} aria-required={true}
-                />
-                <span className="field-count" data-over={[...block.body].length > detailBlockBodyMaxRunes} aria-live="polite">
-                  {[...block.body].length}/{detailBlockBodyMaxRunes}
-                </span>
-              </label>
-            </div>
-          ) : (
-            <div className="field-grid">
-              <label className="full">图片（JPG / PNG / WebP，最大 5 MiB） {!block.url && <span className="required-mark" aria-hidden="true">*</span>}
-                <input
-                  type="file"
-                  accept={activityImageAccept.join(",")}
-                  disabled={disabled || uploadingIndex !== null}
-                  onChange={(event) => {
-                    const file = event.target.files?.[0];
-                    if (file) void uploadBlockImage(index, file, event.target);
-                  }} required={!block.url} aria-required={!block.url}
-                />
-              </label>
-              {block.url && (
-                <div className="cover-preview-row">
-                  <div className="cover-preview-thumb" role="img" aria-label={`第 ${index + 1} 块图片预览`} style={{ backgroundImage: `url(${JSON.stringify(resolveActivityImageUrl(block.url))})` }} />
-                  <p className="brand-hero-hint"><ImagePlus /> {uploadingIndex === index ? "正在上传…" : "已上传图片，选择新文件可替换。"}</p>
-                </div>
-              )}
-              <label className="full">说明文字（可选）
-                <input
-                  value={block.caption || ""}
-                  disabled={disabled}
-                  aria-invalid={[...(block.caption || "")].length > detailBlockCaptionMaxRunes || undefined}
-                  onChange={(event) => updateBlock(index, { ...block, caption: event.target.value })}
-                  placeholder="图片下方展示的说明"
-                />
-                <span className="field-count" data-over={[...(block.caption || "")].length > detailBlockCaptionMaxRunes} aria-live="polite">
-                  {[...(block.caption || "")].length}/{detailBlockCaptionMaxRunes}
-                </span>
-              </label>
-            </div>
-          )}
-        </div>
-      ))}
-      <div style={{ display: "flex", gap: 10, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
-        <button type="button" className="secondary-button" disabled={disabled || reachedMaxBlocks} onClick={() => onChange([...blocks, { type: "text", title: "", body: "" }])}><Type /> 添加文字块</button>
-        <button type="button" className="secondary-button" disabled={disabled || reachedMaxBlocks} onClick={() => onChange([...blocks, { type: "image", url: "", caption: "" }])}><ImagePlus /> 添加图片块</button>
-        {reachedMaxBlocks && <span className="brand-hero-hint" style={{ margin: 0 }}><Info /> 最多 {detailBlockMaxCount} 个内容块，如需新增请先删除现有块。</span>}
+    <div className="detail-block-editor">
+      <div className="detail-block-toolbar" role="group" aria-label="添加活动详情块">
+        <Button
+          tag="button"
+          type="button"
+          variant="outline"
+          icon={<TextformatBoldIcon aria-hidden="true" />}
+          disabled={locked || blocks.length >= maxBlocks}
+          onClick={() => addBlock({ type: "title", title: "" })}
+        >
+          添加标题
+        </Button>
+        <Button
+          tag="button"
+          type="button"
+          variant="outline"
+          icon={<TypographyIcon aria-hidden="true" />}
+          disabled={locked || blocks.length >= maxBlocks}
+          onClick={() => addBlock({ type: "text", body: "" })}
+        >
+          添加文本
+        </Button>
+        <Button
+          tag="button"
+          type="button"
+          variant="outline"
+          icon={<ImageAddIcon aria-hidden="true" />}
+          disabled={locked || blocks.length >= maxBlocks}
+          onClick={() => addBlock({ type: "image", images: [] })}
+        >
+          添加图片组
+        </Button>
+        <Button
+          tag="button"
+          type="button"
+          variant="outline"
+          icon={<LinkIcon aria-hidden="true" />}
+          disabled={locked || blocks.length >= maxBlocks}
+          onClick={() => addBlock({ type: "link", title: "", url: "" })}
+        >
+          添加链接
+        </Button>
+        {coverImageUrl && (
+          <Button
+            tag="button"
+            type="button"
+            variant="outline"
+            icon={<ImageAddIcon aria-hidden="true" />}
+            disabled={locked || blocks.length >= maxBlocks || coverIncluded}
+            onClick={() => {
+              if (
+                locked ||
+                blocksRef.current.length >= maxBlocks ||
+                containsCover(blocksRef.current)
+              )
+                return;
+              change([{ type: "image", images: [{ url: coverImageUrl }] }, ...blocksRef.current]);
+            }}
+          >
+            {coverIncluded ? "封面已加入详情" : "将封面加入详情"}
+          </Button>
+        )}
+        <span className="brand-hero-hint">
+          {blocks.length}/{maxBlocks} 块
+        </span>
       </div>
+      {!blocks.length && (
+        <p className="detail-block-empty">暂未添加活动详情，点击上方按钮开始编辑。</p>
+      )}
+      {blocks.map((block, index) => {
+        const imageInputId = editorId + "-images-" + index;
+        const titleLabel = block.type === "link" ? "链接标题" : "标题";
+        return (
+          <section
+            className="detail-block-item"
+            key={index}
+            aria-label={`第 ${index + 1} 块${labels[block.type]}`}
+          >
+            <div className="detail-block-head">
+              <strong>
+                {index + 1} · {labels[block.type]}
+              </strong>
+              <div className="detail-block-order">
+                <Button
+                  tag="button"
+                  type="button"
+                  variant="outline"
+                  shape="square"
+                  aria-label="上移"
+                  title="上移"
+                  icon={<ArrowUpIcon aria-hidden="true" />}
+                  disabled={locked || index === 0}
+                  onClick={() => move(index, -1)}
+                />
+                <Button
+                  tag="button"
+                  type="button"
+                  variant="outline"
+                  shape="square"
+                  aria-label="下移"
+                  title="下移"
+                  icon={<ArrowDownIcon aria-hidden="true" />}
+                  disabled={locked || index === blocks.length - 1}
+                  onClick={() => move(index, 1)}
+                />
+                <Button
+                  tag="button"
+                  type="button"
+                  theme="danger"
+                  variant="text"
+                  shape="square"
+                  aria-label="删除块"
+                  title="删除块"
+                  icon={<DeleteIcon aria-hidden="true" />}
+                  disabled={locked}
+                  onClick={() =>
+                    change(blocksRef.current.filter((_, position) => position !== index))
+                  }
+                />
+              </div>
+            </div>
+            {(block.type === "title" || block.type === "link") && (
+              <label>
+                <span className="detail-field-heading">
+                  {titleLabel}{" "}
+                  <span className="required-mark" aria-hidden="true">
+                    *
+                  </span>
+                </span>
+                <ActivityEditorInput
+                  label={titleLabel}
+                  required
+                  value={block.title}
+                  disabled={locked}
+                  onChange={(title) => update(index, { ...block, title })}
+                  placeholder={block.type === "title" ? "例如：活动安排" : "例如：活动资料"}
+                />
+                <span className="field-count">{[...block.title].length}/120</span>
+              </label>
+            )}
+            {block.type === "text" && (
+              <label>
+                <span className="detail-field-heading">
+                  文本{" "}
+                  <span className="required-mark" aria-hidden="true">
+                    *
+                  </span>
+                </span>
+                <Textarea
+                  aria-label="文本"
+                  required
+                  rows={5}
+                  value={block.body}
+                  disabled={locked}
+                  onChange={(body) => update(index, { ...block, body: String(body) })}
+                  placeholder="填写正文，支持换行"
+                />
+                <span className="field-count">{[...block.body].length}/4000</span>
+              </label>
+            )}
+            {block.type === "link" && (
+              <label>
+                <span className="detail-field-heading">
+                  HTTPS 链接{" "}
+                  <span className="required-mark" aria-hidden="true">
+                    *
+                  </span>
+                </span>
+                <ActivityEditorInput
+                  label="HTTPS 链接"
+                  required
+                  type="url"
+                  value={block.url}
+                  disabled={locked}
+                  placeholder="https://…"
+                  onChange={(url) => update(index, { ...block, url })}
+                />
+              </label>
+            )}
+            {block.type === "image" && (
+              <>
+                <div className="detail-upload-picker">
+                  <input
+                    id={imageInputId}
+                    type="file"
+                    hidden
+                    multiple
+                    aria-label="选择本组图片文件"
+                    accept={activityImageAccept.join(",")}
+                    disabled={locked || detailBlockImages(block).length >= detailBlockImageMaxCount}
+                    onChange={(event) =>
+                      void upload(
+                        index,
+                        Array.from(event.currentTarget.files || []),
+                        event.currentTarget,
+                      )
+                    }
+                  />
+                  <Button
+                    tag="button"
+                    type="button"
+                    variant="outline"
+                    icon={<ImageAddIcon aria-hidden="true" />}
+                    disabled={locked || detailBlockImages(block).length >= detailBlockImageMaxCount}
+                    onClick={() => document.getElementById(imageInputId)?.click()}
+                  >
+                    批量添加图片
+                  </Button>
+                  <p className="brand-hero-hint">
+                    支持 JPG、PNG、WebP。每张原图最多 20 MiB，超过 5 MiB 会自动压缩。
+                  </p>
+                </div>
+                {uploading === index && <p role="status">{progress}，上传完成后可保存。</p>}
+                <div className="detail-image-list">
+                  {detailBlockImages(block).map((image, imageIndex, images) => (
+                    <div className="detail-image-item" key={`${imageIndex}-${image.url}`}>
+                      <Image
+                        className="detail-image-thumb"
+                        fit="cover"
+                        alt={`图片 ${imageIndex + 1}`}
+                        src={resolveActivityImageUrl(image.url)}
+                      />
+                      <label>
+                        图片 {imageIndex + 1} 说明（可选）
+                        <ActivityEditorInput
+                          label={`图片 ${imageIndex + 1} 说明（可选）`}
+                          value={image.caption || ""}
+                          disabled={locked}
+                          onChange={(caption) =>
+                            update(index, {
+                              type: "image",
+                              images: images.map((item, position) =>
+                                position === imageIndex ? { ...item, caption } : item,
+                              ),
+                            })
+                          }
+                        />
+                        <span className="field-count">{[...(image.caption || "")].length}/200</span>
+                      </label>
+                      <div className="detail-block-toolbar">
+                        {([-1, 1] as const).map((offset) => {
+                          const label = `图片 ${imageIndex + 1}${offset === -1 ? "上移" : "下移"}`;
+                          return (
+                            <Button
+                              tag="button"
+                              type="button"
+                              variant="outline"
+                              shape="square"
+                              key={offset}
+                              aria-label={label}
+                              title={label}
+                              icon={
+                                offset === -1 ? (
+                                  <ArrowUpIcon aria-hidden="true" />
+                                ) : (
+                                  <ArrowDownIcon aria-hidden="true" />
+                                )
+                              }
+                              disabled={
+                                locked ||
+                                imageIndex + offset < 0 ||
+                                imageIndex + offset >= images.length
+                              }
+                              onClick={() => {
+                                const next = [...images];
+                                [next[imageIndex], next[imageIndex + offset]] = [
+                                  next[imageIndex + offset],
+                                  next[imageIndex],
+                                ];
+                                update(index, { type: "image", images: next });
+                              }}
+                            />
+                          );
+                        })}
+                        <Button
+                          tag="button"
+                          type="button"
+                          theme="danger"
+                          variant="text"
+                          icon={<DeleteIcon aria-hidden="true" />}
+                          disabled={locked}
+                          aria-label={`删除图片 ${imageIndex + 1}`}
+                          onClick={() =>
+                            update(index, {
+                              type: "image",
+                              images: images.filter((_, position) => position !== imageIndex),
+                            })
+                          }
+                        >
+                          删除图片
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="brand-hero-hint">
+                  本组 {detailBlockImages(block).length}/{detailBlockImageMaxCount} 张
+                </p>
+              </>
+            )}
+          </section>
+        );
+      })}
     </div>
   );
 }

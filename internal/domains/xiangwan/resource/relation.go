@@ -16,6 +16,7 @@ type RelationKind string
 
 const (
 	RelationKindInstanceReview   RelationKind = "instance_review"
+	RelationKindExcellentWork    RelationKind = "excellent_work"
 	RelationKindSessionResources RelationKind = "session_resources"
 )
 
@@ -104,7 +105,7 @@ func ValidateRelation(value Relation) error {
 		return ErrInvalidRelation
 	}
 	switch value.Kind {
-	case RelationKindInstanceReview:
+	case RelationKindInstanceReview, RelationKindExcellentWork:
 		if value.SessionID != nil || value.AccessPolicy != AccessPolicyPublic {
 			return ErrInvalidRelation
 		}

@@ -143,6 +143,7 @@ function handleXiangwanAuthSessionChange(app, session) {
   app._registrationContactLoadPromise = null;
   app._profileExtensionOperation = null;
   app._registrationDraft = null;
+  app._registrationPreparationInputs = null;
   app._registrationReceipt = null;
   app._registrationConflictSessionId = "";
   app._xiangwanProfileOwnerPrincipalId = "";
@@ -248,7 +249,7 @@ function createXiangwanAppDefinition() {
       weconqProductName: PRODUCT_NAME,
     },
 
-    async ensureAuthenticated() {
+    async ensureAuthenticated(options = {}) {
       await (this.runtimeReady || initializeXiangwanRuntime(this));
       if (!this.weconqAuth || !String(this.globalData.apiBaseUrl || "").trim()) {
         throw createXiangwanError("runtime_not_configured", "享玩服务地址尚未配置，暂时不能登录");
@@ -269,7 +270,8 @@ function createXiangwanAppDefinition() {
       // Collect contact details immediately after WeChat login, including
       // logins started outside the registration page. The form checks the
       // published privacy/contact policy before rendering sensitive inputs.
-      if (typeof wx !== "undefined") await this.ensureContactSetup();
+      if (typeof wx !== "undefined" && options.collectContact !== false)
+        await this.ensureContactSetup();
       return session;
     },
 

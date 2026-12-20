@@ -2,26 +2,13 @@
 const { xiangwanApi } = require("../../services/xiangwan-api");
 const { generateIdempotencyKey } = require("../../api/http");
 const { getUserMessage } = require("../../utils/errors");
+const { readOwner, sameOwner } = require("../../utils/owned-list");
 function app() {
   try {
     return typeof getApp === "function" ? getApp() : null;
   } catch (_error) {
     return null;
   }
-}
-function binding(value) {
-  return value && typeof value.getXiangwanAuthBinding === "function"
-    ? value.getXiangwanAuthBinding()
-    : null;
-}
-function same(left, right) {
-  return Boolean(
-    left &&
-      right &&
-      left.principalId &&
-      left.principalId === right.principalId &&
-      left.generation === right.generation,
-  );
 }
 function createPeopleBindingPageDefinition(api = xiangwanApi, makeKey = generateIdempotencyKey) {
   return {
@@ -41,18 +28,20 @@ function createPeopleBindingPageDefinition(api = xiangwanApi, makeKey = generate
     },
     onShow() {
       this._active = true;
+      this.discardChangedOwner(app());
     },
     onHide() {
-      this.clearPrivateState();
+      this._active = false;
+      this.clearInvitation("", this.data.notice);
     },
     onUnload() {
-      this.clearPrivateState();
-    },
-    clearPrivateState() {
       this._active = false;
+      this.clearInvitation();
+    },
+    clearInvitation(errorMessage = "", notice = "") {
       this._request++;
       this._pending = null;
-      this._binding = null;
+      if (!notice) this._binding = null;
       this.setData({
         code: "",
         preview: null,
@@ -60,10 +49,20 @@ function createPeopleBindingPageDefinition(api = xiangwanApi, makeKey = generate
         pending: false,
         submitting: false,
         loading: false,
+        errorMessage,
+        notice,
       });
     },
+    discardChangedOwner(runtime) {
+      if (!this._binding || sameOwner(this._binding, readOwner(runtime))) return false;
+      this.clearInvitation("登录状态已变化，请重新填写邀请码");
+      return true;
+    },
     onCodeInput(event) {
-      if (this._pending || this._working) return;
+      const runtime = app();
+      if (!this._active || this.discardChangedOwner(runtime) || this._pending || this._working)
+        return;
+      this._binding = readOwner(runtime);
       this._request++;
       this.setData({
         code: String(event.detail.value || "").trim(),
@@ -74,11 +73,20 @@ function createPeopleBindingPageDefinition(api = xiangwanApi, makeKey = generate
       });
     },
     onConsentChange(event) {
-      if (this._pending || this._working) return;
+      if (
+        !this._active ||
+        this.discardChangedOwner(app()) ||
+        this._pending ||
+        this._working ||
+        !this.data.preview
+      )
+        return;
       this.setData({ consent: (event.detail.value || []).includes("consent") });
     },
     async loadPreview() {
-      if (this._working || this._pending) return;
+      const runtime = app();
+      if (!this._active || this.discardChangedOwner(runtime) || this._working || this._pending)
+        return;
       const code = this.data.code;
       if (
         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[A-Za-z0-9_-]{43}$/.test(
@@ -90,21 +98,22 @@ function createPeopleBindingPageDefinition(api = xiangwanApi, makeKey = generate
       }
       this._working = true;
       const version = ++this._request;
+      const isCurrent = () =>
+        this._active && version === this._request && !this.discardChangedOwner(runtime);
       this.setData({ loading: true, preview: null, consent: false, errorMessage: "", notice: "" });
       try {
-        const runtime = app();
         if (!runtime || typeof runtime.ensureAuthenticated !== "function")
           throw new Error("登录服务暂时不可用");
         await runtime.ensureAuthenticated();
-        if (!this._active || version !== this._request) return;
-        const owner = binding(runtime);
+        if (!isCurrent()) return;
+        const owner = readOwner(runtime);
         if (!owner) throw new Error("请重新登录后确认");
-        const value = await api.previewPeopleBinding(code);
-        if (!this._active || version !== this._request || !same(owner, binding(runtime))) return;
         this._binding = owner;
+        const value = await api.previewPeopleBinding(code);
+        if (!isCurrent()) return;
         this.setData({ preview: value });
       } catch (error) {
-        if (this._active && version === this._request)
+        if (isCurrent())
           this.setData({
             errorMessage: getUserMessage(
               error,
@@ -117,20 +126,10 @@ function createPeopleBindingPageDefinition(api = xiangwanApi, makeKey = generate
       }
     },
     async confirmBinding() {
-      if (this._working) return;
       const runtime = app();
-      if (!this._active || !same(this._binding, binding(runtime))) {
-        this._pending = null;
-        this.setData({
-          preview: null,
-          consent: false,
-          pending: false,
-          errorMessage: "登录状态已变化，请重新读取邀请码",
-        });
-        return;
-      }
+      if (!this._active || this.discardChangedOwner(runtime) || this._working) return;
       if (!this._pending) {
-        if (!this.data.preview || !this.data.consent) {
+        if (!this._binding || !this.data.preview || !this.data.consent) {
           this.setData({ errorMessage: "请核对人物资料并确认这是本人" });
           return;
         }
@@ -142,8 +141,9 @@ function createPeopleBindingPageDefinition(api = xiangwanApi, makeKey = generate
         };
       }
       const pending = this._pending,
-        owner = this._binding,
         version = ++this._request;
+      const isCurrent = () =>
+        this._active && version === this._request && !this.discardChangedOwner(runtime);
       this._working = true;
       this.setData({ submitting: true, pending: true, errorMessage: "" });
       try {
@@ -151,7 +151,7 @@ function createPeopleBindingPageDefinition(api = xiangwanApi, makeKey = generate
           { code: pending.code, expected_version: pending.expected_version, consent: true },
           pending.operation,
         );
-        if (!this._active || version !== this._request || !same(owner, binding(runtime))) return;
+        if (!isCurrent()) return;
         if (value.people_profile_id !== pending.peopleProfileId)
           throw new Error("绑定回执身份不一致");
         this._pending = null;
@@ -166,7 +166,7 @@ function createPeopleBindingPageDefinition(api = xiangwanApi, makeKey = generate
               : "该绑定已撤销，原记录保留，请联系管理员核对",
         });
       } catch (error) {
-        if (!this._active || version !== this._request || !same(owner, binding(runtime))) return;
+        if (!isCurrent()) return;
         const status = Number(error && error.statusCode);
         if ([400, 401, 403, 404, 409, 413, 415, 422].includes(status)) {
           this._pending = null;
@@ -186,7 +186,16 @@ function createPeopleBindingPageDefinition(api = xiangwanApi, makeKey = generate
       }
     },
     backToBenefits() {
-      if (typeof wx !== "undefined") wx.navigateBack({ delta: 1 });
+      if (!this._active || !this.data.notice || typeof wx === "undefined") return;
+      const route = "pages/my-benefits/index";
+      const redirect = () => {
+        if (typeof wx.redirectTo === "function") wx.redirectTo({ url: `/${route}` });
+      };
+      const pages = typeof getCurrentPages === "function" ? getCurrentPages() : [];
+      const previous = pages[pages.length - 2];
+      if (previous?.route === route && typeof wx.navigateBack === "function")
+        wx.navigateBack({ delta: 1, fail: redirect });
+      else redirect();
     },
   };
 }

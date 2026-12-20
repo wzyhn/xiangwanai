@@ -22,7 +22,7 @@ func TestCancellationPolicyPublicationMatchesCutoffAndProtectsServiceState(t *te
 		}
 		if value.CancellationPolicy == nil || value.CancellationPolicy.Version != "cancel-v1" ||
 			!strings.Contains(value.CancellationPolicy.Content, "按实付金额全额退回") ||
-			!strings.Contains(value.CancellationPolicy.Content, "人工退款") ||
+			!strings.Contains(value.CancellationPolicy.Content, "退款审核与处理") ||
 			!strings.Contains(value.CancellationPolicy.Content, "提交取消不代表退款已到账") {
 			t.Fatalf("policy = %+v", value.CancellationPolicy)
 		}

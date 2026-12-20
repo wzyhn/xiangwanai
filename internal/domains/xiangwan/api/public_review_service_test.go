@@ -284,6 +284,7 @@ func publicReviewSummary(
 		SeriesID:                         seriesID,
 		SeriesTitle:                      "AI Community Nights",
 		SuccessfulPublishedInstanceCount: 3,
+		CompletedInstanceCount:           1,
 		HistoricalRegistrationCount:      42,
 		InstanceID:                       instanceID,
 		InstanceTitle:                    "September Night",

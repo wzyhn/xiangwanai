@@ -42,8 +42,8 @@ test("activity copy carries editable configuration but no old schedule or busine
     questionnaireVersionId: "00000000-0000-4000-8000-000000000001",
   });
   assert.equal(prefill.activityType, "custom");
-  assert.equal(prefill.activitySummary, "旧期介绍");
-  assert.deepEqual(prefill.detailBlocks, [{ type: "image", url: "https://example.com/photo.png", caption: "现场" }]);
+  assert.equal(prefill.activitySummary, "");
+  assert.deepEqual(prefill.detailBlocks, [{ type: "title", title: "简介" }, { type: "text", body: "旧期介绍" }, { type: "image", images: [{url: "https://example.com/photo.png", caption: "现场"}] }]);
   assert.equal(prefill.sessionTitle, "早场");
   assert.equal(prefill.additionalSessions.length, 1);
   assert.equal(prefill.additionalSessions[0].sessionTitle, "晚场");
@@ -69,6 +69,16 @@ test("activity copy refuses archived series and source periods with no Session",
   assert.equal(activityCopyPrefill({ ...source, questionnaire: {
     ...source.questionnaire, questionnaire_version_id: "",
   } }), null);
+});
+
+test("missing stock reminder uses a valid threshold for small legacy sessions", () => {
+  const [late, early] = source.sessions;
+  const prefill = activityCopyPrefill({
+    ...source,
+    sessions: [{ ...late, capacity: 3 }, { ...early, capacity: 2, group_minimum: 1, low_stock_threshold: undefined }],
+  });
+  assert.equal(prefill?.lowStockThreshold, 1);
+  assert.equal(prefill?.additionalSessions[0].lowStockThreshold, 2);
 });
 
 test("activity copy fences a source without a questionnaire as empty", () => {

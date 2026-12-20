@@ -14,6 +14,9 @@ type QueueFilter struct {
 	Status   Status
 	Limit    int
 	Cursor   string
+	// IncludeHistory is opt-in for audited administrator queries. Worker queues
+	// continue to reject terminal states and the all selector by default.
+	IncludeHistory bool
 }
 
 // QueueItem carries the current Activity labels needed by an operator to

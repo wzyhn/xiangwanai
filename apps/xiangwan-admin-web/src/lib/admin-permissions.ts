@@ -13,7 +13,9 @@ export function canOperateActivities(status: AuthStatus): boolean {
 }
 
 export function canReadAuditLog(status: AuthStatus): boolean {
-  return status.grants.some((grant) => grant.capability === "super_admin" && grant.scope_type === "tenant");
+  return status.grants.some(
+    (grant) => grant.capability === "super_admin" && grant.scope_type === "tenant",
+  );
 }
 
 export function canReadFinance(status: AuthStatus): boolean {
@@ -25,10 +27,13 @@ export function canReadOrders(status: AuthStatus): boolean {
 }
 
 export function canCheckin(status: AuthStatus): boolean {
-  return canOperateActivities(status) || status.grants.some(
-    (grant) =>
-      (grant.capability === "super_admin" && grant.scope_type === "tenant") ||
-      grant.capability === "onsite_checkin",
+  return (
+    canOperateActivities(status) ||
+    status.grants.some(
+      (grant) =>
+        (grant.capability === "super_admin" && grant.scope_type === "tenant") ||
+        grant.capability === "onsite_checkin",
+    )
   );
 }
 
@@ -48,6 +53,7 @@ export function defaultAdminPath(status: AuthStatus): string {
 }
 
 export function canOpenAdminPath(status: AuthStatus, path: string): boolean {
+  if (path.startsWith("/policies")) return canReadAuditLog(status);
   if (path.startsWith("/audit-events")) return canReadAuditLog(status);
   if (path.startsWith("/coupon-corrections")) return canReadAuditLog(status);
   if (path.startsWith("/refunds")) return canReadFinance(status);
@@ -56,7 +62,9 @@ export function canOpenAdminPath(status: AuthStatus, path: string): boolean {
   if (path.startsWith("/brand")) return canOperateActivities(status);
   if (path.startsWith("/activities")) return canOperateActivities(status);
   if (path.startsWith("/series")) return canOperateActivities(status);
+  if (path.startsWith("/presentation-roles")) return canOperateActivities(status);
   if (path.startsWith("/past-activities")) return canOperateActivities(status);
+  if (path.startsWith("/works")) return canOperateActivities(status);
   if (path.startsWith("/questionnaire-templates")) return canOperateActivities(status);
   if (path.startsWith("/people")) return canOperateActivities(status);
   if (path.startsWith("/registrations")) return canReadRegistrations(status);

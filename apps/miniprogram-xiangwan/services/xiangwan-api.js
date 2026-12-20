@@ -2,6 +2,7 @@
 
 const http = require("../api/http");
 const { createXiangwanError } = require("../utils/errors");
+const { isActivityTypeCode, setActivityTypeCatalogue } = require("../utils/activity-types");
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const REGISTRATION_PRIVACY_POLICY_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -33,14 +34,19 @@ function assertRegistrationContact(value) {
 }
 const PUBLIC_MEDIA_PATH_PATTERN =
   /^\/api\/v1\/xiangwan\/media\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/[0-9a-f-]{36}$/;
-const ACTIVITY_TYPES = new Set([
-  "ai_roundtable",
-  "special_event",
-  "course",
-  "competition",
-  "custom",
+// Match the generated image paths accepted by CanonicalReviewImageURL on the API.
+const PUBLIC_REVIEW_IMAGE_PATH_PATTERN =
+  /^\/api\/v1\/xiangwan\/covers\/[0-9a-f]{32}\.(?:jpg|png|webp)$/;
+const ACTIVITY_TYPES = { has: isActivityTypeCode };
+const PUBLIC_REVIEW_BLOCK_TYPES = new Set([
+  "text",
+  "heading",
+  "image",
+  "link",
+  "file",
+  "video",
+  "audio",
 ]);
-const PUBLIC_REVIEW_BLOCK_TYPES = new Set(["text", "image", "link", "file", "video", "audio"]);
 const PUBLIC_REVIEW_AVAILABILITY = new Set(["available", "unavailable", "policy_blocked"]);
 const PUBLIC_SESSION_STATUSES = new Set(["published", "ended", "cancelled"]);
 const PUBLIC_INSTANCE_SESSION_STATUSES = new Set([...PUBLIC_SESSION_STATUSES, "archived"]);
@@ -73,6 +79,17 @@ const MY_REGISTRATION_STATES = new Set([
   "refund_processing",
   "refunded",
   "ended",
+]);
+const CASHIER_REPORT_REASONS = new Set([
+  "sdk_failure",
+  "sdk_exception",
+  "permission",
+  "parameters",
+  "unavailable",
+  "callback_timeout",
+  "callback_missing",
+  "cancelled",
+  "sdk_returned_success",
 ]);
 const PAYMENT_STATUSES = new Set([
   "pending",
@@ -321,6 +338,18 @@ function pastActivitiesQuery(filter = {}) {
   return parts.length ? `?${parts.join("&")}` : "";
 }
 
+function isValidReviewVideoChannel(value) {
+  return Boolean(
+    value &&
+      typeof value.finder_user_name === "string" &&
+      value.finder_user_name === value.finder_user_name.trim() &&
+      /^sph[^\s\x00-\x20\x7f-\uffff]{1,125}$/.test(value.finder_user_name) &&
+      typeof value.feed_id === "string" &&
+      value.feed_id === value.feed_id.trim() &&
+      /^[^\s\x00-\x20\x7f-\uffff]{1,512}$/.test(value.feed_id),
+  );
+}
+
 function assertPublicReviewBlock(block) {
   const current = assertObject(block, "活动回顾");
   assertResponseUUID(current.block_id, "活动回顾");
@@ -338,21 +367,33 @@ function assertPublicReviewBlock(block) {
   )
     throw invalidResponse("活动回顾");
   if (availability !== "available") return;
-  if (type === "text" && !String(current.text || "").trim()) {
+  if (
+    current.video_channel != null &&
+    (type !== "link" || current.external_url || !isValidReviewVideoChannel(current.video_channel))
+  ) {
     throw invalidResponse("活动回顾");
   }
-  if (type === "link" && !/^https:\/\/[^\s]+$/.test(String(current.external_url || ""))) {
+  if ((type === "text" || type === "heading") && !String(current.text || "").trim()) {
+    throw invalidResponse("活动回顾");
+  }
+  if (
+    type === "link" &&
+    !current.video_channel &&
+    !/^https:\/\/[^\s]+$/.test(String(current.external_url || ""))
+  ) {
     throw invalidResponse("活动回顾");
   }
   if (
     new Set(["file", "video", "audio"]).has(type) &&
-    !PUBLIC_MEDIA_PATH_PATTERN.test(String(current.media_path || ""))
+    !PUBLIC_MEDIA_PATH_PATTERN.test(String(current.media_path || "")) &&
+    !(type === "video" && /^https:\/\/[^\s]+$/.test(String(current.external_url || "")))
   ) {
     throw invalidResponse("活动回顾");
   }
   if (
     type === "image" &&
     !PUBLIC_MEDIA_PATH_PATTERN.test(String(current.media_path || "")) &&
+    !PUBLIC_REVIEW_IMAGE_PATH_PATTERN.test(String(current.external_url || "")) &&
     !/^https:\/\/[^\s]+$/.test(String(current.external_url || ""))
   ) {
     throw invalidResponse("活动回顾");
@@ -362,22 +403,46 @@ function assertPublicReviewBlock(block) {
 function assertPublicReviewContentBlock(block) {
   const current = assertObject(block, "活动详情");
   const type = String(current.type || "").trim();
+  const hasText = (value) => typeof value === "string" && Boolean(value.trim());
+  const validHttpsUrl = (value) => {
+    if (typeof value !== "string" || value.length > 2048) return false;
+    const match = /^https:\/\/([^/?#]+)(?:[/?][^#\s]*)?$/.exec(value);
+    return Boolean(match && !/[@\\\s\x00-\x1f\x7f]/.test(match[1]));
+  };
+  if (type === "title") {
+    if (!hasText(current.title)) throw invalidResponse("活动详情");
+    return;
+  }
   if (type === "text") {
-    if (!String(current.title || "").trim() || !String(current.body || "").trim()) {
+    if (
+      !hasText(current.body) ||
+      (current.title !== undefined && typeof current.title !== "string")
+    ) {
       throw invalidResponse("活动详情");
     }
     return;
   }
   if (type === "image") {
-    const url = String(current.url || "").trim();
-    if (
-      !url ||
-      (!/^\/api\/v1\/xiangwan\/covers\/[0-9a-f]{32}\.(?:jpg|png|webp)$/.test(url) &&
-        !/^https:\/\/[^\s?#]+(?::\d{1,5})?(?:\/[^\s?#]*)?$/.test(url))
-    ) {
-      throw invalidResponse("活动详情");
+    const images =
+      current.images === undefined ? [current] : assertResponseArray(current.images, "活动详情");
+    if (!images.length || images.length > 20) throw invalidResponse("活动详情");
+    for (const image of images) {
+      const { url, caption } = assertObject(image, "活动详情");
+      if (
+        typeof url !== "string" ||
+        (!PUBLIC_REVIEW_IMAGE_PATH_PATTERN.test(url) && !validHttpsUrl(url)) ||
+        (caption !== undefined && typeof caption !== "string")
+      )
+        throw invalidResponse("活动详情");
     }
-    if (current.caption !== undefined && typeof current.caption !== "string") {
+    return;
+  }
+  if (type === "link") {
+    if (
+      !hasText(current.title) ||
+      !validHttpsUrl(current.url) ||
+      /%(?:00|0a|0d)/i.test(current.url)
+    ) {
       throw invalidResponse("活动详情");
     }
     return;
@@ -989,13 +1054,77 @@ function createXiangwanApi(options = {}) {
   const request = options.request || http.request;
   const upload = options.uploadFile || http.uploadFile;
   const makeIdempotencyKey = options.generateIdempotencyKey || http.generateIdempotencyKey;
+  let typeCatalogue = null,
+    typeRequest = null,
+    queuedTypeRefresh = null,
+    typeFailureAt = null;
+  function readActivityTypes() {
+    typeRequest = request({ url: `${API_PREFIX}/activity-types`, authMode: "none" })
+      .then((value) => {
+        const result = assertObject(value, "活动类型");
+        const items = assertResponseArray(result.items, "活动类型");
+        const seen = new Set();
+        for (const item of items) {
+          if (!item || !isActivityTypeCode(item.code) || seen.has(item.code))
+            throw invalidResponse("活动类型");
+          assertBoundedResponseText(item.name, "活动类型", 40);
+          seen.add(item.code);
+        }
+        typeCatalogue = items.map((item) => ({ code: item.code, name: item.name }));
+        typeFailureAt = null;
+        setActivityTypeCatalogue(typeCatalogue);
+        return typeCatalogue;
+      })
+      .catch((error) => {
+        typeFailureAt = Date.now();
+        throw error;
+      })
+      .finally(() => {
+        typeRequest = null;
+      });
+    return typeRequest;
+  }
+  async function getActivityTypes(refresh = false) {
+    if (queuedTypeRefresh) return queuedTypeRefresh;
+    if (!typeRequest) {
+      if (typeCatalogue && !refresh) return typeCatalogue;
+      return readActivityTypes();
+    }
+    if (!refresh) return typeRequest;
+
+    // The current GET may have started before an administrator changed the catalogue.
+    const readAfterCurrent = () => {
+      queuedTypeRefresh = null;
+      return readActivityTypes();
+    };
+    queuedTypeRefresh = typeRequest.then(readAfterCurrent, readAfterCurrent);
+    return queuedTypeRefresh;
+  }
+  async function hydrateTypeNames(values) {
+    const codes = values.filter((value) => isActivityTypeCode(value));
+    if (!codes.length) return;
+    // Names enrich a public activity; they never grant access or determine its
+    // availability. Keep a valid feed/detail usable during a catalogue outage,
+    // and avoid immediately repeating the failed read made by the list page.
+    // Explicit catalogue retries still bypass this short automatic backoff.
+    if (typeFailureAt !== null && Date.now() - typeFailureAt < 5000) return;
+    try {
+      const items = await getActivityTypes();
+      if (codes.some((code) => !items.some((item) => item.code === code)))
+        await getActivityTypes(true);
+    } catch (_error) {
+      // Keep previously verified names. Unknown names use the neutral activity
+      // label; the list page separately exposes the catalogue failure/retry.
+    }
+  }
 
   return {
+    getActivityTypes,
     newIdempotencyKey() {
       return makeIdempotencyKey();
     },
 
-    async getHomeSessions(filter = {}) {
+    async getHomeSessions(filter = {}, options = {}) {
       const result = assertObject(
         await request({
           url: `${API_PREFIX}/home-sessions${homeQuery(filter)}`,
@@ -1023,10 +1152,13 @@ function createXiangwanApi(options = {}) {
         false,
       );
       const heroImageAlt = assertBoundedResponseText(result.hero_image_alt, "活动列表", 200, false);
+      // Brand images and their descriptions are optional in the published
+      // profile contract. The page already renders the text hero when there
+      // is no image; a cleared banner must not suppress valid Session cards.
       if (
         !new Set(["text", "image"]).has(heroMode) ||
         (heroMode === "text" && (heroImageURL || heroImageAlt)) ||
-        (heroMode === "image" && (!/^https:\/\/\S+$/.test(heroImageURL) || !heroImageAlt)) ||
+        (heroMode === "image" && heroImageURL && !/^https:\/\/\S+$/.test(heroImageURL)) ||
         !new Set(["active", "suspended"]).has(String(result.brand_status || ""))
       ) {
         throw invalidResponse("活动列表");
@@ -1040,10 +1172,12 @@ function createXiangwanApi(options = {}) {
           throw invalidResponse("活动列表");
         }
       });
+      if (options.hydrateTypes !== false)
+        await hydrateTypeNames(result.cards.map((item) => item.activity_type));
       return result;
     },
 
-    async getPastActivities(filter = {}) {
+    async getPastActivities(filter = {}, options = {}) {
       const result = assertObject(
         await request({
           url: `${API_PREFIX}/past-activities${pastActivitiesQuery(filter)}`,
@@ -1055,6 +1189,8 @@ function createXiangwanApi(options = {}) {
         const current = assertObject(item, "往期活动");
         assertResponseUUID(current.series_id, "往期活动");
         assertResponseUUID(current.instance_id, "往期活动");
+        if (current.completed_instance_count !== undefined)
+          assertNonnegativeInteger(current.completed_instance_count, "往期活动", 1);
         const seriesTitle = String(current.series_title || "").trim();
         const instanceTitle = String(current.instance_title || "").trim();
         const publishedAt = assertResponseTime(current.published_at, "往期活动");
@@ -1077,6 +1213,8 @@ function createXiangwanApi(options = {}) {
       if (activeType !== "all" && !ACTIVITY_TYPES.has(activeType)) {
         throw invalidResponse("往期活动");
       }
+      if (options.hydrateTypes !== false)
+        await hydrateTypeNames(result.items.map((item) => item.activity_type));
       return result;
     },
 
@@ -1130,12 +1268,15 @@ function createXiangwanApi(options = {}) {
       assertResponseUUID(result.series_id, "活动详情");
       assertResponseUUID(result.instance_id, "活动详情");
       assertResponseUUID(result.session_id, "活动详情", id);
+      if (result.completed_instance_count !== undefined)
+        assertNonnegativeInteger(result.completed_instance_count, "活动详情");
       if (result.previous_review != null) {
         const review = assertObject(result.previous_review, "上一期精彩");
         const previousInstanceID = assertResponseUUID(review.instance_id, "上一期精彩");
         if (previousInstanceID === result.instance_id) throw invalidResponse("上一期精彩");
         if (review.session_id !== undefined) assertResponseUUID(review.session_id, "上一期精彩");
       }
+      await hydrateTypeNames([result.activity_type]);
       return result;
     },
 
@@ -1175,6 +1316,8 @@ function createXiangwanApi(options = {}) {
       assertResponseUUID(result.instance_id, "活动回顾", id);
       const seriesTitle = String(result.series_title || "").trim();
       const instanceTitle = String(result.instance_title || "").trim();
+      if (result.completed_instance_count !== undefined)
+        assertNonnegativeInteger(result.completed_instance_count, "活动回顾", 1);
       const publishedAt = assertResponseTime(result.published_at, "活动回顾");
       const completedAt = assertResponseTime(result.completed_at, "活动回顾");
       if (
@@ -1218,6 +1361,7 @@ function createXiangwanApi(options = {}) {
         assertResponseArray(current.blocks, "活动回顾").forEach(assertPublicReviewBlock);
       });
       assertNextInstanceRoute(result.next_instance, id);
+      await hydrateTypeNames([result.activity_type]);
       return result;
     },
 
@@ -1228,6 +1372,81 @@ function createXiangwanApi(options = {}) {
       );
       assertResponseArray(result.published_versions, "报名政策");
       assertObject(result.capabilities, "报名政策");
+      return result;
+    },
+
+    async getPublicWorkActivities(page = 1) {
+      if (!Number.isSafeInteger(page) || page < 1) throw new Error("作品页码无效");
+      const result = assertObject(
+        await request({
+          url: `${API_PREFIX}/work-activities?page=${page}&page_size=20`,
+          authMode: "none",
+        }),
+        "活动作品",
+      );
+      assertResponseArray(result.items, "活动作品").forEach((item) => {
+        canonicalUUID(item.instance_id, "作品活动");
+        if (
+          typeof item.title !== "string" ||
+          typeof item.cover_image_url !== "string" ||
+          !Number.isSafeInteger(item.work_count) ||
+          item.work_count < 1
+        )
+          throw new Error("活动作品数据无效");
+      });
+      if (result.page !== page || !Number.isSafeInteger(result.total) || result.total < 0)
+        throw new Error("活动作品分页无效");
+      return result;
+    },
+
+    async getPublicWorks(instanceId, page = 1) {
+      const id = canonicalUUID(instanceId, "作品活动");
+      if (!Number.isSafeInteger(page) || page < 1) throw new Error("作品页码无效");
+      const result = assertObject(
+        await request({
+          url: `${API_PREFIX}/works?instance_id=${id}&page=${page}&page_size=20`,
+          authMode: "none",
+        }),
+        "优秀作品",
+      );
+      assertResponseArray(result.items, "优秀作品").forEach((item) => {
+        canonicalUUID(item.id, "作品");
+        if (
+          item.instance_id !== id ||
+          typeof item.title !== "string" ||
+          typeof item.author_name !== "string" ||
+          typeof item.cover_image_url !== "string" ||
+          !["image", "video", "link"].includes(item.kind)
+        )
+          throw new Error("作品数据无效");
+      });
+      if (result.page !== page || !Number.isSafeInteger(result.total) || result.total < 0)
+        throw new Error("作品分页无效");
+      return result;
+    },
+
+    async getPublicWork(workId) {
+      const id = canonicalUUID(workId, "作品");
+      const result = assertObject(
+        await request({ url: `${API_PREFIX}/works/${id}`, authMode: "none" }),
+        "作品详情",
+      );
+      const work = assertObject(result.work, "作品详情");
+      if (
+        work.id !== id ||
+        typeof work.title !== "string" ||
+        typeof work.author_name !== "string" ||
+        !["image", "video", "link"].includes(work.kind)
+      )
+        throw new Error("作品详情无效");
+      canonicalUUID(work.instance_id, "作品活动");
+      const documents = assertResponseArray(result.documents, "作品正文");
+      if (documents.length !== 1 || documents[0].scope !== "excellent_work")
+        throw new Error("作品正文无效");
+      documents.forEach((doc) => {
+        canonicalUUID(doc.relation_id, "作品正文");
+        assertResponseArray(doc.blocks, "作品正文").forEach(assertPublicReviewBlock);
+      });
       return result;
     },
 
@@ -1278,6 +1497,67 @@ function createXiangwanApi(options = {}) {
         )
           throw invalidResponse("历史问卷");
       });
+      return result;
+    },
+
+    async saveQuestionnaireAnswers(sessionId, payload, idempotencyKey) {
+      const id = canonicalUUID(sessionId, "活动场次"),
+        key = canonicalUUID(idempotencyKey, "问卷保存操作");
+      if (key[14] !== "4") throw invalidResponse("问卷保存操作");
+      const result = assertObject(
+        await request({
+          url: `${API_PREFIX}/me/questionnaire-answers/${id}`,
+          method: "POST",
+          header: { "Idempotency-Key": key },
+          data: payload,
+        }),
+        "问卷保存",
+      );
+      assertResponseUUID(result.session_id, "问卷保存", id);
+      assertResponseUUID(
+        result.questionnaire_version_id,
+        "问卷保存",
+        payload.questionnaire_version_id,
+      );
+      if (result.saved !== true) throw invalidResponse("问卷保存");
+      return result;
+    },
+    async previewRegistration(sessionId, payload) {
+      const id = canonicalUUID(sessionId, "活动场次");
+      const questionnaire = payload.questionnaire_version_id || null;
+      const coupon = payload.coupon_id || null;
+      const result = assertObject(
+        await request({
+          url: `${API_PREFIX}/me/registration-preview/${id}`,
+          method: "POST",
+          data: {
+            instance_publication_version: payload.instance_publication_version,
+            price_cents: payload.price_cents,
+            questionnaire_version_id: questionnaire,
+            ...(coupon ? { coupon_id: coupon } : {}),
+            privacy_policy_version: payload.privacy_policy_version,
+            contact_policy_version: payload.contact.policy_version,
+          },
+        }),
+        "报名费用确认",
+      );
+      assertResponseUUID(result.session_id, "报名费用确认", id);
+      const price = assertNonnegativeInteger(result.original_price_cents, "报名费用确认");
+      const discount = assertNonnegativeInteger(result.discount_cents, "报名费用确认");
+      const payable = assertNonnegativeInteger(result.payable_cents, "报名费用确认");
+      assertResponseTime(result.quoted_at, "报名费用确认");
+      assertResponseTime(result.expires_at, "报名费用确认");
+      if (
+        result.currency !== "CNY" ||
+        price !== payload.price_cents ||
+        discount > price ||
+        payable !== price - discount ||
+        result.instance_publication_version !== payload.instance_publication_version ||
+        result.questionnaire_version_id !== questionnaire ||
+        result.coupon_id !== coupon ||
+        Date.parse(result.expires_at) <= Date.parse(result.quoted_at)
+      )
+        throw invalidResponse("报名费用确认");
       return result;
     },
 
@@ -1438,13 +1718,26 @@ function createXiangwanApi(options = {}) {
       return result;
     },
 
-    async queryWeChatPayment(orderId) {
+    async queryWeChatPayment(orderId, cashier) {
       const id = canonicalUUID(orderId, "订单");
+      const header = { ...EMPTY_BODY_HEADER };
+      const cashierReason =
+        cashier?.failureReason ||
+        (cashier?.cancelled ? "cancelled" : cashier?.returnedSuccess ? "sdk_returned_success" : "");
+      if (CASHIER_REPORT_REASONS.has(cashierReason)) {
+        header["X-Xiangwan-Cashier-Result"] = cashierReason;
+        for (const [key, value] of [
+          ["X-Xiangwan-Cashier-Errno", cashier.errno],
+          ["X-Xiangwan-Cashier-Code", cashier.errCode],
+        ]) {
+          if (/^-?\d{1,7}$/.test(String(value))) header[key] = String(value);
+        }
+      }
       const result = assertObject(
         await request({
           url: `${API_PREFIX}/orders/${id}/payment-queries`,
           method: "POST",
-          header: EMPTY_BODY_HEADER,
+          header,
         }),
         "支付查询",
       );
@@ -1509,6 +1802,9 @@ function createXiangwanApi(options = {}) {
       ) {
         throw invalidResponse("我的优惠券");
       }
+      await hydrateTypeNames(
+        result.items.map((item) => item.applicability && item.applicability.activity_type),
+      );
       return result;
     },
 
@@ -1833,6 +2129,7 @@ module.exports = {
   favoritesQuery,
   homeQuery,
   invalidResponse,
+  isValidReviewVideoChannel,
   ordersQuery,
   pastActivitiesQuery,
   peopleQuery,

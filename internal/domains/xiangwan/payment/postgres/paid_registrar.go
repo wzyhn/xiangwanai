@@ -84,9 +84,20 @@ type PaidRegistrationContext struct {
 // persisting Registration, Order, and hold facts in one serializable PostgreSQL
 // transaction. The Session row is the concurrency lock; Redis is unused.
 type PaidRegistrar struct {
-	transactions paidRegistrationTransactionStarter
-	now          func() time.Time
-	generationID uuid.UUID
+	registrationNotices  bool
+	requireNoticeConsent bool
+	transactions         paidRegistrationTransactionStarter
+	now                  func() time.Time
+	generationID         uuid.UUID
+}
+
+func (r *PaidRegistrar) EnableRegistrationNotices(requireConsent ...bool) *PaidRegistrar {
+	r.registrationNotices = true
+	r.requireNoticeConsent = true
+	if len(requireConsent) > 0 {
+		r.requireNoticeConsent = requireConsent[0]
+	}
+	return r
 }
 
 func NewPaidRegistrar(db *sql.DB, generationID uuid.UUID) *PaidRegistrar {
@@ -389,6 +400,28 @@ func (registrar *PaidRegistrar) Start(
 			return PaidRegistrationContext{},
 				ErrPaidRegistrationTransactionConflict
 		}
+	}
+
+	if registrar.registrationNotices && preparedSubmission != nil {
+		var raw []byte
+		if e := tx.queryRowContext(ctx, `SELECT registration_settings FROM xiangwan_activity_instances WHERE tenant_id=$1 AND id=$2`, command.TenantID, command.InstanceID).Scan(&raw); e != nil {
+			return PaidRegistrationContext{}, e
+		}
+		settings, e := activity.DecodeRegistrationSettings(raw)
+		if e != nil {
+			return PaidRegistrationContext{}, e
+		}
+		validationSettings := settings
+		// Until the supported client release is accepted, N-1 requests remain
+		// compatible and receive no fabricated agreement evidence.
+		if preparedSubmission.NoticeConsent == nil && !registrar.requireNoticeConsent {
+			validationSettings.NoticeVersion = 0
+		}
+		text, e := registration.ValidateNoticeConsent(validationSettings, preparedSubmission.NoticeConsent)
+		if e != nil {
+			return PaidRegistrationContext{}, ErrPaidRegistrationTransactionConflict
+		}
+		preparedSubmission.NoticeText = text
 	}
 
 	session, err := lockPaidRegistrationSession(
@@ -1241,6 +1274,19 @@ RETURNING registration_id
 	}
 	if storedRegistrationID != created.ID {
 		return ErrPaidRegistrationTransactionConflict
+	}
+	if submission.NoticeConsent != nil {
+		if submission.NoticeText == "" {
+			return ErrPaidRegistrationTransactionConflict
+		}
+		var stored uuid.UUID
+		e := tx.queryRowContext(ctx, `INSERT INTO xiangwan_registration_notice_consents(tenant_id,registration_id,instance_id,principal_id,notice_version,notice_text,agreed_at) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING registration_id`, created.TenantID, created.ID, created.InstanceID, created.PrincipalID, submission.NoticeConsent.Version, submission.NoticeText, now).Scan(&stored)
+		if e != nil {
+			return e
+		}
+		if stored != created.ID {
+			return ErrPaidRegistrationTransactionConflict
+		}
 	}
 	if questionnaire == nil {
 		if len(answers) != 0 {

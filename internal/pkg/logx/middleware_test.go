@@ -159,6 +159,29 @@ func TestGinAccessLogger_PreservesInboundRequestID(t *testing.T) {
 	t.Error("logged entry missing request_id field")
 }
 
+func TestGinAccessLogger_AnonymousDirectoryCorrectionHasNoVisitorFields(t *testing.T) {
+	root, logs := newObservedLogger()
+	r := gin.New()
+	r.Use(middleware.RequestID(), GinAccessLogger(root))
+	const path = "/api/v1/compass/schools/published/corrections"
+	r.POST(path, func(c *gin.Context) {
+		_ = c.Error(errors.New("private-body-marker"))
+		c.Status(http.StatusInternalServerError)
+	})
+	req := httptest.NewRequest(http.MethodPost, path+"?raw_query=private-query-marker", strings.NewReader("private-body-marker"))
+	req.RemoteAddr = "192.0.2.123:5432"
+	req.Header.Set("X-Request-ID", "private-request-marker")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d", w.Code)
+	}
+	entry := logs.AllUntimed()[0].ContextMap()
+	if len(entry) != 4 || entry["path"] != path || entry["status"] != int64(http.StatusInternalServerError) {
+		t.Fatalf("unexpected correction log: %v", entry)
+	}
+}
+
 // TestGinAccessLogger_NilRoot_FallsBackToNop ensures that a misconfigured
 // caller passing nil does not crash the request path; the access line
 // silently drops, but the handler still runs.

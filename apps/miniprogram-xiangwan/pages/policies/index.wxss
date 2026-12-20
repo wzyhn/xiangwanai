@@ -1,11 +1,67 @@
 .policies-page {
+  padding-bottom: calc(170rpx + env(safe-area-inset-bottom));
   background: #fff;
+}
+.policy-directory {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8rpx;
+  padding: 12rpx 0 18rpx;
+}
+.policy-section {
+  padding: 30rpx 0;
+  border-top: 1rpx solid #e6ebf1;
+}
+.policy-section .section-heading {
+  margin: 0 0 12rpx;
+  font-size: 31rpx;
+  line-height: 1.5;
+}
+.policy-version {
+  color: #8b98a8;
+  font-size: 22rpx;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.policy-explanation {
+  color: #526174;
+  font-size: 26rpx;
+  line-height: 1.7;
+  margin-top: 20rpx;
 }
 .policy-content {
   display: block;
-  margin-top: 24rpx;
+  margin-top: 22rpx;
   color: #39475b;
-  font-size: 27rpx;
-  line-height: 1.8;
+  font-size: 28rpx;
+  line-height: 1.85;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.policies-actions {
+  position: fixed;
+  z-index: 10;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 20rpx 28rpx calc(20rpx + env(safe-area-inset-bottom));
+  border-top: 1rpx solid #e6ebf1;
+  background: #fff;
+}
+.policies-action-row {
+  display: flex;
+  align-items: center;
+  gap: 20rpx;
+}
+.policies-return {
+  width: 150rpx;
+  flex: none;
+}
+.policies-open {
+  min-width: 0;
+  flex: 1;
+}
+.policies-read-error {
+  margin-top: 28rpx;
 }

@@ -21,7 +21,7 @@ func (catalog *Catalog) ListRefundQueue(
 		principal.IdentityLinkID == uuid.Nil || filter.Limit < 0 ||
 		filter.Limit > refund.MaxQueueLimit ||
 		(filter.Status != "" && filter.Status != refund.StatusPendingManual &&
-			filter.Status != refund.StatusProcessing && filter.Status != refund.StatusFailed) {
+			filter.Status != refund.StatusProcessing && filter.Status != refund.StatusFailed && filter.Status != "all" && filter.Status != refund.StatusRefunded && filter.Status != refund.StatusRejected) {
 		return xiangwanadmin.RefundQueuePage{}, xiangwanadmin.ErrInvalidCatalogRequest
 	}
 	if filter.Status == "" {
@@ -37,11 +37,13 @@ func (catalog *Catalog) ListRefundQueue(
 	defer func() { _ = tx.Rollback() }()
 	page, err := refundpostgres.NewRepository(tx).ListQueue(ctx, refund.QueueFilter{
 		TenantID: catalog.tenantID, Status: filter.Status,
-		Limit: filter.Limit, Cursor: filter.Cursor,
+		Limit: filter.Limit, Cursor: filter.Cursor, IncludeHistory: true,
 	})
+	if errors.Is(err, refundpostgres.ErrStaleRefundQueueCursor) {
+		return xiangwanadmin.RefundQueuePage{}, xiangwanadmin.ErrRefundQueueChanged
+	}
 	if errors.Is(err, refundpostgres.ErrInvalidRefundQueueFilter) ||
-		errors.Is(err, refundpostgres.ErrInvalidRefundQueueCursor) ||
-		errors.Is(err, refundpostgres.ErrStaleRefundQueueCursor) {
+		errors.Is(err, refundpostgres.ErrInvalidRefundQueueCursor) {
 		return xiangwanadmin.RefundQueuePage{}, xiangwanadmin.ErrInvalidCatalogRequest
 	}
 	if err != nil {
@@ -53,6 +55,18 @@ func (catalog *Catalog) ListRefundQueue(
 	}
 	for _, item := range page.Items {
 		result.Items = append(result.Items, projectRefundQueueItem(item))
+	}
+	ids := make([]uuid.UUID, 0, len(result.Items))
+	for _, item := range result.Items {
+		ids = append(ids, item.RegistrationID)
+	}
+	contacts, err := catalog.maskedRecordContacts(ctx, tx, ids)
+	if err != nil {
+		return xiangwanadmin.RefundQueuePage{}, err
+	}
+	for i := range result.Items {
+		result.Items[i].ContactNameMasked = contacts[result.Items[i].RegistrationID].Name
+		result.Items[i].ContactPhoneMasked = contacts[result.Items[i].RegistrationID].Phone
 	}
 	requestID := requestctx.RequestID(ctx)
 	if requestID == "" {
@@ -102,6 +116,17 @@ func (catalog *Catalog) GetRefundCase(
 		Case:   projectRefundQueueItem(detail.Item),
 		Events: make([]xiangwanadmin.RefundCaseEvent, 0, len(detail.Events)),
 	}
+	// Compute this with the same authoritative case snapshot so the manual
+	// workflow does not depend on a separate, optional status-panel request.
+	if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (
+	SELECT 1 FROM xiangwan_refund_executions WHERE tenant_id=$1 AND case_id=$2 AND execution_status<>'CLOSED'
+), EXISTS(
+	SELECT 1 FROM xiangwan_refund_coupon_jobs WHERE tenant_id=$1 AND case_id=$2 AND completed_at IS NULL
+	UNION ALL
+	SELECT 1 FROM xiangwan_refund_executions WHERE tenant_id=$1 AND case_id=$2 AND last_error='coupon_adjustment_pending'
+), (SELECT right(o.payment_merchant_id,4) FROM xiangwan_orders o JOIN xiangwan_refund_cases c ON c.tenant_id=o.tenant_id AND c.order_id=o.id WHERE c.tenant_id=$1 AND c.id=$2)`, catalog.tenantID, caseID).Scan(&result.ManualActionsAllowed, &result.CouponAdjustmentPending, &result.OriginalPaymentMerchantSuffix); err != nil {
+		return xiangwanadmin.RefundCaseDetail{}, fmt.Errorf("read administrator refund execution mode: %w", err)
+	}
 	for _, event := range detail.Events {
 		result.Events = append(result.Events, xiangwanadmin.RefundCaseEvent{
 			Sequence: event.EventSequence, Type: event.EventType,
@@ -111,6 +136,12 @@ func (catalog *Catalog) GetRefundCase(
 			OccurredAt:             event.OccurredAt,
 		})
 	}
+	contacts, err := catalog.maskedRecordContacts(ctx, tx, []uuid.UUID{result.Case.RegistrationID})
+	if err != nil {
+		return xiangwanadmin.RefundCaseDetail{}, err
+	}
+	result.Case.ContactNameMasked = contacts[result.Case.RegistrationID].Name
+	result.Case.ContactPhoneMasked = contacts[result.Case.RegistrationID].Phone
 	requestID := requestctx.RequestID(ctx)
 	if requestID == "" {
 		requestID = uuid.NewString()

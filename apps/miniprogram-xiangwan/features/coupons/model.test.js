@@ -30,7 +30,7 @@ test("coupon projection keeps value, applicability and ledger state separate", (
 
   assert.equal(page.items[0].faceValueText, "¥10.00");
   assert.equal(page.items[0].minimumOrderText, "满 ¥50.00 可用");
-  assert.equal(page.items[0].applicabilityText, "AI 圆桌活动可用");
+  assert.equal(page.items[0].applicabilityText, "AI 圆桌派活动可用");
   assert.equal(page.items[0].stateLabel, "可使用");
   assert.equal(page.items[0].adjustment.label, "取消后已返还");
 });
@@ -60,4 +60,11 @@ test("coupon projection surfaces held order identity without inventing usability
   assert.equal(page.items[0].stateLabel, "已锁定");
   assert.equal(page.items[0].activeOrderId, "77777777-7777-4777-8777-777777777777");
   assert.equal(page.items[0].usable, false);
+});
+
+test("coupon validity retains both years and Shanghai midnight boundaries", () => {
+  const page = projectCouponsPage({
+    items: [{ valid_from: "2025-12-31T17:00:00Z", expires_at: "2026-12-31T17:00:00Z" }],
+  });
+  assert.equal(page.items[0].validityText, "2026年01月01日 01:00 至 2027年01月01日 01:00");
 });

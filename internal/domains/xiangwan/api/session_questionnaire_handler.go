@@ -43,6 +43,7 @@ func (handler *SessionQuestionnaireHandler) RegisterRoutes(
 		handler.GetSessionQuestionnaire,
 	)
 	group.GET("/me/questionnaire-prefill/:session_id", handler.GetQuestionnairePrefill)
+	group.POST("/me/questionnaire-answers/:session_id", handler.SaveQuestionnaireAnswers)
 }
 
 // GetSessionQuestionnaire godoc
@@ -116,6 +117,8 @@ func writeSessionQuestionnaireError(c *gin.Context, err error) {
 }
 
 type SessionQuestionnaireResponse struct {
+	Scope                  string                              `json:"scope"`
+	SeriesDefinitionID     *uuid.UUID                          `json:"series_definition_id,omitempty"`
 	Available              bool                                `json:"available"`
 	QuestionnaireVersionID string                              `json:"questionnaire_version_id"`
 	InstanceID             string                              `json:"instance_id"`
@@ -142,8 +145,9 @@ type SessionQuestionnaireFieldResponse struct {
 }
 
 type QuestionnaireOptionResponse struct {
-	Code  string `json:"code"`
-	Label string `json:"label"`
+	Code       string `json:"code"`
+	Label      string `json:"label"`
+	AllowInput bool   `json:"allow_input,omitempty"`
 }
 
 func projectSessionQuestionnaireResponse(
@@ -162,7 +166,7 @@ func projectSessionQuestionnaireResponse(
 		)
 		for _, option := range field.Options {
 			options = append(options, QuestionnaireOptionResponse{
-				Code: option.Code, Label: option.Label,
+				Code: option.Code, Label: option.Label, AllowInput: option.AllowInput,
 			})
 		}
 		fields = append(fields, SessionQuestionnaireFieldResponse{
@@ -180,7 +184,8 @@ func projectSessionQuestionnaireResponse(
 		})
 	}
 	return SessionQuestionnaireResponse{
-		Available:              true,
+		Available: true,
+		Scope:     questionnaire.Scope, SeriesDefinitionID: questionnaire.SeriesDefinitionID,
 		QuestionnaireVersionID: questionnaire.QuestionnaireVersionID.String(),
 		InstanceID:             questionnaire.InstanceID.String(),
 		SessionID:              questionnaire.SessionID.String(),

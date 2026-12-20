@@ -5,10 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/jackc/pgx/v5"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestManifestRejectsMutationAndUnregisteredFile(t *testing.T) {
@@ -38,27 +42,39 @@ func TestPostgresFreshReplayAndRollback(t *testing.T) {
 	if dsn == "" {
 		t.Skip("isolated PostgreSQL DSN not supplied")
 	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, dsn)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(ctx)
-	// Never touch a caller's existing schema: dedicated per-test schema only.
-	schema := "xiangwan_migration_test"
-	_, err = conn.Exec(ctx, "CREATE SCHEMA "+schema)
+	admin, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	// Registered migrations reference public explicitly. Give them their own
+	// database so both qualified and unqualified statements stay in the fixture.
+	database := "xiangwan_migration_test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	quoted := pgx.Identifier{database}.Sanitize()
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+quoted+" TEMPLATE template0"); err != nil {
+		t.Fatalf("create disposable database (test login requires CREATEDB): %v", err)
 	}
 	defer func() {
-		if _, err := conn.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		if _, err := admin.Exec(cleanup, "DROP DATABASE "+quoted); err != nil {
 			t.Error(err)
 		}
 	}()
-	_, err = conn.Exec(ctx, "SET search_path TO "+schema+", public")
+	scratch := config.Copy()
+	scratch.Database = database
+	scratch.RuntimeParams["search_path"] = "public"
+	conn, err := pgx.ConnectConfig(ctx, scratch)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer conn.Close(context.Background())
 	files, err := load("../../deploy/sql")
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +95,7 @@ func TestPostgresFreshReplayAndRollback(t *testing.T) {
 		t.Fatal("failed statement accepted")
 	}
 	var exists bool
-	if err = conn.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name='rollback_probe')", schema).Scan(&exists); err != nil || exists {
+	if err = conn.QueryRow(ctx, "SELECT pg_catalog.to_regclass('public.rollback_probe') IS NOT NULL").Scan(&exists); err != nil || exists {
 		t.Fatalf("partial DDL survived: %v %v", exists, err)
 	}
 	if err = conn.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name=$1)", bad.name).Scan(&exists); err != nil || exists {

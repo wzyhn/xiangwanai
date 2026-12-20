@@ -1,3 +1,16 @@
 {
-  "navigationBarTitleText": "编辑资料"
+  "navigationBarTitleText": "编辑资料",
+  "usingComponents": {
+    "t-avatar": "/miniprogram_npm/tdesign-miniprogram/avatar/avatar",
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-input": "/miniprogram_npm/tdesign-miniprogram/input/input",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-notice-bar": "/miniprogram_npm/tdesign-miniprogram/notice-bar/notice-bar",
+    "t-textarea": "/miniprogram_npm/tdesign-miniprogram/textarea/textarea",
+    "t-toast": "/miniprogram_npm/tdesign-miniprogram/toast/toast",
+    "t-tag": "/miniprogram_npm/tdesign-miniprogram/tag/tag",
+    "t-icon": "/miniprogram_npm/tdesign-miniprogram/icon/icon",
+    "t-checkbox-group": "/miniprogram_npm/tdesign-miniprogram/checkbox-group/checkbox-group",
+    "t-checkbox": "/miniprogram_npm/tdesign-miniprogram/checkbox/checkbox"
+  }
 }

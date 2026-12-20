@@ -14,6 +14,30 @@ const QUESTIONNAIRE_ID = "22222222-2222-4222-8222-222222222222";
 const FIELD_ID = "33333333-3333-4333-8333-333333333333";
 const OPERATION_ID = "44444444-4444-4444-8444-444444444444";
 
+test("Other answers validate Unicode limits and render the immutable option label", () => {
+  const { questionnaire: q } = fixture();
+  q.fields[0].options.push({ code: "other", label: "其他", allow_input: true });
+  const valid = validateQuestionnaire(q, { [FIELD_ID]: ["other:" + "中".repeat(200)] });
+  assert.equal(valid.ok, true);
+  assert.equal(valid.summaries[0].value, "其他：" + "中".repeat(200));
+  for (const value of [
+    "other",
+    "other: ",
+    "other:" + "中".repeat(201),
+    "builder:注入",
+    "unknown:文字",
+  ])
+    assert.equal(validateQuestionnaire(q, { [FIELD_ID]: [value] }).ok, false, value);
+  q.fields[0].type = "multiple_choice";
+  q.fields[0].max_selections = 3;
+  assert.equal(validateQuestionnaire(q, { [FIELD_ID]: ["builder", "other:教育：AI"] }).ok, true);
+  assert.equal(validateQuestionnaire(q, { [FIELD_ID]: ["other:一", "other:二"] }).ok, false);
+  const view = questionnaireFieldsForView(q, { [FIELD_ID]: ["other:教育：AI"] })[0];
+  assert.equal(view.otherSelected, true);
+  assert.equal(view.otherText, "教育：AI");
+  assert.deepEqual(view.selectedValues, ["other"]);
+});
+
 function fixture() {
   return {
     detail: {
@@ -231,4 +255,99 @@ test("reused questionnaire values validate against the current fields and never 
     ).length,
     0,
   );
+});
+
+test("activity notice comes from the current published content, with a common fallback", () => {
+  const { activityNoticeForDetail } = require("./model");
+  const notice = "提前 10 分钟到场\n携带电脑";
+  assert.equal(
+    activityNoticeForDetail({
+      content_blocks: [
+        { type: "title", title: "活动须知" },
+        { type: "text", body: notice },
+      ],
+    }),
+    notice,
+  );
+  assert.equal(
+    activityNoticeForDetail({
+      content_blocks: [{ type: "text", title: "活动须知", body: notice }],
+    }),
+    notice,
+  );
+  assert.match(
+    activityNoticeForDetail({
+      content_blocks: [
+        { type: "title", title: "活动须知" },
+        { type: "link", title: "资料", url: "https://example.com" },
+      ],
+    }),
+    /请核对活动时间/,
+  );
+  const input = fixture();
+  input.detail.content_blocks = [
+    { type: "title", title: "活动须知" },
+    { type: "text", body: notice },
+  ];
+  assert.equal(buildRegistrationDraft(input).value.presentation.activityNotice, notice);
+});
+
+test("question numbers follow display order without altering question or option identities", () => {
+  const q = fixture().questionnaire;
+  const a = { ...q.fields[0], code: "custom_a", label: "你的行业" };
+  const b = {
+    ...q.fields[0],
+    field_id: "55555555-5555-4555-8555-555555555555",
+    code: "custom_b",
+    label: "你的期待",
+  };
+  const view = questionnaireFieldsForView({ ...q, fields: [b, a] });
+  assert.deepEqual(
+    view.map((field) => field.displayLabel),
+    ["1、你的期待", "2、你的行业"],
+  );
+  assert.deepEqual(
+    view.map((field) => field.code),
+    ["custom_b", "custom_a"],
+  );
+  assert.deepEqual(
+    view[1].options.map((option) => option.code),
+    a.options.map((option) => option.code),
+  );
+});
+
+test("independent versioned notice wins over a same-title body section", () => {
+  const { activityNoticeForDetail, activityNoticeVersionForDetail } = require("./model");
+  const detail = {
+    registration_notice: { version: 4, text: "独立报名须知" },
+    content_blocks: [
+      { type: "title", title: "活动须知" },
+      { type: "text", body: "保留的正文" },
+    ],
+  };
+  assert.equal(activityNoticeForDetail(detail), "独立报名须知");
+  assert.equal(activityNoticeVersionForDetail(detail), 4);
+  assert.throws(
+    () =>
+      activityNoticeForDetail({
+        ...detail,
+        registration_notice: { version: "4", text: "错误版本" },
+      }),
+    /无法核对/,
+  );
+});
+
+test("confirmation carries only the currently published cancellation policy", () => {
+  const input = fixture();
+  input.policies.published_versions.push({ kind: "cancellation", version: "cancel-current" });
+  input.policies.capabilities.paid_self_service_cancellation_available = true;
+  input.policies.cancellation_policy = {
+    version: "cancel-current",
+    content: "活动开始前可取消；取消不代表退款到账。",
+  };
+  const view = buildRegistrationDraft(input).value.presentation;
+  assert.equal(view.cancellationPolicyVersion, "cancel-current");
+  assert.equal(view.cancellationPolicyContent, input.policies.cancellation_policy.content);
+  input.policies.cancellation_policy.version = "old-unpublished";
+  assert.equal(buildRegistrationDraft(input).value.presentation.cancellationPolicyContent, "");
 });

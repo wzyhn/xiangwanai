@@ -22,90 +22,70 @@ async function recoverAuthentication() {
   if (typeof app.resetRejectedSession === "function") {
     app.resetRejectedSession();
   }
-  await app.ensureAuthenticated();
+  // A rejected background read may renew authentication, but must never
+  // navigate away or wait for user input. Explicit login / registration
+  // entry points own contact collection after authentication is complete.
+  await app.ensureAuthenticated({ collectContact: false });
   return true;
 }
 
-const request = createClient({
-  baseUrl: () => readGlobalData("apiBaseUrl"),
-  token: () => readGlobalData("accessToken"),
-  onAuthRequired: recoverAuthentication,
-});
+function clientOptions() {
+  return {
+    baseUrl: () => readGlobalData("apiBaseUrl"),
+    token: () => readGlobalData("accessToken"),
+    sessionContext() {
+      const app = resolveApp();
+      const runtime = app && app.weconqAuth;
+      return {
+        principalId: readGlobalData("principalId"),
+        generation:
+          runtime && typeof runtime.getSessionGeneration === "function"
+            ? runtime.getSessionGeneration()
+            : 0,
+      };
+    },
+    onAuthRequired: recoverAuthentication,
+  };
+}
+
+const request = createClient(clientOptions());
 
 // multipart 上传走 wx.uploadFile(request 只发 JSON)。鉴权与 request 一致
 // (Bearer globalData.accessToken);响应按同一套 code/data 信封解析,失败
 // reject 与 mp-http 相同的 createRequestError 风格(statusCode/code)。
 function uploadFile(options = {}) {
-  return uploadFileAttempt(options, false);
-}
-
-async function uploadFileAttempt(options, retriedAfterAuth) {
-  const baseUrl = readGlobalData("apiBaseUrl").replace(/\/+$/, "");
   const url = String(options.url || "").trim();
   const filePath = String(options.filePath || "").trim();
-  if (!baseUrl || !url || !filePath) {
-    throw createRequestError("invalid upload request", { code: 10001 });
+  if (!url || !filePath) {
+    return Promise.reject(createRequestError("invalid upload request", { code: 10001 }));
   }
-  const header = { ...(options.header || {}) };
-  const token = readGlobalData("accessToken");
-  if (token) header.Authorization = `Bearer ${token}`;
-  try {
-    return await new Promise((resolve, reject) => {
+  // Reuse the request engine's session ownership, envelope and single retry.
+  // wx.uploadFile differs only in transport and its string response body.
+  const upload = createClient({
+    ...clientOptions(),
+    transport(requestOptions) {
+      const header = { ...requestOptions.header };
+      if (!Object.prototype.hasOwnProperty.call(options.header || {}, "Content-Type")) {
+        delete header["Content-Type"];
+      }
       wx.uploadFile({
-        url: `${baseUrl}${url}`,
+        url: requestOptions.url,
         filePath,
         name: String(options.name || "file"),
         header,
+        timeout: requestOptions.timeout,
         success(response) {
-          const statusCode = Number((response && response.statusCode) || 0);
           let body = null;
           try {
             body = JSON.parse(String((response && response.data) || ""));
-          } catch (_error) {
-            body = null;
-          }
-          const validEnvelope = Boolean(
-            body &&
-              typeof body === "object" &&
-              !Array.isArray(body) &&
-              Number.isSafeInteger(body.code),
-          );
-          if (statusCode >= 200 && statusCode < 300 && validEnvelope && body.code === 0) {
-            resolve(body.data);
-            return;
-          }
-          reject(
-            createRequestError(
-              validEnvelope
-                ? String(body.message || `upload failed with status ${statusCode}`)
-                : "invalid response envelope",
-              {
-                code: validEnvelope ? body.code || statusCode || 500 : 10006,
-                statusCode,
-                invalidResponse: !validEnvelope,
-                url: `${baseUrl}${url}`,
-              },
-            ),
-          );
+          } catch (_error) {}
+          requestOptions.success({ ...response, data: body });
         },
-        fail(error) {
-          reject(
-            createRequestError(String((error && error.errMsg) || "upload failed"), {
-              url: `${baseUrl}${url}`,
-            }),
-          );
-        },
+        fail: requestOptions.fail,
       });
-    });
-  } catch (error) {
-    const statusCode = Number(error && error.statusCode);
-    const code = Number(error && error.code);
-    if (!retriedAfterAuth && (statusCode === 401 || code === 10002)) {
-      await recoverAuthentication();
-      return uploadFileAttempt(options, true);
-    }
-    throw error;
-  }
+    },
+  });
+  return upload({ ...options, url, method: "POST" });
 }
 
 module.exports = {

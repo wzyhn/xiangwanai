@@ -120,7 +120,7 @@ func decodeWeChatPrepayRequest(c *gin.Context) (WeChatPrepayRequest, error) {
 		c.Request.Body,
 		maxWeChatPrepayBodyBytes,
 	)
-	decoder := json.NewDecoder(c.Request.Body)
+	decoder := json.NewDecoder(uniqueJSONBody(c.Request.Body))
 	decoder.DisallowUnknownFields()
 	var payload WeChatPrepayHTTPRequest
 	if err := decoder.Decode(&payload); err != nil {
@@ -228,6 +228,11 @@ func projectWeChatPrepayResponse(
 			PaySign:   result.Parameters.PaySign,
 		}
 		projected.NextAction = "invoke_wechat_payment"
+	} else if projected.AttemptStatus == payment.PrepayAttemptStatusReady {
+		// The stored attempt remains ready. Until a trusted query permits a
+		// retry, expose its cashier readiness as unknown so older clients
+		// take the existing payment-confirmation path without parameters.
+		projected.AttemptStatus = payment.PrepayAttemptStatusUnknown
 	}
 	return projected
 }

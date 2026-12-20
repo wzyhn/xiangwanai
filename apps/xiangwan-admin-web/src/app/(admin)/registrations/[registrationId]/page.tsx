@@ -1,20 +1,24 @@
 "use client";
 
 import {
-  ArrowLeft,
-  CalendarCheck,
-  CircleDollarSign,
-  ClipboardCheck,
-  ShieldCheck,
-} from "lucide-react";
+  ArrowLeftIcon,
+  CalendarEventIcon,
+  MoneyIcon,
+  AssignmentCheckedIcon,
+  SecuredIcon,
+} from "tdesign-icons-react";
+import { Alert, Button, Loading } from "tdesign-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, displayError } from "@/lib/api";
+import { api, displayError, readAsOperator } from "@/lib/api";
+import type { AnswerTarget } from "@/lib/registration-answers";
 import { canOperateActivities, canReadAuditLog } from "@/lib/admin-permissions";
+import { ActivitySelect } from "@/components/activity-select";
 import { CheckinRevocation } from "@/components/checkin-revocation";
+import { RegistrationAnswerDrawer } from "@/components/registration-answer-drawer";
 import { formatShanghaiDateTime } from "@/lib/time";
-import type { AuthStatus, RegistrationAnswerDetailSet, RegistrationDetail } from "@/lib/types";
+import type { AuthStatus, RegistrationDetail } from "@/lib/types";
 
 const statusLabel: Record<string, string> = {
   pending_payment: "待支付",
@@ -23,12 +27,14 @@ const statusLabel: Record<string, string> = {
   pending: "待支付",
   unknown: "确认中",
   paid_confirmed: "已支付",
-  settled_zero: "无需支付",
+  not_required: "免费报名",
+  settled_zero: "优惠券结算",
+  none: "无退款",
   closed_unpaid: "已关闭",
   pending_manual: "待处理",
   processing: "退款中",
   failed: "处理失败",
-  rejected: "未通过",
+  rejected: "不予退款",
   refunded: "已退款",
   checked_in: "已签到",
   revoked: "已撤销",
@@ -39,141 +45,150 @@ function label(value?: string): string {
   return value ? statusLabel[value] || "状态待确认" : "—";
 }
 
+const contactPurposes = [
+  { value: "activity_coordination", label: "活动联络" },
+  { value: "onsite_verification", label: "现场核对" },
+];
+
+type MaskedRegistration = { detail: RegistrationDetail; auth: AuthStatus };
+type ContactState =
+  | { status: "idle" | "loading" }
+  | { status: "loaded"; value: NonNullable<RegistrationDetail["contact"]> }
+  | { status: "error"; message: string };
+
+function readMaskedRegistration(registrationId: string, signal: AbortSignal) {
+  return readAsOperator(signal, async ({ owner }): Promise<MaskedRegistration> => {
+    const [detail, auth] = await Promise.all([
+      api<RegistrationDetail>(`/registrations/${encodeURIComponent(registrationId)}`, { signal }),
+      api<AuthStatus>("/auth/status", { signal }),
+    ]);
+    if (!auth.authenticated || auth.principal_id !== owner)
+      throw new Error("登录状态已改变，请重新读取。");
+    if (detail?.id !== registrationId || detail.contact)
+      throw new Error("报名详情与当前记录不匹配，请重新读取。");
+    return { detail, auth };
+  });
+}
+
 export default function RegistrationDetailPage() {
-  const params = useParams<{ registrationId: string }>();
-  const [detail, setDetail] = useState<RegistrationDetail | null>(null);
+  const { registrationId } = useParams<{ registrationId: string }>();
+  return <RegistrationDetailView key={registrationId} registrationId={registrationId} />;
+}
+
+function RegistrationDetailView({ registrationId }: { registrationId: string }) {
+  const [registration, setRegistration] = useState<MaskedRegistration | null>(null);
   const [error, setError] = useState("");
-  const [canRevokeCheckin, setCanRevokeCheckin] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const detailRequest = useRef<AbortController | null>(null);
   const [checkinNotice, setCheckinNotice] = useState("");
-  const [contact, setContact] = useState<RegistrationDetail["contact"]>();
+  const [contact, setContact] = useState<ContactState>({ status: "idle" });
   const [contactPurpose, setContactPurpose] = useState("activity_coordination");
-  const [contactLoading, setContactLoading] = useState(false);
-  const [contactError, setContactError] = useState("");
-  const [canRevealContact, setCanRevealContact] = useState<boolean | null>(null);
   const contactRequest = useRef<AbortController | null>(null);
   const contactTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [answers, setAnswers] = useState<RegistrationAnswerDetailSet | null>(null);
-  const [answerPurpose, setAnswerPurpose] = useState("activity_coordination");
-  const [answerLoading, setAnswerLoading] = useState(false);
-  const [answerError, setAnswerError] = useState("");
-  const answerRequest = useRef<AbortController | null>(null);
-  const answerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const contactLink = useRef<HTMLAnchorElement | null>(null);
+  const contactAction = useRef<HTMLElement | null>(null);
+  const [answerTarget, setAnswerTarget] = useState<AnswerTarget | null>(null);
+  const [technicalDetails, setTechnicalDetails] = useState(false);
 
-  const hideContact = useCallback(() => {
+  const cancelContactRead = useCallback(() => {
     contactRequest.current?.abort();
     contactRequest.current = null;
     if (contactTimer.current) clearTimeout(contactTimer.current);
     contactTimer.current = null;
-    setContact(undefined);
-    setContactLoading(false);
   }, []);
 
-  const hideAnswers = useCallback(() => {
-    answerRequest.current?.abort();
-    answerRequest.current = null;
-    if (answerTimer.current) clearTimeout(answerTimer.current);
-    answerTimer.current = null;
-    setAnswers(null);
-    setAnswerLoading(false);
-  }, []);
+  const hideContact = useCallback((restoreFocus = false) => {
+    cancelContactRead();
+    if (restoreFocus && contactLink.current && document.activeElement === contactLink.current)
+      contactAction.current?.focus({ preventScroll: true });
+    setContact({ status: "idle" });
+  }, [cancelContactRead]);
 
-  async function revealAnswers() {
-    hideAnswers();
-    const request = new AbortController();
-    answerRequest.current = request;
-    setAnswerLoading(true);
-    setAnswerError("");
-    try {
-      const value = await api<RegistrationAnswerDetailSet>(
-        `/registrations/${params.registrationId}/answers?purpose=${encodeURIComponent(answerPurpose)}`,
-        { signal: request.signal },
-      );
-      if (request.signal.aborted) return;
-      if (value.registration_id !== params.registrationId || !Array.isArray(value.items))
-        throw new Error("问卷答卷与当前报名记录不匹配");
-      setAnswers(value);
-      answerTimer.current = setTimeout(hideAnswers, 60_000);
-    } catch (reason) {
-      if (!request.signal.aborted) setAnswerError(displayError(reason));
-    } finally {
-      if (!request.signal.aborted) setAnswerLoading(false);
-    }
-  }
-
-  async function revealContact() {
-    hideContact();
+  async function revealContact(detail: RegistrationDetail) {
+    if (contactRequest.current || document.visibilityState !== "visible") return;
     const request = new AbortController();
     contactRequest.current = request;
-    setContactLoading(true);
-    setContactError("");
+    setContact({ status: "loading" });
     try {
-      const value = await api<RegistrationDetail>(
-        `/registrations/${params.registrationId}?contact_purpose=${encodeURIComponent(contactPurpose)}`,
-        { signal: request.signal },
-      );
-      if (request.signal.aborted) return;
-      if (value.id !== params.registrationId || !value.contact)
-        throw new Error("当前账号无法查看完整联系人");
-      setContact(value.contact);
-      contactTimer.current = setTimeout(hideContact, 60_000);
+      const query = new URLSearchParams({ contact_purpose: contactPurpose });
+      const value = await readAsOperator(request.signal, () => api<RegistrationDetail>(
+        `/registrations/${encodeURIComponent(detail.id)}?${query}`, { signal: request.signal },
+      ));
+      if (contactRequest.current !== request) return;
+      if (document.visibilityState !== "visible") {
+        hideContact();
+        return;
+      }
+      if (value?.id !== detail.id || value.instance_id !== detail.instance_id ||
+        value.session_id !== detail.session_id || !value.contact)
+        throw new Error("联系人与当前报名记录不匹配，请重新读取。");
+      setContact({ status: "loaded", value: value.contact });
+      contactTimer.current = setTimeout(() => hideContact(true), 60_000);
     } catch (reason) {
-      if (!request.signal.aborted) setContactError(displayError(reason));
+      if (contactRequest.current === request)
+        setContact({ status: "error", message: displayError(reason) });
     } finally {
-      if (!request.signal.aborted) setContactLoading(false);
+      if (contactRequest.current === request) contactRequest.current = null;
     }
   }
 
   useEffect(() => {
-    let active = true;
-    hideContact();
-    hideAnswers();
-    setContactError("");
-    setAnswerError("");
-    setCanRevealContact(null);
-    setCanRevokeCheckin(false);
-    setCheckinNotice("");
-    void Promise.all([
-      api<RegistrationDetail>(`/registrations/${params.registrationId}`),
-      api<AuthStatus>("/auth/status"),
-    ])
-      .then(([value, auth]) => {
-        if (!active) return;
-        setDetail(value);
-        setCanRevealContact(canOperateActivities(auth));
-        setCanRevokeCheckin(canReadAuditLog(auth));
+    const request = new AbortController();
+    detailRequest.current = request;
+    setError("");
+    void readMaskedRegistration(registrationId, request.signal)
+      .then((value) => {
+        if (!request.signal.aborted) setRegistration(value);
       })
-      .catch((reason: unknown) => active && setError(displayError(reason)));
+      .catch((reason: unknown) => {
+        if (!request.signal.aborted) setError(displayError(reason));
+      });
+    return () => request.abort();
+  }, [registrationId, revision]);
+
+  useEffect(() => {
+    const leave = () => hideContact();
     const hideWhenBackgrounded = () => {
-      if (document.visibilityState !== "visible") {
-        hideContact();
-        hideAnswers();
-      }
+      if (document.visibilityState !== "visible") leave();
     };
     document.addEventListener("visibilitychange", hideWhenBackgrounded);
+    window.addEventListener("blur", leave);
+    window.addEventListener("pagehide", leave);
     return () => {
-      active = false;
-      hideContact();
-      hideAnswers();
+      cancelContactRead();
       document.removeEventListener("visibilitychange", hideWhenBackgrounded);
+      window.removeEventListener("blur", leave);
+      window.removeEventListener("pagehide", leave);
     };
-  }, [hideAnswers, hideContact, params.registrationId]);
+  }, [cancelContactRead, hideContact]);
 
-  if (!detail || detail.id !== params.registrationId)
+  if (!registration)
     return (
-      <div className="page-content">
+      <div className="page-content registration-detail">
         <Link className="back-link" href="/registrations">
-          <ArrowLeft /> 返回报名管理
+          <ArrowLeftIcon /> 返回报名管理
         </Link>
-        <div className={`inline-message ${error ? "error" : ""}`}>
-          {error || "正在读取报名详情…"}
-        </div>
+        {error ? (
+          <section className="panel registration-private-panel">
+            <div role="alert"><Alert theme="error" message={error} /></div>
+            <Button tag="button" type="button" variant="outline"
+              onClick={() => { setError(""); setRevision((current) => current + 1); }}>
+              重新读取报名详情
+            </Button>
+          </section>
+        ) : (
+          <div className="inline-message" role="status"><Loading text="正在读取报名详情…" /></div>
+        )}
       </div>
     );
+
+  const { detail, auth } = registration;
+  const canRevealPrivate = canOperateActivities(auth);
 
   return (
     <div className="page-content detail-page registration-detail">
       <Link className="back-link" href="/registrations">
-        <ArrowLeft /> 返回报名管理
+        <ArrowLeftIcon /> 返回报名管理
       </Link>
       <section className="detail-hero">
         <div>
@@ -189,9 +204,19 @@ export default function RegistrationDetailPage() {
           {label(detail.participation_status)}
         </span>
       </section>
+      <section className="panel">
+        <h3>实际场次时间</h3>
+        <p>
+          开始：
+          {detail.session_start_at ? formatShanghaiDateTime(detail.session_start_at) : "未提供"}
+        </p>
+        <p>
+          结束：{detail.session_end_at ? formatShanghaiDateTime(detail.session_end_at) : "未提供"}
+        </p>
+      </section>
       <div className="fact-grid">
         <article>
-          <CalendarCheck />
+          <CalendarEventIcon />
           <span>参与状态</span>
           <b>{label(detail.participation_status)}</b>
           <small>
@@ -202,17 +227,19 @@ export default function RegistrationDetailPage() {
         </article>
         {detail.payment_status !== undefined && (
           <article>
-            <CircleDollarSign />
+            <MoneyIcon />
             <span>支付 / 退款</span>
             <b>{label(detail.payment_status)}</b>
             <small>
-              {label(detail.refund_status)} · 已退 ¥
-              {((detail.successful_refund_cents || 0) / 100).toFixed(2)}
+              {label(detail.refund_status)}
+              {detail.refund_status &&
+                detail.refund_status !== "none" &&
+                ` · 已退 ¥${((detail.successful_refund_cents || 0) / 100).toFixed(2)}`}
             </small>
           </article>
         )}
         <article>
-          <ClipboardCheck />
+          <AssignmentCheckedIcon />
           <span>签到状态</span>
           <b>{label(detail.checkin_status)}</b>
           <small>
@@ -220,7 +247,7 @@ export default function RegistrationDetailPage() {
           </small>
         </article>
         <article>
-          <ShieldCheck />
+          <SecuredIcon />
           <span>报名信息</span>
           <b>已完整记录</b>
           <small>隐私说明 {detail.privacy_policy_version || "未记录"}</small>
@@ -231,141 +258,101 @@ export default function RegistrationDetailPage() {
           {checkinNotice}
         </p>
       )}
-      {canRevokeCheckin && detail.checkin_id && (
+      {canReadAuditLog(auth) && detail.checkin_id && (
         <CheckinRevocation
           detail={detail}
           onComplete={async (notice) => {
             hideContact();
-            hideAnswers();
-            const value = await api<RegistrationDetail>(`/registrations/${params.registrationId}`);
-            if (value.id !== params.registrationId) throw new Error("报名记录已变化，请刷新后核对");
-            setDetail(value);
+            setAnswerTarget(null);
+            const signal = detailRequest.current?.signal;
+            if (!signal) throw new Error("报名记录已变化，请重新读取。");
+            const value = await readMaskedRegistration(registrationId, signal);
+            setRegistration(value);
             setCheckinNotice(notice);
           }}
         />
       )}
-      <section className="panel">
-        <h3>报名联系人</h3>
-        {canRevealContact === false ? (
-          <>
-            <p className="field-help">
-              当前账号只能查看脱敏报名信息。查看姓名和电话需要活动运营权限。
-            </p>
-          </>
-        ) : canRevealContact === null ? (
-          <p className="field-help">正在确认联系人查看权限…</p>
-        ) : contact ? (
-          <>
-            <p>姓名 / 昵称：{contact.name || "未填写"}</p>
+      <section className="panel registration-private-panel" aria-labelledby="registration-contact-title">
+        <h3 id="registration-contact-title">报名联系人</h3>
+        {canRevealPrivate ? (
+          <div className="registration-private-controls">
+            <label>
+              查看用途
+              <ActivitySelect
+                label="查看用途"
+                value={contactPurpose}
+                options={contactPurposes}
+                onChange={(next) => {
+                  hideContact();
+                  setContactPurpose(next);
+                }}
+                required
+              />
+            </label>
+            <Button
+              ref={contactAction}
+              tag="button"
+              type="button"
+              variant="outline"
+              onClick={() => {
+                if (contact.status === "loaded" || contact.status === "loading") hideContact(true);
+                else void revealContact(detail);
+              }}
+            >
+              {contact.status === "loaded" ? "收起联系人" :
+                contact.status === "loading" ? "取消读取" : "查看姓名与电话"}
+            </Button>
+          </div>
+        ) : (
+          <p className="field-help">
+            当前账号只能查看脱敏报名信息。查看姓名和电话需要活动运营权限。
+          </p>
+        )}
+        {canRevealPrivate && contact.status === "loaded" && (
+          <div>
+            <p>姓名 / 昵称：{contact.value.name || "未填写"}</p>
             <p>
               联系电话：
-              {contact.phone ? <a href={`tel:${contact.phone}`}>{contact.phone}</a> : "未填写"}
+              {contact.value.phone ? (
+                <a ref={contactLink} href={`tel:${contact.value.phone}`}>{contact.value.phone}</a>
+              ) : "未填写"}
             </p>
-            <button className="button secondary" type="button" onClick={hideContact}>
-              收起联系人
-            </button>
-            <p className="field-help">1 分钟后自动收起。</p>
-          </>
-        ) : (
-          <>
-            <label>
-              查看用途{" "}
-              <span className="required-mark" aria-hidden="true">
-                *
-              </span>{" "}
-              <select
-                value={contactPurpose}
-                onChange={(event) => setContactPurpose(event.target.value)}
-                disabled={contactLoading}
-                required={true}
-                aria-required={true}
-              >
-                <option value="activity_coordination">活动联络</option>
-                <option value="onsite_verification">现场核对</option>
-              </select>
-            </label>
-            <button
-              className="button secondary"
-              type="button"
-              disabled={contactLoading}
-              onClick={() => void revealContact()}
-            >
-              {contactLoading ? "正在读取…" : "查看姓名与电话"}
-            </button>
-          </>
-        )}
-        {contactError && <p className="inline-message error">{contactError}</p>}
-      </section>
-      <section className="panel">
-        <h3>报名问卷答卷</h3>
-        {canRevealContact === false ? (
-          <p className="field-help">查看原始答卷需要活动运营权限。</p>
-        ) : canRevealContact === null ? (
-          <p className="field-help">正在确认答卷查看权限…</p>
-        ) : answers ? (
-          <>
-            {answers.items.length === 0 ? (
-              <p className="field-help">这笔报名没有问卷答卷。</p>
-            ) : (
-              <dl className="identity-list">
-                {answers.items.map((item) => {
-                  const labels = new Map(item.options.map((option) => [option.code, option.label]));
-                  return (
-                    <div key={item.field_id}>
-                      <dt>
-                        {item.field_label}
-                        {item.required ? " *" : ""}
-                      </dt>
-                      <dd>
-                        {item.answer_values.length
-                          ? item.answer_values
-                              .map((answer) => labels.get(answer) || answer)
-                              .join("、")
-                          : "未填写"}
-                      </dd>
-                    </div>
-                  );
-                })}
-              </dl>
-            )}
-            <button className="button secondary" type="button" onClick={hideAnswers}>
-              收起答卷
-            </button>
             <p className="field-help">1 分钟后或切出页面时自动收起。</p>
-          </>
-        ) : (
-          <>
-            <label>
-              查看用途{" "}
-              <span className="required-mark" aria-hidden="true">
-                *
-              </span>{" "}
-              <select
-                value={answerPurpose}
-                onChange={(event) => setAnswerPurpose(event.target.value)}
-                disabled={answerLoading}
-                required={true}
-                aria-required={true}
-              >
-                <option value="activity_coordination">活动联络</option>
-                <option value="event_followup">活动回访</option>
-              </select>
-            </label>
-            <button
-              className="button secondary"
-              type="button"
-              disabled={answerLoading}
-              onClick={() => void revealAnswers()}
-            >
-              {answerLoading ? "正在读取…" : "查看本笔答卷"}
-            </button>
-          </>
+          </div>
         )}
-        {answerError && <p className="inline-message error">{answerError}</p>}
+        {contact.status === "loading" && (
+          <div role="status"><Loading text="正在读取联系人…" /></div>
+        )}
+        {contact.status === "error" && (
+          <div role="alert"><Alert theme="error" message={contact.message} /></div>
+        )}
       </section>
-      <details className="panel technical-details">
-        <summary>查看记录编号</summary>
-        <dl className="identity-list">
+      <section className="panel registration-private-panel">
+        <h3>报名问卷答卷</h3>
+        {canRevealPrivate ? (
+          <Button tag="button" type="button" variant="outline" onClick={() => {
+            hideContact();
+            setAnswerTarget({
+              registrationId: detail.id,
+              instanceId: detail.instance_id,
+              sessionId: detail.session_id,
+              name: detail.contact_name,
+              phone: detail.contact_phone,
+              title: detail.instance_title,
+            });
+          }}>
+            查看本笔答卷
+          </Button>
+        ) : (
+          <p className="field-help">查看原始答卷需要活动运营权限。</p>
+        )}
+      </section>
+      <section className="panel technical-details registration-private-panel">
+        <Button tag="button" type="button" variant="text" aria-expanded={technicalDetails}
+          aria-controls="registration-record-identifiers" onClick={() => setTechnicalDetails(!technicalDetails)}>
+          查看记录编号
+        </Button>
+        <dl id="registration-record-identifiers" className="identity-list" hidden={!technicalDetails}>
           <div>
             <dt>报名记录</dt>
             <dd>{detail.id}</dd>
@@ -389,7 +376,10 @@ export default function RegistrationDetailPage() {
             </div>
           )}
         </dl>
-      </details>
+      </section>
+      {answerTarget && (
+        <RegistrationAnswerDrawer target={answerTarget} onClose={() => setAnswerTarget(null)} />
+      )}
     </div>
   );
 }

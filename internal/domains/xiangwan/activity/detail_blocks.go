@@ -11,14 +11,17 @@ import (
 type DetailBlockType string
 
 const (
+	DetailBlockTypeTitle DetailBlockType = "title"
 	DetailBlockTypeText  DetailBlockType = "text"
 	DetailBlockTypeImage DetailBlockType = "image"
+	DetailBlockTypeLink  DetailBlockType = "link"
 )
 
 const (
 	// MaxInstanceDetailBlocks caps the per-Instance content blocks so one
 	// public detail page stays bounded.
 	MaxInstanceDetailBlocks    = 20
+	MaxDetailBlockImages       = 20
 	maxDetailBlockTitleRunes   = 120
 	maxDetailBlockBodyRunes    = 4000
 	maxDetailBlockCaptionRunes = 200
@@ -33,33 +36,62 @@ var detailBlockCoverPathPattern = regexp.MustCompile(
 	`^/api/v1/xiangwan/covers/[0-9a-f]{32}\.(jpg|png|webp)$`,
 )
 
-// DetailBlock is one public content block of an Instance detail page. Text
-// blocks carry exactly {type,title,body}; image blocks carry exactly
-// {type,url,caption} with caption possibly empty. MarshalJSON emits only the
-// keys of the block's own type so the wire contract never sprouts empty
-// foreign fields.
+var detailBlockEncodedControlPattern = regexp.MustCompile(`(?i)%(00|0a|0d)`)
+
+// DetailBlock is an ordered title, text, image group or HTTPS link. The old
+// combined text and single-image shapes remain readable; new editors use
+// independent title/text blocks and Images. No historical backfill is needed.
+type DetailBlockImage struct {
+	URL     string `json:"url"`
+	Caption string `json:"caption,omitempty"`
+}
+
 type DetailBlock struct {
-	Type    DetailBlockType `json:"type"`
-	Title   string          `json:"title,omitempty"`
-	Body    string          `json:"body,omitempty"`
-	URL     string          `json:"url,omitempty"`
-	Caption string          `json:"caption,omitempty"`
+	Type    DetailBlockType    `json:"type"`
+	Title   string             `json:"title,omitempty"`
+	Body    string             `json:"body,omitempty"`
+	URL     string             `json:"url,omitempty"`
+	Caption string             `json:"caption,omitempty"`
+	Images  []DetailBlockImage `json:"images,omitempty"`
 }
 
 func (block DetailBlock) MarshalJSON() ([]byte, error) {
 	switch block.Type {
+	case DetailBlockTypeTitle:
+		return json.Marshal(struct {
+			Type  DetailBlockType `json:"type"`
+			Title string          `json:"title"`
+		}{block.Type, block.Title})
 	case DetailBlockTypeText:
+		if block.Title == "" {
+			return json.Marshal(struct {
+				Type DetailBlockType `json:"type"`
+				Body string          `json:"body"`
+			}{block.Type, block.Body})
+		}
 		return json.Marshal(struct {
 			Type  DetailBlockType `json:"type"`
 			Title string          `json:"title"`
 			Body  string          `json:"body"`
 		}{Type: block.Type, Title: block.Title, Body: block.Body})
 	case DetailBlockTypeImage:
+		if block.Images != nil {
+			return json.Marshal(struct {
+				Type   DetailBlockType    `json:"type"`
+				Images []DetailBlockImage `json:"images"`
+			}{block.Type, block.Images})
+		}
 		return json.Marshal(struct {
 			Type    DetailBlockType `json:"type"`
 			URL     string          `json:"url"`
 			Caption string          `json:"caption"`
 		}{Type: block.Type, URL: block.URL, Caption: block.Caption})
+	case DetailBlockTypeLink:
+		return json.Marshal(struct {
+			Type  DetailBlockType `json:"type"`
+			Title string          `json:"title"`
+			URL   string          `json:"url"`
+		}{block.Type, block.Title, block.URL})
 	default:
 		return nil, fmt.Errorf("%w: unknown block type %q", ErrInvalidDetailBlocks, block.Type)
 	}
@@ -70,17 +102,38 @@ func (block DetailBlock) MarshalJSON() ([]byte, error) {
 // untrusted input.
 func ValidDetailBlock(block DetailBlock) bool {
 	switch block.Type {
+	case DetailBlockTypeTitle:
+		return validDetailBlockText(block.Title, maxDetailBlockTitleRunes) && block.Body == "" && block.URL == "" && block.Caption == "" && block.Images == nil
 	case DetailBlockTypeText:
-		return validDetailBlockText(block.Title, maxDetailBlockTitleRunes) &&
+		return validDetailBlockOptionalText(block.Title, maxDetailBlockTitleRunes) &&
 			validDetailBlockBody(block.Body) &&
-			block.URL == "" && block.Caption == ""
+			block.URL == "" && block.Caption == "" && block.Images == nil
 	case DetailBlockTypeImage:
+		if block.Images != nil {
+			if len(block.Images) == 0 || len(block.Images) > MaxDetailBlockImages || block.Title != "" || block.Body != "" || block.URL != "" || block.Caption != "" {
+				return false
+			}
+			for _, image := range block.Images {
+				if !ValidDetailBlockImageURL(image.URL) || !validDetailBlockOptionalText(image.Caption, maxDetailBlockCaptionRunes) {
+					return false
+				}
+			}
+			return true
+		}
 		return ValidDetailBlockImageURL(block.URL) &&
 			validDetailBlockOptionalText(block.Caption, maxDetailBlockCaptionRunes) &&
 			block.Title == "" && block.Body == ""
+	case DetailBlockTypeLink:
+		return validDetailBlockText(block.Title, maxDetailBlockTitleRunes) && ValidDetailBlockLinkURL(block.URL) && block.Body == "" && block.Caption == "" && block.Images == nil
 	default:
 		return false
 	}
+}
+
+// Links are displayed and explicitly copied, never fetched by the server.
+func ValidDetailBlockLinkURL(value string) bool {
+	return validHTTPSHeroURL(value) && !strings.ContainsAny(value, " \t\r\n") &&
+		!detailBlockEncodedControlPattern.MatchString(value)
 }
 
 // ValidDetailBlockImageURL accepts the public relative cover path the runtime
@@ -100,6 +153,13 @@ func NormalizeDetailBlocks(blocks []DetailBlock) ([]DetailBlock, error) {
 		block.Body = strings.TrimSpace(block.Body)
 		block.URL = strings.TrimSpace(block.URL)
 		block.Caption = strings.TrimSpace(block.Caption)
+		if block.Images != nil {
+			images := make([]DetailBlockImage, len(block.Images))
+			for index, image := range block.Images {
+				images[index] = DetailBlockImage{URL: strings.TrimSpace(image.URL), Caption: strings.TrimSpace(image.Caption)}
+			}
+			block.Images = images
+		}
 		if !ValidDetailBlock(block) {
 			return nil, ErrInvalidDetailBlocks
 		}

@@ -3,14 +3,44 @@ package xiangwanruntime
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/consumerprofile"
 	consumerprofilepostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/consumerprofile/postgres"
 	"github.com/wzyhn/xiangwanai/internal/pkg/contentsecurity"
+	wechatpkg "github.com/wzyhn/xiangwanai/internal/pkg/wechat"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
+
+func TestProfileModerationWorkerLogsOnlySafeFailureClassification(t *testing.T) {
+	core, entries := observer.New(zap.WarnLevel)
+	store := newFakeProfileModerationStore()
+	worker := &ProfileModerationWorker{
+		store: store, checker: &fakeProfileModerationChecker{err: &wechatpkg.APIError{Operation: "msg_sec_check", Code: 40013}},
+		tenantID: runtimeUUID(82), generationID: runtimeUUID(83), appID: testRuntimeAppID, now: time.Now, logger: zap.New(core),
+	}
+	if _, err := worker.processNext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	logged := entries.All()
+	if len(logged) != 1 || logged[0].ContextMap()["reason"] != "provider_unavailable" || logged[0].ContextMap()["provider_code"] != int64(40013) {
+		t.Fatalf("missing safe provider diagnosis: %+v", logged)
+	}
+	entries.TakeAll()
+	worker.checker = &fakeProfileModerationChecker{err: errors.New("private-content-secret-openid")}
+	if _, err := worker.processNext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries.All() {
+		if len(entry.Context) != 2 || strings.Contains(entry.Message, "private") {
+			t.Fatal("raw provider failure leaked")
+		}
+	}
+}
 
 func TestProfileModerationWorkerPublishesOnlyDurableProviderPass(t *testing.T) {
 	t.Parallel()

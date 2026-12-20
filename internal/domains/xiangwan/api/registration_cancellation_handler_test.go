@@ -252,6 +252,7 @@ func TestRegistrationCancellationHandlerMapsSafeFailures(t *testing.T) {
 		wantStatus int
 	}{
 		{name: "missing", err: registrationpostgres.ErrRegistrationCancellationNotFound, wantStatus: http.StatusNotFound},
+		{name: "retired generation", err: registrationpostgres.ErrRegistrationGenerationInactive, wantStatus: http.StatusServiceUnavailable},
 		{name: "wrong owner", err: registrationpostgres.ErrRegistrationCancellationForbidden, wantStatus: http.StatusNotFound},
 		{name: "policy missing", err: registrationpostgres.ErrRegistrationCancellationPolicyMissing, wantStatus: http.StatusConflict},
 		{name: "coupon policy missing", err: registrationpostgres.ErrRegistrationCouponPolicyMissing, wantStatus: http.StatusConflict},

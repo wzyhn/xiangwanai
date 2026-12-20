@@ -13,8 +13,8 @@ const {
 
 test("avatar url joins only the avatars prefix onto a valid api base", () => {
   assert.equal(
-    joinAvatarUrl("https://api.weconq.cn/", "/api/v1/xiangwan/avatars/a1-b2.png"),
-    "https://api.weconq.cn/api/v1/xiangwan/avatars/a1-b2.png",
+    joinAvatarUrl("https://api.xiangwanai.cn/", "/api/v1/xiangwan/avatars/a1-b2.png"),
+    "https://api.xiangwanai.cn/api/v1/xiangwan/avatars/a1-b2.png",
   );
   assert.equal(
     joinAvatarUrl("http://127.0.0.1:8082", "/api/v1/xiangwan/avatars/a1.png"),
@@ -26,14 +26,17 @@ test("avatar url joins only the avatars prefix onto a valid api base", () => {
     "absolute https urls (e.g. WeChat CDN) pass through untouched",
   );
   assert.equal(
-    joinAvatarUrl("https://api.weconq.cn", "https://api.weconq.cn/api/v1/xiangwan/avatars/a1.png"),
-    "https://api.weconq.cn/api/v1/xiangwan/avatars/a1.png",
+    joinAvatarUrl(
+      "https://api.xiangwanai.cn",
+      "https://api.xiangwanai.cn/api/v1/xiangwan/avatars/a1.png",
+    ),
+    "https://api.xiangwanai.cn/api/v1/xiangwan/avatars/a1.png",
     "same-origin absolute avatar urls also pass through untouched",
   );
 });
 
 test("avatar url rejects other paths, traversal and unusable bases", () => {
-  const base = "https://api.weconq.cn";
+  const base = "https://api.xiangwanai.cn";
   assert.equal(joinAvatarUrl(base, ""), "");
   assert.equal(joinAvatarUrl(base, "   "), "");
   assert.equal(joinAvatarUrl(base, "/api/v1/xiangwan/private/a"), "");
@@ -46,7 +49,7 @@ test("avatar url rejects other paths, traversal and unusable bases", () => {
 });
 
 test("avatar url shares the public media whitelist for relative paths", () => {
-  const base = "https://api.weconq.cn";
+  const base = "https://api.xiangwanai.cn";
   assert.equal(
     joinAvatarUrl(base, "/api/v1/xiangwan/media/a/b/c"),
     `${base}/api/v1/xiangwan/media/a/b/c`,
@@ -86,14 +89,14 @@ test("profile projection normalizes nickname, joins avatar and keeps the etag", 
       avatar_url: "/api/v1/xiangwan/avatars/a.png",
       principal_profile_etag: "etag-7",
     },
-    "https://api.weconq.cn",
+    "https://api.xiangwanai.cn",
   );
   assert.deepEqual(profile, {
     nickname: "小林",
-    avatarUrl: "https://api.weconq.cn/api/v1/xiangwan/avatars/a.png",
+    avatarUrl: "https://api.xiangwanai.cn/api/v1/xiangwan/avatars/a.png",
     etag: "etag-7",
   });
-  assert.deepEqual(projectMyProfile({}, "https://api.weconq.cn"), {
+  assert.deepEqual(projectMyProfile({}, "https://api.xiangwanai.cn"), {
     nickname: "",
     avatarUrl: "",
     etag: "",
@@ -108,12 +111,12 @@ test("profile projection normalizes nickname, joins avatar and keeps the etag", 
           principalProfileETag: "camel-etag",
         },
       },
-      "https://api.weconq.cn",
+      "https://api.xiangwanai.cn",
     ),
     {
       nickname: "新用户",
       avatarUrl:
-        "https://api.weconq.cn/api/v1/xiangwan/avatars/legacy/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002",
+        "https://api.xiangwanai.cn/api/v1/xiangwan/avatars/legacy/00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002",
       etag: "camel-etag",
     },
   );

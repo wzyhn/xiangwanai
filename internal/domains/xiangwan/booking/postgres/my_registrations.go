@@ -36,7 +36,8 @@ type DB interface {
 }
 
 type Repository struct {
-	db queryExecutor
+	registrationSettings bool
+	db                   queryExecutor
 }
 
 func NewRepository(db DB) *Repository {
@@ -95,6 +96,7 @@ const myRegistrationProjection = `
     session_status,
     session_start_at,
     session_end_at,
+    registration_end_at,
     delivery_mode,
     area_code,
     venue_name,
@@ -166,6 +168,7 @@ WITH facts AS (
         activity_session.status AS session_status,
         activity_session.session_start_at,
         activity_session.session_end_at,
+        activity_session.registration_end_at,
         activity_session.delivery_mode,
         activity_session.area_code,
         activity_session.venue_name,
@@ -353,7 +356,8 @@ SELECT`
 
 const myRegistrationsQueryFilter = `
 FROM ranked
-WHERE ($4 = 'all' OR view_state = $4)
+WHERE ($4 = 'all' OR view_state = $4
+    OR ($4 = 'cancelled_any' AND view_state IN ('cancelled', 'refund_processing', 'refunded')))
 `
 
 const myRegistrationsOrder = `
@@ -469,6 +473,7 @@ func scanMyRegistrationItem(
 	var cancellationReason sql.NullString
 	var sessionStartAt sql.NullTime
 	var sessionEndAt sql.NullTime
+	var registrationEndAt sql.NullTime
 	var deliveryMode sql.NullString
 	var area sql.NullString
 	var venueName sql.NullString
@@ -534,6 +539,7 @@ func scanMyRegistrationItem(
 		&facts.Session.Status,
 		&sessionStartAt,
 		&sessionEndAt,
+		&registrationEndAt,
 		&deliveryMode,
 		&area,
 		&venueName,
@@ -592,6 +598,7 @@ func scanMyRegistrationItem(
 	facts.Session.InstanceID = facts.Registration.InstanceID
 	facts.Session.SessionStartAt = nullTimePointer(sessionStartAt)
 	facts.Session.SessionEndAt = nullTimePointer(sessionEndAt)
+	facts.Session.RegistrationEndAt = nullTimePointer(registrationEndAt)
 	facts.Session.DeliveryMode = nullDeliveryModePointer(deliveryMode)
 	facts.Session.Area = nullAreaPointer(area)
 	facts.Session.VenueName = nullStringPointer(venueName)
@@ -919,7 +926,7 @@ func normalizeMyRegistrationsFilter(
 	if filter.State == "" {
 		filter.State = booking.MyRegistrationStateAll
 	}
-	if !booking.ValidMyRegistrationState(filter.State) {
+	if !booking.ValidMyRegistrationFilterState(filter.State) {
 		return booking.MyRegistrationFilter{},
 			nil,
 			ErrInvalidMyRegistrationsFilter
@@ -1017,15 +1024,14 @@ func decodeMyRegistrationsCursor(
 	if cursor.Version != 1 ||
 		cursor.TenantID == uuid.Nil ||
 		cursor.PrincipalID == uuid.Nil ||
-		!booking.ValidMyRegistrationState(cursor.FilterState) ||
+		!booking.ValidMyRegistrationFilterState(cursor.FilterState) ||
 		!booking.ValidMyRegistrationState(cursor.ItemState) ||
 		cursor.ItemState == booking.MyRegistrationStateAll ||
 		cursor.AsOf.IsZero() ||
 		cursor.SortRank != booking.MyRegistrationStateSortRank(cursor.ItemState) ||
 		cursor.SortAt.IsZero() ||
 		cursor.RegistrationID == uuid.Nil ||
-		(cursor.FilterState != booking.MyRegistrationStateAll &&
-			cursor.FilterState != cursor.ItemState) {
+		!booking.MyRegistrationMatchesFilter(cursor.FilterState, cursor.ItemState) {
 		return decodedMyRegistrationsCursor{}, fmt.Errorf(
 			"%w: invalid fields",
 			ErrInvalidMyRegistrationsCursor,
@@ -1106,3 +1112,5 @@ func nullAreaPointer(value sql.NullString) *activity.AreaCode {
 	result := activity.AreaCode(value.String)
 	return &result
 }
+
+func (r *Repository) EnableRegistrationSettings() { r.registrationSettings = true }

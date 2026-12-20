@@ -5,12 +5,13 @@ const { syncTabBar } = require("../../utils/tab-bar");
 const { isXiangwanProfile, projectProfileBadge } = require("../../features/profile/model");
 const { xiangwanApi } = require("../../services/xiangwan-api");
 const { getUserMessage } = require("../../utils/errors");
+const { readOwner, sameOwner } = require("../../utils/owned-list");
 
 const PROFILE_ROUTE = "/pages/my-profile/index";
 
 const FEATURE_ROUTES = Object.freeze({
   registrations: "/pages/my-registrations/index",
-  orders: "/pages/my-orders/index",
+  orders: "/pages/my-registrations/index",
   coupons: "/pages/my-coupons/index",
   favorites: "/pages/my-favorites/index",
   benefits: "/pages/my-benefits/index",
@@ -26,32 +27,32 @@ const FEATURES = Object.freeze([
     displayDescription: "查看进行中、已结束与已取消的活动",
   },
   {
-    key: "orders",
-    icon: "order",
-    title: "我的订单",
-    description: "查看价格、支付与退款进度",
-  },
-  {
-    key: "coupons",
-    icon: "coupon",
-    title: "我的优惠券",
-    description: "查看可用、锁定、已用和已调整的优惠权益",
-  },
-  {
     key: "favorites",
     icon: "heart",
+    iconColor: "#10233f",
+    tone: "rose",
     title: "我的收藏",
     displayTitle: "我的想去",
     description: "查看收藏的活动系列与当前公开场次",
     displayDescription: "收藏的活动都在这里",
   },
   {
+    key: "coupons",
+    icon: "coupon",
+    iconColor: "#10233f",
+    tone: "gold",
+    title: "我的优惠券",
+    description: "查看活动优惠与使用记录",
+  },
+  {
     key: "benefits",
     icon: "usergroup",
+    iconColor: "#10233f",
+    tone: "violet",
     title: "身份与贡献",
     displayTitle: "我的权益",
     description: "查看公开身份、参与经历与社区贡献",
-    displayDescription: "查看社区身份与贡献记录",
+    displayDescription: "主持贡献与社区身份",
   },
 ]);
 
@@ -109,6 +110,7 @@ function createMyPageDefinition(api = xiangwanApi) {
       loading: true,
       bookingStatusLoading: false,
       bookingStatusError: false,
+      pendingPaymentCount: 0,
       errorMessage: "",
       profileBadge: projectProfileBadge(null),
     },
@@ -125,9 +127,12 @@ function createMyPageDefinition(api = xiangwanApi) {
       const app = resolveApp();
       this.setData({
         loading: true,
+        authenticated: false,
+        profileBadge: projectProfileBadge(null),
         errorMessage: "",
         bookingStatus: BOOKING_STATUS,
         bookingStatusError: false,
+        pendingPaymentCount: 0,
       });
       Promise.resolve((app && app.runtimeReady) || null)
         .then(() => {
@@ -156,17 +161,19 @@ function createMyPageDefinition(api = xiangwanApi) {
 
     // 优先渲染 globalData.profile;缺失(或仍是平台 auth 形状)则静默补拉
     presentProfile(app, expectedVersion = this._showVersion) {
+      const owner = readOwner(app);
+      this._hubOwner = owner;
       this.setData({ profileBadge: readProfileBadge(app) });
 
       if (!app || typeof app.refreshXiangwanProfile !== "function") return;
       Promise.resolve()
         .then(() => app.refreshXiangwanProfile())
         .then(() => {
-          if (!this._active || expectedVersion !== this._showVersion) return;
+          if (!this.isCurrentOwner(app, owner, expectedVersion)) return;
           this.setData({ profileBadge: readProfileBadge(app) });
         })
         .catch((error) => {
-          if (!this._active || expectedVersion !== this._showVersion) return;
+          if (!this.isCurrentOwner(app, owner, expectedVersion)) return;
           this.setData({ errorMessage: getUserMessage(error, "资料同步失败，请稍后重试") });
         });
     },
@@ -218,9 +225,11 @@ function createMyPageDefinition(api = xiangwanApi) {
       const items = [];
       const seen = new Set();
       const cursors = new Set();
+      const app = resolveApp();
+      const owner = readOwner(app);
+      this._hubOwner = owner;
       const isCurrent = () =>
-        this._active &&
-        expectedVersion === this._showVersion &&
+        this.isCurrentOwner(app, owner, expectedVersion) &&
         requestVersion === this._bookingRequestVersion;
       let cursor = "";
       try {
@@ -240,6 +249,7 @@ function createMyPageDefinition(api = xiangwanApi) {
           if (!nextCursor) {
             this.setData({
               bookingStatus: projectBookingStatus(items),
+              pendingPaymentCount: items.filter((item) => item.state === "pending_payment").length,
               bookingStatusLoading: false,
             });
             return;
@@ -256,6 +266,7 @@ function createMyPageDefinition(api = xiangwanApi) {
             bookingStatusLoading: false,
             bookingStatusError: true,
             bookingStatus: BOOKING_STATUS,
+            pendingPaymentCount: 0,
           });
         }
       }
@@ -265,13 +276,31 @@ function createMyPageDefinition(api = xiangwanApi) {
       if (this.data.authenticated && !this.data.bookingStatusLoading) void this.loadBookingStatus();
     },
 
+    isCurrentOwner(app, owner, expectedVersion) {
+      if (!this._active || expectedVersion !== this._showVersion) return false;
+      if (owner && sameOwner(owner, readOwner(app))) return true;
+      if (this._hubOwner === owner) {
+        this.setData({
+          authenticated: false,
+          needsLogin: true,
+          profileBadge: projectProfileBadge(null),
+          bookingStatus: BOOKING_STATUS,
+          pendingPaymentCount: 0,
+          bookingStatusLoading: false,
+          errorMessage: "登录状态已变化，请重新加载当前账号的资料",
+        });
+      }
+      return false;
+    },
+
     openBookingStatus(event) {
       if (!this.data.authenticated || typeof wx === "undefined") return;
       const state = {
         pending: "registered",
         completed: "ended",
-        cancelled: "cancelled",
+        cancelled: "cancelled_any",
         all: "all",
+        pending_payment: "pending_payment",
       }[event.currentTarget.dataset.key];
       if (state && typeof wx.navigateTo === "function")
         wx.navigateTo({ url: `${FEATURE_ROUTES.registrations}?state=${state}` });
@@ -281,12 +310,6 @@ function createMyPageDefinition(api = xiangwanApi) {
       if (!this.data.authenticated) return;
       if (typeof wx === "undefined" || typeof wx.navigateTo !== "function") return;
       wx.navigateTo({ url: PROFILE_ROUTE });
-    },
-
-    openPoliciesPage() {
-      if (typeof wx !== "undefined" && typeof wx.navigateTo === "function") {
-        wx.navigateTo({ url: "/pages/policies/index" });
-      }
     },
 
     onAvatarError(event) {

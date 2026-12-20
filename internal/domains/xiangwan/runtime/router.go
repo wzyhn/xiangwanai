@@ -22,11 +22,14 @@ type RouterDependencies struct {
 	GenerationID              uuid.UUID
 	TrustedProxies            []string
 	GenerationGate            GenerationGate
+	ManagedPolicyBoundary     gin.HandlerFunc
+	ManagedSchemaReady        func(context.Context) error
 	PublicHome                *xiangwanapi.PublicHomeHandler
 	PublicPastActivities      *xiangwanapi.PublicPastActivitiesHandler
 	PublicSessions            *xiangwanapi.PublicSessionCollectionHandler
 	PublicSession             *xiangwanapi.PublicSessionDetailHandler
 	PublicReview              *xiangwanapi.PublicReviewHandler
+	PublicWorks               *xiangwanapi.PublicWorksHandler
 	PublicMedia               *xiangwanapi.PublicMediaHandler
 	PublicPeople              *xiangwanapi.PublicPeopleHandler
 	PublicPolicies            *xiangwanapi.PublicPoliciesHandler
@@ -37,9 +40,11 @@ type RouterDependencies struct {
 	RequirePrincipal          gin.HandlerFunc
 	Questionnaire             *xiangwanapi.SessionQuestionnaireHandler
 	CreateRegistration        *xiangwanapi.CreateRegistrationHandler
+	RegistrationPreview       *xiangwanapi.RegistrationPreviewHandler
 	WeChatPrepay              *xiangwanapi.WeChatPrepayHandler
 	WeChatPaymentQuery        *xiangwanapi.WeChatPaymentQueryHandler
 	WeChatPaymentNotification *xiangwanapi.WeChatPaymentNotificationHandler
+	WeChatRefundNotification  *xiangwanapi.WeChatRefundNotificationHandler
 	MyRegistrations           *xiangwanapi.MyRegistrationsHandler
 	MyRegistration            *xiangwanapi.MyRegistrationDetailHandler
 	RegistrationCancellation  *xiangwanapi.RegistrationCancellationHandler
@@ -126,19 +131,31 @@ func NewRouter(dependencies RouterDependencies) (*gin.Engine, error) {
 	// payments can converge to durable local facts.
 	providerRoutes := engine.Group("/api/v1/xiangwan")
 	dependencies.WeChatPaymentNotification.RegisterRoutes(providerRoutes)
+	if dependencies.WeChatRefundNotification != nil {
+		dependencies.WeChatRefundNotification.RegisterRoutes(providerRoutes)
+	}
 	loginRoutes := engine.Group("/api/v1")
 	loginRoutes.Use(
 		requireActiveGeneration(dependencies),
 		dependencies.WeChatLoginThrottle,
 	)
+	if dependencies.ManagedPolicyBoundary != nil {
+		loginRoutes.Use(dependencies.ManagedPolicyBoundary)
+	}
 	dependencies.WeChatLogin.RegisterRoutes(loginRoutes)
 	publicRoutes := engine.Group("/api/v1/xiangwan")
 	publicRoutes.Use(requireActiveGeneration(dependencies))
+	if dependencies.ManagedPolicyBoundary != nil {
+		publicRoutes.Use(dependencies.ManagedPolicyBoundary)
+	}
 	dependencies.PublicHome.RegisterRoutes(publicRoutes)
 	dependencies.PublicPastActivities.RegisterRoutes(publicRoutes)
 	dependencies.PublicSessions.RegisterRoutes(publicRoutes)
 	dependencies.PublicSession.RegisterRoutes(publicRoutes)
 	dependencies.PublicReview.RegisterRoutes(publicRoutes)
+	if dependencies.PublicWorks != nil {
+		dependencies.PublicWorks.RegisterRoutes(publicRoutes)
+	}
 	dependencies.PublicMedia.RegisterRoutes(publicRoutes)
 	dependencies.PublicPeople.RegisterRoutes(publicRoutes)
 	dependencies.PublicPolicies.RegisterRoutes(publicRoutes)
@@ -164,6 +181,9 @@ func NewRouter(dependencies RouterDependencies) (*gin.Engine, error) {
 	authenticatedRoutes.Use(dependencies.RequirePrincipal)
 	dependencies.Questionnaire.RegisterRoutes(authenticatedRoutes)
 	dependencies.CreateRegistration.RegisterRoutes(authenticatedRoutes)
+	if dependencies.RegistrationPreview != nil {
+		dependencies.RegistrationPreview.RegisterRoutes(authenticatedRoutes)
+	}
 	dependencies.WeChatPrepay.RegisterRoutes(authenticatedRoutes)
 	dependencies.WeChatPaymentQuery.RegisterRoutes(authenticatedRoutes)
 	dependencies.MyRegistrations.RegisterRoutes(authenticatedRoutes)
@@ -197,6 +217,12 @@ func readinessHandler(dependencies RouterDependencies) gin.HandlerFunc {
 		); err != nil {
 			writeServiceUnavailable(c)
 			return
+		}
+		if dependencies.ManagedSchemaReady != nil {
+			if err := dependencies.ManagedSchemaReady(ctx); err != nil {
+				writeServiceUnavailable(c)
+				return
+			}
 		}
 		response.OK(c, gin.H{"status": "ready"})
 	}

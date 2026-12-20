@@ -14,14 +14,63 @@ global.getApp =
 const {
   bindWeconqAuthPage,
   ensureWeconqSessionForPage,
+  handleWeconqLoginClose,
   handleWeconqLoginSuccess,
   promptCurrentPageWeconqLogin,
   promptWeconqLogin,
+  runWithWeconqAuth,
 } = require("./guard");
 const {
   getActiveWeconqAuthRuntime,
   setActiveWeconqAuthRuntime,
 } = require("mp-weconq-auth-runtime");
+
+for (const entry of ["page-action", "http-reauth"]) {
+  test(`${entry} stops an obsolete auth attempt without opening another popup`, async (t) => {
+    const savedRuntime = getActiveWeconqAuthRuntime();
+    const savedGetCurrentPages = global.getCurrentPages;
+    t.after(() => {
+      setActiveWeconqAuthRuntime(savedRuntime);
+      if (savedGetCurrentPages === undefined) delete global.getCurrentPages;
+      else global.getCurrentPages = savedGetCurrentPages;
+    });
+    setActiveWeconqAuthRuntime({
+      hasValidSession: () => false,
+      isDevLoginEnabled: () => false,
+      async ensureSession() {
+        throw Object.assign(new Error("authentication session changed"), {
+          code: "session_changed",
+          sessionChanged: true,
+          cancelled: true,
+        });
+      },
+    });
+    let popupCount = 0;
+    let actionCount = 0;
+    const page = {
+      data: {},
+      setData(next) {
+        if (next.showWeconqLoginPopup) popupCount++;
+        Object.assign(this.data, next);
+      },
+    };
+    global.getCurrentPages = () => [page];
+    bindWeconqAuthPage(page);
+    const pending =
+      entry === "page-action"
+        ? runWithWeconqAuth(page, () => {
+            actionCount++;
+          })
+        : promptCurrentPageWeconqLogin();
+    // Settle the old implementation's unexpected popup too, so the negative
+    // case reports a failed assertion instead of leaving a hanging promise.
+    await new Promise((resolve) => setImmediate(resolve));
+    if (page.__weconqLoginPrompt) handleWeconqLoginClose(page);
+    assert.equal(await pending, entry === "page-action" ? undefined : false);
+    assert.equal(actionCount, 0);
+    assert.equal(popupCount, 0);
+  });
+}
 
 test("bindWeconqAuthPage seeds login popup strings before the first prompt", () => {
   const page = {

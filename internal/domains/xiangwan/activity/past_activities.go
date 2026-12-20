@@ -27,6 +27,7 @@ type PastActivityItem struct {
 	SeriesID                         uuid.UUID
 	SeriesTitle                      string
 	SuccessfulPublishedInstanceCount int
+	CompletedInstanceCount           int
 	HistoricalRegistrationCount      int64
 	InstanceID                       uuid.UUID
 	InstanceTitle                    string
@@ -64,17 +65,7 @@ var (
 )
 
 func ValidPastActivityType(value ActivityType) bool {
-	switch value {
-	case ActivityTypeAll,
-		ActivityTypeAIRoundtable,
-		ActivityTypeSpecialEvent,
-		ActivityTypeCourse,
-		ActivityTypeCompetition,
-		ActivityTypeCustom:
-		return true
-	default:
-		return false
-	}
+	return value == ActivityTypeAll || ValidActivityType(value)
 }
 
 func ValidatePastActivityItem(value PastActivityItem) error {
@@ -88,6 +79,7 @@ func ValidatePastActivityItem(value PastActivityItem) error {
 		!ValidPastActivityType(value.ActivityType) ||
 		value.ActivityType == ActivityTypeAll ||
 		value.SuccessfulPublishedInstanceCount < 1 ||
+		value.CompletedInstanceCount < 1 ||
 		value.HistoricalRegistrationCount < 0 ||
 		value.PublicationVersion < 1 || value.PublishedAt.IsZero() ||
 		value.CompletedAt.IsZero() || value.PublishedAt.After(value.CompletedAt) {

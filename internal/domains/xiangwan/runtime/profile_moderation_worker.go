@@ -12,6 +12,7 @@ import (
 	"github.com/wzyhn/xiangwanai/internal/pkg/contentsecurity"
 	wechatpkg "github.com/wzyhn/xiangwanai/internal/pkg/wechat"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 const (
@@ -58,6 +59,7 @@ type ProfileModerationWorker struct {
 	appID          string
 	now            func() time.Time
 	pollInterval   time.Duration
+	logger         *zap.Logger
 }
 
 func NewProfileModerationWorker(
@@ -72,7 +74,7 @@ func NewProfileModerationWorker(
 		return nil, err
 	}
 	checker := contentsecurity.NewWechatChecker(
-		wechatpkg.NewMiniApp(),
+		wechatpkg.NewMiniAppWithStableAccessToken(),
 		config.AppID,
 		config.AppSecret,
 	)
@@ -91,6 +93,7 @@ func NewProfileModerationWorker(
 		appID:          config.AppID,
 		now:            time.Now,
 		pollInterval:   ProfileModerationWorkerPollInterval,
+		logger:         zap.L(),
 	}, nil
 }
 
@@ -219,6 +222,9 @@ func (worker *ProfileModerationWorker) processNext(
 	) {
 		return true, identityErr
 	}
+	if identityErr != nil {
+		worker.logModerationFailure("identity_unavailable", task.Attempt, nil)
+	}
 	if identityErr == nil {
 		providerContext, cancel := context.WithTimeout(
 			ctx,
@@ -244,12 +250,14 @@ func (worker *ProfileModerationWorker) processNext(
 			if providerOutcomeErr == nil {
 				outcome = providerOutcome
 			} else {
+				worker.logModerationFailure("invalid_verdict", task.Attempt, nil)
 				outcome, outcomeErr =
 					consumerprofile.NewUnavailableModerationOutcome(
 						providerObservedAt,
 					)
 			}
 		} else {
+			worker.logModerationFailure("provider_unavailable", task.Attempt, checkErr)
 			outcome, outcomeErr =
 				consumerprofile.NewUnavailableModerationOutcome(
 					providerObservedAt,
@@ -270,6 +278,18 @@ func (worker *ProfileModerationWorker) processNext(
 		return true, nil
 	}
 	return true, err
+}
+
+func (worker *ProfileModerationWorker) logModerationFailure(reason string, attempt int, err error) {
+	if worker.logger == nil {
+		return
+	}
+	fields := []zap.Field{zap.String("reason", reason), zap.Int("attempt", attempt)}
+	if code, ok := wechatpkg.APIErrorCode(err); ok {
+		fields = append(fields, zap.Int("provider_code", code))
+	}
+	// Never log raw errors, content, provider identity or credentials.
+	worker.logger.Warn("xiangwan profile moderation deferred", fields...)
 }
 
 func (worker *ProfileModerationWorker) Close() error {

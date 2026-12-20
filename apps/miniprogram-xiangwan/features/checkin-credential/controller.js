@@ -21,27 +21,55 @@ function resolveApp() {
   }
 }
 
-function defaultRenderQr(page, token, onComplete) {
+function defaultRenderQr(page, token, onComplete, isCurrent, onFailure) {
+  const canRender = () =>
+    (!page || page._active !== false) && (typeof isCurrent !== "function" || isCurrent());
+  const fail = () => {
+    if (canRender() && typeof onFailure === "function") onFailure();
+  };
   if (typeof wx !== "undefined" && typeof wx.createSelectorQuery === "function") {
     const query = wx.createSelectorQuery().in(page);
     query
       .select("#checkin-qr")
       .fields({ node: true, size: true })
       .exec((result) => {
-        const canvas = result && result[0] && result[0].node;
-        if (!canvas || typeof canvas.getContext !== "function") {
-          defaultRenderQrLegacy(page, token, onComplete);
-          return;
+        let matrix;
+        try {
+          if (!canRender()) return;
+          const canvas = result && result[0] && result[0].node;
+          if (!canvas || typeof canvas.getContext !== "function") {
+            defaultRenderQrLegacy(page, token, onComplete);
+            return;
+          }
+          const resized = canvas.width !== QR_CANVAS_SIZE || canvas.height !== QR_CANVAS_SIZE;
+          if (canvas.width !== QR_CANVAS_SIZE) canvas.width = QR_CANVAS_SIZE;
+          if (canvas.height !== QR_CANVAS_SIZE) canvas.height = QR_CANVAS_SIZE;
+          const context = canvas.getContext("2d");
+          matrix = createQrMatrix(token);
+          const draw = () => {
+            try {
+              if (!canRender()) return;
+              drawQrMatrix(context, matrix, QR_CANVAS_SIZE);
+              if (typeof onComplete === "function") onComplete();
+            } catch (_error) {
+              fail();
+            } finally {
+              matrix.modules.length = 0;
+            }
+          };
+          // Commit size changes before drawing. Avoid clearing an already sized canvas.
+          if (resized && typeof wx.nextTick === "function") wx.nextTick(draw);
+          else draw();
+        } catch (_error) {
+          if (matrix) matrix.modules.length = 0;
+          fail();
+        } finally {
+          token = "";
         }
-        canvas.width = QR_CANVAS_SIZE;
-        canvas.height = QR_CANVAS_SIZE;
-        const context = canvas.getContext("2d");
-        drawQrMatrix(context, createQrMatrix(token), QR_CANVAS_SIZE);
-        if (typeof onComplete === "function") onComplete();
       });
     return;
   }
-  defaultRenderQrLegacy(page, token, onComplete);
+  if (canRender()) defaultRenderQrLegacy(page, token, onComplete);
 }
 
 function defaultRenderQrLegacy(page, token, onComplete) {
@@ -64,11 +92,15 @@ function defaultClearQr(page) {
         .select("#checkin-qr")
         .fields({ node: true })
         .exec((result) => {
-          const canvas = result && result[0] && result[0].node;
-          const context =
-            canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
-          if (context && typeof context.clearRect === "function")
-            context.clearRect(0, 0, QR_CANVAS_SIZE, QR_CANVAS_SIZE);
+          try {
+            const canvas = result && result[0] && result[0].node;
+            const context =
+              canvas && typeof canvas.getContext === "function" ? canvas.getContext("2d") : null;
+            if (context && typeof context.clearRect === "function")
+              context.clearRect(0, 0, QR_CANVAS_SIZE, QR_CANVAS_SIZE);
+          } catch (_error) {
+            // The page has already cleared its reactive credential state.
+          }
         });
       return;
     } catch (_error) {
@@ -370,22 +402,29 @@ function createCheckinCredentialPageDefinition(api = xiangwanApi, dependencies =
 
     _renderCredentialQr(token, generation) {
       if (!this._isCurrent(generation) || !token) return;
-      try {
-        renderQr(this, token, () => {
-          if (this._isCurrent(generation) && this.data.hasCredential) {
-            this.setData({ qrReady: true });
-          }
+      const isCurrent = () => this._isCurrent(generation) && this.data.hasCredential;
+      const showBackup = () => {
+        if (!isCurrent()) return;
+        this.setData({
+          qrReady: false,
+          qrDrawFailed: true,
+          noticeMessage: "二维码未能绘制，请向工作人员出示下方备份码。",
         });
-        token = "";
+      };
+      try {
+        renderQr(
+          this,
+          token,
+          () => {
+            if (isCurrent()) this.setData({ qrReady: true });
+          },
+          isCurrent,
+          showBackup,
+        );
       } catch (_error) {
+        showBackup();
+      } finally {
         token = "";
-        if (this._isCurrent(generation)) {
-          this.setData({
-            qrReady: false,
-            qrDrawFailed: true,
-            noticeMessage: "二维码未能绘制，请向工作人员出示下方备份码。",
-          });
-        }
       }
     },
 

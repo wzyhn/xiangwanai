@@ -74,3 +74,33 @@ test("write ambiguity includes transport, invalid-envelope and server failures",
   assert.equal(isUnknownWriteResult({ statusCode: 409 }), false);
   assert.equal(isUnknownWriteResult(null), false);
 });
+
+test("connection failures distinguish configuration, TLS and timeout without exposing diagnostics", () => {
+  for (const [message, expected] of [
+    [
+      "request:fail url not in domain list https://private.example?token=fake",
+      "当前版本的服务连接尚未配置完成，请稍后重试或联系管理员",
+    ],
+    [
+      "uploadFile:fail ssl hand shake error fake credential",
+      "安全连接失败，请稍后重试或联系管理员",
+    ],
+    ["downloadFile:fail certificate verify failed", "安全连接失败，请稍后重试或联系管理员"],
+    ["request:fail timeout", "连接超时，请检查网络后重试"],
+    ["request:fail net::ERR_NAME_NOT_RESOLVED", "暂时无法连接服务，请检查网络后重试"],
+  ]) {
+    for (const error of [{ message }, { errMsg: message }]) {
+      assert.equal(getUserMessage(error), expected);
+      assert.equal(isUnknownWriteResult(error), true, "copy must not change write ambiguity");
+    }
+  }
+  assert.equal(
+    getUserMessage({ message: "request:fail timeout", userMessage: "请先完成当前操作" }),
+    "请先完成当前操作",
+  );
+  assert.equal(
+    getUserMessage({ statusCode: 401, message: "request:fail timeout" }),
+    "登录状态已失效，请重新登录",
+  );
+  assert.equal(getUserMessage({ message: "timeout" }, "加载失败，请重试"), "加载失败，请重试");
+});

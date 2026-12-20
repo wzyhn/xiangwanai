@@ -3,6 +3,7 @@
 package identitypostgres
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"context"
 	"database/sql"
 	"errors"
@@ -93,7 +94,7 @@ func (resolver *Resolver) Resolve(
 	if resolver == nil || resolver.tenantID == uuid.Nil ||
 		resolver.generationID == uuid.Nil ||
 		!validIdentityAppID(resolver.appID) || resolver.transactions == nil ||
-		!policyVersionPattern.MatchString(resolver.privacyPolicyVersion) ||
+		!policyVersionPattern.MatchString(activity.CurrentPolicyVersion(ctx, "privacy", resolver.privacyPolicyVersion)) ||
 		ctx == nil || occurredAt.IsZero() ||
 		identity.ValidateProviderIdentity(providerIdentity) != nil {
 		return identity.ResolvedPrincipal{}, ErrInvalidResolver
@@ -175,7 +176,7 @@ func (resolver *Resolver) resolveOnce(
 			exact.Principal.ID,
 			resolver.generationID,
 			resolver.appID,
-			resolver.privacyPolicyVersion,
+			activity.CurrentPolicyVersion(ctx, "privacy", resolver.privacyPolicyVersion),
 			occurredAt,
 		); err != nil {
 			return identity.ResolvedPrincipal{}, classifyIdentityWriteError(err)
@@ -238,7 +239,7 @@ func (resolver *Resolver) resolveOnce(
 		principal.ID,
 		resolver.generationID,
 		resolver.appID,
-		resolver.privacyPolicyVersion,
+		activity.CurrentPolicyVersion(ctx, "privacy", resolver.privacyPolicyVersion),
 		occurredAt,
 	); err != nil {
 		return identity.ResolvedPrincipal{}, classifyIdentityWriteError(err)

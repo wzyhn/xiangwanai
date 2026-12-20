@@ -30,6 +30,13 @@ func (repository *Repository) ReadSessionDetail(
 	if err != nil {
 		return activity.SessionDetail{}, fmt.Errorf("build xiangwan Session detail: %w", err)
 	}
+	if repository.registrationSettings {
+		settings, e := repository.ReadRegistrationSettings(ctx, tenantID, detail.InstanceID)
+		if e != nil {
+			return activity.SessionDetail{}, e
+		}
+		detail.RegistrationSettings = &settings
+	}
 	return detail, nil
 }
 
@@ -45,6 +52,7 @@ SELECT
     activity_series.is_recurring,
     COALESCE(activity_series.current_public_instance_id = activity_instance.id, FALSE),
     activity_series.successful_published_instance_count,
+    `+completedInstanceCountProjection+`,
     activity_series.historical_registration_count,
     activity_instance.id,
     activity_instance.title,
@@ -128,6 +136,7 @@ func scanSessionDetailFacts(row rowScanner) (activity.SessionDetailFacts, error)
 		&facts.SeriesIsRecurring,
 		&facts.CurrentPublicInstance,
 		&facts.SuccessfulPublishedInstanceCount,
+		&facts.CompletedInstanceCount,
 		&facts.HistoricalRegistrationCount,
 		&facts.InstanceID,
 		&facts.InstanceTitle,

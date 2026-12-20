@@ -44,6 +44,12 @@ func TestListPublishedInstanceReviewUsesCompletePublicationChain(
 		"approval.decision = 'approved'",
 		"instance.status IN ('completed', 'archived')",
 		"instance.version = relation.expected_target_version",
+		"instance.version - 1 = relation.expected_target_version",
+		"archive_receipt.action_code = 'instance.archive'",
+		"archive_receipt.tenant_id = relation.tenant_id",
+		"archive_receipt.target_id = instance.id",
+		"archive_receipt.details->'result_version' = to_jsonb(instance.version)",
+		"archive_receipt.occurred_at = instance.updated_at",
 		"relation.access_policy = 'public'",
 	} {
 		if !strings.Contains(capturedQuery, fragment) {
@@ -90,6 +96,12 @@ func TestListPublishedSessionResourcesRequiresConfirmedRegistration(
 	}
 	for _, fragment := range []string{
 		"session.version = relation.expected_target_version",
+		"session.version - 1 = relation.expected_target_version",
+		"archive_receipt.action_code = 'session.archive'",
+		"archive_receipt.target_type = 'session'",
+		"archive_receipt.target_id = session.id",
+		"archive_receipt.details->'result_version' = to_jsonb(session.version)",
+		"archive_receipt.occurred_at = session.updated_at",
 		"relation.access_policy = 'confirmed_registration'",
 		"registration.principal_id = $3",
 		"registration.participation_status = 'confirmed'",

@@ -45,7 +45,7 @@ func ValidatePublishedResource(value PublishedResource) error {
 		return ErrInvalidPublishedResource
 	}
 	switch value.Kind {
-	case RelationKindInstanceReview:
+	case RelationKindInstanceReview, RelationKindExcellentWork:
 		if value.SessionID != nil || value.AccessPolicy != AccessPolicyPublic {
 			return ErrInvalidPublishedResource
 		}

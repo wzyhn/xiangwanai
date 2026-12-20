@@ -97,13 +97,17 @@ func TestProjectMyRegistrationDetailAppliesAccessAndCancellationGates(
 			}
 			detail, err := ProjectMyRegistrationDetail(
 				MyRegistrationDetailFacts{
-					Item:    item,
-					Contact: validMyRegistrationContactFacts(),
+					Item:              item,
+					Contact:           validMyRegistrationContactFacts(),
+					GroupJoinImageURL: "/api/v1/xiangwan/covers/123456789abcdef0123456789abcdef0.png",
 				},
 				now,
 			)
 			if err != nil {
 				t.Fatalf("ProjectMyRegistrationDetail() error = %v", err)
+			}
+			if (detail.GroupJoinImageURL != "") != test.wantCredential {
+				t.Fatalf("group image disclosure = %q, access allowed=%t", detail.GroupJoinImageURL, test.wantCredential)
 			}
 			if detail.AccessDenial != test.wantDenial ||
 				detail.CheckinCredentialEligible != test.wantCredential ||

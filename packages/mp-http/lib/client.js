@@ -35,12 +35,16 @@ function defaultIsAuthRequiredError(error) {
 }
 
 function createClient(options = {}) {
+  const transport =
+    typeof options.transport === "function" ? options.transport : (request) => wx.request(request);
   const baseUrlGetter =
     typeof options.baseUrl === "function"
       ? options.baseUrl
       : () => String(options.baseUrl || "").trim();
   const tokenGetter =
     typeof options.token === "function" ? options.token : () => String(options.token || "").trim();
+  const sessionContextGetter =
+    typeof options.sessionContext === "function" ? options.sessionContext : null;
   const onAuthRequired =
     typeof options.onAuthRequired === "function" ? options.onAuthRequired : null;
   const isAuthRequiredError =
@@ -66,9 +70,25 @@ function createClient(options = {}) {
     if (!baseUrl) {
       return Promise.reject(createRequestError("missing api base url"));
     }
+    const explicitToken = String(requestOptions.token || "").trim();
+    const usesSession = authMode !== "none" && !explicitToken;
+    function readSession() {
+      const token = usesSession ? String(tokenGetter() || "").trim() : explicitToken;
+      const context = usesSession && sessionContextGetter ? sessionContextGetter() : null;
+      return { token, context: context ? { ...context } : null };
+    }
+    function sameSession(left, right) {
+      if (left.token !== right.token) return false;
+      const keys = new Set([
+        ...Object.keys(left.context || {}),
+        ...Object.keys(right.context || {}),
+      ]);
+      return [...keys].every((key) => left.context?.[key] === right.context?.[key]);
+    }
 
     const execute = (hasRetriedAuth) =>
       new Promise((resolve, reject) => {
+        const session = readSession();
         const header = { ...(requestOptions.header || {}) };
         const hasContentType = Object.keys(header).some(
           (key) => key.toLowerCase() === "content-type",
@@ -79,10 +99,7 @@ function createClient(options = {}) {
 
         // Anonymous requests must work before a session store exists. An
         // explicit token keeps a session probe bound to its intended owner.
-        const token =
-          authMode === "none"
-            ? ""
-            : String(requestOptions.token || "").trim() || String(tokenGetter() || "").trim();
+        const token = authMode === "none" ? "" : session.token;
         if (authMode === "none" || token) {
           Object.keys(header).forEach((key) => {
             if (key.toLowerCase() === "authorization") delete header[key];
@@ -98,13 +115,61 @@ function createClient(options = {}) {
         const requestId = String(header["X-Request-ID"] || "").trim() || generateRequestId();
         header["X-Request-ID"] = requestId;
 
-        wx.request({
+        function changedError() {
+          return createRequestError("authentication session changed", {
+            code: "session_changed",
+            sessionChanged: true,
+            cancelled: true,
+            silentOnError: true,
+            requestId,
+            url: `${baseUrl}${url}`,
+          });
+        }
+        function assertCurrent(afterRecovery = false) {
+          try {
+            if (trimTrailingSlash(baseUrlGetter()) !== baseUrl) throw changedError();
+            if (!usesSession) return;
+            const current = readSession();
+            if (!afterRecovery) {
+              if (!sameSession(session, current)) throw changedError();
+            } else if (session.token && !current.token) {
+              throw changedError();
+            } else if (sessionContextGetter && session.token && !sameSession(session, current)) {
+              // A recovery may renew A's credentials, but cannot turn A's
+              // pending command into B's. Unknown ownership cannot prove A.
+              if (
+                !session.context?.principalId ||
+                session.context.principalId !== current.context?.principalId
+              ) {
+                throw changedError();
+              }
+            }
+          } catch (_error) {
+            // Session getters can fail too. Never leak their details or leave
+            // a native wx callback waiting after the Promise executor returned.
+            throw changedError();
+          }
+        }
+        function rejectIfObsolete() {
+          try {
+            assertCurrent();
+            return false;
+          } catch (error) {
+            reject(error);
+            return true;
+          }
+        }
+
+        assertCurrent();
+
+        transport({
           url: `${baseUrl}${url}`,
           method: requestOptions.method || "GET",
           data: requestOptions.data,
           timeout: requestOptions.timeout || 15000,
           header,
           success(response) {
+            if (rejectIfObsolete()) return;
             const echoedRequestId = readHeader(response.header, "X-Request-ID") || requestId;
             // onResponseMeta fires for every HTTP response (success + error status).
             // Wrapped in try/catch so a buggy hook never breaks the request pipeline.
@@ -113,6 +178,7 @@ function createClient(options = {}) {
                 onResponseMeta({ headers: response.header || {}, statusCode: response.statusCode });
               } catch (_hookErr) {}
             }
+            if (rejectIfObsolete()) return;
             const body = response.data;
             // A transport-level 2xx is not a command receipt. The API emits an
             // integer code, including zero when data is omitted (e.g. confirm).
@@ -177,20 +243,34 @@ function createClient(options = {}) {
               // synchronous throws as well as rejected recovery promises so
               // the original request always settles with its own error.
               Promise.resolve()
-                .then(() => isAuthRequiredError(error) && authHandler(error, requestOptions))
+                .then(() => {
+                  assertCurrent();
+                  const required = isAuthRequiredError(error);
+                  assertCurrent();
+                  return required && authHandler(error, requestOptions);
+                })
                 .then((shouldRetry) => {
                   if (!shouldRetry) {
+                    assertCurrent();
                     reject(error);
                     return;
                   }
+                  assertCurrent(true);
                   execute(true).then(resolve).catch(reject);
                 })
-                .catch(() => reject(error));
+                .catch((recoveryError) => {
+                  if (recoveryError && recoveryError.sessionChanged) {
+                    reject(recoveryError);
+                    return;
+                  }
+                  if (!rejectIfObsolete()) reject(error);
+                });
               return;
             }
             reject(error);
           },
           fail(error) {
+            if (rejectIfObsolete()) return;
             reject(
               createRequestError(String((error && error.errMsg) || "network request failed"), {
                 url: `${baseUrl}${url}`,

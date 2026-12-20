@@ -35,6 +35,7 @@ func (catalog *Catalog) TransitionCouponCorrection(
 		strings.IndexFunc(command.EvidenceReference, unicode.IsControl) >= 0 {
 		return receipt, xiangwanadmin.ErrInvalidCatalogRequest
 	}
+	status := "processing"
 	switch command.Action {
 	case xiangwanadmin.CouponCorrectionStart:
 		if command.ExpectedVersion != 0 || command.EvidenceKind != "" ||
@@ -42,6 +43,7 @@ func (catalog *Catalog) TransitionCouponCorrection(
 			return receipt, xiangwanadmin.ErrInvalidCatalogRequest
 		}
 	case xiangwanadmin.CouponCorrectionResolve:
+		status = "resolved"
 		if command.ExpectedVersion != 1 ||
 			(command.EvidenceKind != "financial" && command.EvidenceKind != "entitlement") ||
 			len([]rune(command.EvidenceReference)) < 1 || len([]rune(command.EvidenceReference)) > 128 {
@@ -77,8 +79,9 @@ func (catalog *Catalog) TransitionCouponCorrection(
 	} else if replay {
 		if saved.Value.CorrectionEntryID != command.CorrectionEntryID ||
 			saved.Value.CouponID == uuid.Nil || saved.Value.RecordedAt.IsZero() ||
-			(saved.Value.Status != "processing" && saved.Value.Status != "resolved") ||
-			saved.Value.Version != command.ExpectedVersion+1 {
+			saved.Value.Status != status || saved.Value.Version != command.ExpectedVersion+1 ||
+			saved.Value.EvidenceKind != command.EvidenceKind ||
+			saved.Value.AdjustmentCents != command.AdjustmentCents {
 			return receipt, xiangwanadmin.ErrOperationConflict
 		}
 		if err := write.Commit(); err != nil {
@@ -122,7 +125,7 @@ ORDER BY event_sequence DESC LIMIT 1
 	}
 	if command.Action == xiangwanadmin.CouponCorrectionResolve {
 		if firstActor == command.ActorID {
-			return receipt, xiangwanadmin.ErrScopeForbidden
+			return receipt, xiangwanadmin.ErrCouponCorrectionRequiresIndependentReviewer
 		}
 		var latestState string
 		var redeemed bool
@@ -139,20 +142,14 @@ ORDER BY latest.entry_sequence DESC LIMIT 1
 		if err != nil {
 			return receipt, fmt.Errorf("read Coupon financial history: %w", err)
 		}
-		if latestState == "held" || (command.EvidenceKind == "financial" &&
-			(!redeemed || command.AdjustmentCents != faceValue)) ||
-			(command.EvidenceKind == "entitlement" &&
-				(redeemed || latestState != "invalidated" || command.AdjustmentCents != 0)) {
+		if command.EvidenceKind != couponCorrectionResolutionKind(latestState, redeemed) ||
+			(command.EvidenceKind == "financial" && command.AdjustmentCents != faceValue) ||
+			(command.EvidenceKind == "entitlement" && command.AdjustmentCents != 0) {
 			return receipt, xiangwanadmin.ErrVersionConflict
 		}
 	}
 	now := catalog.now().UTC().Truncate(time.Microsecond)
-	status := "processing"
-	sequence := int64(1)
-	if command.Action == xiangwanadmin.CouponCorrectionResolve {
-		status = "resolved"
-		sequence = 2
-	}
+	sequence := command.ExpectedVersion + 1
 	var evidenceKind, evidenceReference any
 	if command.EvidenceKind != "" {
 		evidenceKind = command.EvidenceKind
@@ -187,6 +184,19 @@ INSERT INTO xiangwan_coupon_correction_events (
 			fmt.Errorf("commit Coupon correction handling: %w", err)
 	}
 	return receipt, nil
+}
+
+func couponCorrectionResolutionKind(latestState string, redeemed bool) string {
+	switch {
+	case latestState == "" || latestState == "held":
+		return ""
+	case redeemed:
+		return "financial"
+	case latestState == "invalidated":
+		return "entitlement"
+	default:
+		return ""
+	}
 }
 
 func statusToCorrectionEvent(status string) string {

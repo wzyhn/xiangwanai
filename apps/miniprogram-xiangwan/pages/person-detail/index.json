@@ -1,4 +1,9 @@
 {
   "navigationBarTitleText": "人物介绍",
-  "enablePullDownRefresh": true
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "t-avatar": "/miniprogram_npm/tdesign-miniprogram/avatar/avatar",
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading"
+  }
 }

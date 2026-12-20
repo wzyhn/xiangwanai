@@ -18,10 +18,28 @@ import (
 // review Content. It shares the runtime's transaction-bound activity Grant
 // authorizer with the original review writer.
 type PhotoCurationService struct {
-	db        *sql.DB
-	tenantID  uuid.UUID
-	authorize ReviewResourceAuthorizer
-	now       func() time.Time
+	db             *sql.DB
+	tenantID       uuid.UUID
+	authorize      ReviewResourceAuthorizer
+	now            func() time.Time
+	managedReviews bool
+}
+
+func NewManagedPhotoCurationService(db *sql.DB, tenantID uuid.UUID, authorize ReviewResourceAuthorizer) (*PhotoCurationService, error) {
+	service, err := NewPhotoCurationService(db, tenantID, authorize)
+	if err != nil {
+		return nil, err
+	}
+	service.managedReviews = true
+	return service, nil
+}
+
+func (service *PhotoCurationService) managedVisibilitySQL() string {
+	if service.managedReviews {
+		return ` AND (relation.relation_kind <> 'instance_review'
+      OR xiangwan_review_relation_visible(relation.tenant_id, relation.instance_id, relation.id))`
+	}
+	return ""
 }
 
 func NewPhotoCurationService(
@@ -59,7 +77,7 @@ JOIN xiangwan_resource_publications AS publication
                    AND replacement.previous_relation_id = relation.id)
 WHERE relation.tenant_id = $1 AND relation.instance_id = $2
   AND ((relation.relation_kind = 'instance_review' AND relation.session_id IS NULL)
-       OR (relation.relation_kind = 'session_resources' AND relation.session_id IS NOT NULL))
+       OR (relation.relation_kind = 'session_resources' AND relation.session_id IS NOT NULL))`+service.managedVisibilitySQL()+`
 ORDER BY CASE relation.relation_kind WHEN 'instance_review' THEN 0 ELSE 1 END,
          relation.sort_order ASC, relation.id ASC LIMIT 51
 `, service.tenantID, command.InstanceID)
@@ -85,7 +103,7 @@ ORDER BY CASE relation.relation_kind WHEN 'instance_review' THEN 0 ELSE 1 END,
 	}
 	views := make([]resource.PhotoCurationView, 0, len(ids))
 	for _, id := range ids {
-		view, err := service.readCurrent(ctx, tx, id)
+		view, err := service.readCurrent(ctx, tx, id, false)
 		if errors.Is(err, resource.ErrPhotoCurationNotFound) {
 			continue
 		}
@@ -131,7 +149,7 @@ func (service *PhotoCurationService) ReadPhotoCuration(
 	if err := service.authorize(ctx, tx, command.ActorID, command.IdentityLinkID); err != nil {
 		return resource.PhotoCurationView{}, err
 	}
-	view, err := service.readCurrent(ctx, tx, command.RelationID)
+	view, err := service.readCurrent(ctx, tx, command.RelationID, false)
 	if err != nil {
 		return resource.PhotoCurationView{}, err
 	}
@@ -158,11 +176,17 @@ func (service *PhotoCurationService) WritePhotoCuration(
 	if err != nil {
 		return resource.PhotoCurationReceipt{}, err
 	}
-	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	// Evaluate eligibility after acquiring the Instance lock so a publication
+	// that won the lock is visible to the next statement.
+	tx, err := service.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return resource.PhotoCurationReceipt{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	operation := resource.CreateReviewResourceCommand{ActorID: command.ActorID, OperationID: command.OperationID}
+	if err := lockReviewOperation(ctx, tx, service.tenantID, operation); err != nil {
+		return resource.PhotoCurationReceipt{}, classifyPhotoCurationError(err)
+	}
 	if err := service.authorize(ctx, tx, command.ActorID, command.IdentityLinkID); err != nil {
 		return resource.PhotoCurationReceipt{}, err
 	}
@@ -197,6 +221,19 @@ WHERE tenant_id = $1 AND actor_id = $2 AND operation_id = $3
 	if !errors.Is(err, sql.ErrNoRows) {
 		return resource.PhotoCurationReceipt{}, err
 	}
+	// All new writes take the Instance before the resource relation.
+	var instanceID uuid.UUID
+	err = tx.QueryRowContext(ctx, `
+SELECT instance.id FROM xiangwan_resource_relations AS relation
+JOIN xiangwan_activity_instances AS instance ON instance.tenant_id = relation.tenant_id AND instance.id = relation.instance_id
+WHERE relation.tenant_id = $1 AND relation.id = $2
+FOR SHARE OF instance`, service.tenantID, command.RelationID).Scan(&instanceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return resource.PhotoCurationReceipt{}, resource.ErrPhotoCurationNotFound
+	}
+	if err != nil {
+		return resource.PhotoCurationReceipt{}, classifyPhotoCurationError(err)
+	}
 
 	var lockedRelationID uuid.UUID
 	err = tx.QueryRowContext(ctx, `
@@ -209,7 +246,7 @@ WHERE tenant_id = $1 AND id = $2 FOR UPDATE
 	if err != nil {
 		return resource.PhotoCurationReceipt{}, err
 	}
-	view, err := service.readCurrent(ctx, tx, command.RelationID)
+	view, err := service.readCurrent(ctx, tx, command.RelationID, true)
 	if err != nil {
 		return resource.PhotoCurationReceipt{}, err
 	}
@@ -237,13 +274,7 @@ WHERE tenant_id = $1 AND id = $2 FOR UPDATE
 		}
 	}
 	now := service.now().UTC().Truncate(time.Microsecond)
-	_, err = tx.ExecContext(ctx, `
-INSERT INTO xiangwan_review_photo_curations (
-    id, tenant_id, relation_id, version, expected_version, operation_id,
-    actor_id, ordered_block_ids, created_at, cover_block_id, cover_specified
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11)
-`, uuid.New(), service.tenantID, command.RelationID, view.Version+1,
-		command.ExpectedVersion, command.OperationID, command.ActorID, string(ordered), now, cover, command.CoverSpecified)
+	err = insertPhotoCuration(ctx, tx, service.tenantID, command, ordered, cover, now)
 	if err != nil {
 		return resource.PhotoCurationReceipt{}, classifyPhotoCurationError(err)
 	}
@@ -258,9 +289,20 @@ INSERT INTO xiangwan_review_photo_curations (
 		Version: view.Version + 1, OrderedBlockIDs: append([]uuid.UUID(nil), command.OrderedBlockIDs...), CoverBlockID: cover}, nil
 }
 
+func insertPhotoCuration(ctx context.Context, tx *sql.Tx, tenant uuid.UUID, command resource.PhotoCurationWriteCommand, ordered []byte, cover *uuid.UUID, now time.Time) error {
+	_, err := tx.ExecContext(ctx, `
+INSERT INTO xiangwan_review_photo_curations (
+    id, tenant_id, relation_id, version, expected_version, operation_id,
+    actor_id, ordered_block_ids, created_at, cover_block_id, cover_specified
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11)
+`, uuid.New(), tenant, command.RelationID, command.ExpectedVersion+1,
+		command.ExpectedVersion, command.OperationID, command.ActorID, string(ordered), now, cover, command.CoverSpecified)
+	return err
+}
+
 const photoCurationRelationSelect = `
 SELECT relation.content_id, relation.instance_id, relation.session_id,
-       relation.expected_target_version, content.title
+       content.title
 FROM xiangwan_resource_relations AS relation
 JOIN xiangwan_resource_publications AS publication
   ON publication.tenant_id = relation.tenant_id
@@ -301,19 +343,24 @@ WHERE relation.tenant_id = $1 AND relation.id = $2
   AND NOT EXISTS (
       SELECT 1 FROM content_governance AS governance
       WHERE governance.content_id = relation.content_id
-  )
-FOR SHARE OF relation, publication, content
-`
+  )`
 
 func (service *PhotoCurationService) readCurrent(
-	ctx context.Context, tx *sql.Tx, relationID uuid.UUID,
+	ctx context.Context, tx *sql.Tx, relationID uuid.UUID, lockRows bool,
 ) (resource.PhotoCurationView, error) {
 	view := resource.PhotoCurationView{RelationID: relationID, OriginalPhotos: []resource.ReviewPhoto{}}
 	var contentID, instanceID uuid.UUID
 	var sessionID uuid.NullUUID
-	var targetVersion int64
-	err := tx.QueryRowContext(ctx, photoCurationRelationSelect,
-		service.tenantID, relationID).Scan(&contentID, &instanceID, &sessionID, &targetVersion, &view.Title)
+	var relationLock, parentLock, targetLock string
+	if lockRows {
+		relationLock = " FOR SHARE OF relation, publication, content"
+		parentLock = " FOR SHARE"
+		targetLock = " FOR SHARE OF target"
+	}
+	// Queries for the editors already use a repeatable snapshot. They do not
+	// acquire row locks and therefore cannot invert the publication lock order.
+	err := tx.QueryRowContext(ctx, photoCurationRelationSelect+service.managedVisibilitySQL()+relationLock,
+		service.tenantID, relationID).Scan(&contentID, &instanceID, &sessionID, &view.Title)
 	if errors.Is(err, sql.ErrNoRows) {
 		return resource.PhotoCurationView{}, resource.ErrPhotoCurationNotFound
 	}
@@ -324,13 +371,13 @@ func (service *PhotoCurationService) readCurrent(
 	if sessionID.Valid {
 		view.SessionID = &sessionID.UUID
 	}
-	var currentVersion int64
+	var targetEligible bool
 	if sessionID.Valid {
 		var parentStatus string
 		err = tx.QueryRowContext(ctx, `
 SELECT status FROM xiangwan_activity_instances
-WHERE tenant_id = $1 AND id = $2 AND status IN ('published', 'completed', 'archived') FOR SHARE
-`, service.tenantID, instanceID).Scan(&parentStatus)
+WHERE tenant_id = $1 AND id = $2 AND status IN ('published', 'completed', 'archived')`+parentLock,
+			service.tenantID, instanceID).Scan(&parentStatus)
 		if errors.Is(err, sql.ErrNoRows) {
 			return resource.PhotoCurationView{}, resource.ErrPhotoCurationNotFound
 		}
@@ -338,17 +385,20 @@ WHERE tenant_id = $1 AND id = $2 AND status IN ('published', 'completed', 'archi
 			return resource.PhotoCurationView{}, err
 		}
 		err = tx.QueryRowContext(ctx, `
-SELECT version FROM xiangwan_activity_sessions
-WHERE tenant_id = $1 AND instance_id = $2 AND id = $3
-  AND status IN ('published', 'ended', 'archived') FOR SHARE
-`, service.tenantID, instanceID, sessionID.UUID).Scan(&currentVersion)
+SELECT true FROM xiangwan_activity_sessions AS target
+JOIN xiangwan_resource_relations AS relation ON relation.tenant_id = target.tenant_id AND relation.id = $4
+WHERE target.tenant_id = $1 AND target.instance_id = $2 AND target.id = $3
+  AND target.status IN ('published', 'ended', 'archived') AND `+publicTargetVersionSQL("target", "session", "relation")+targetLock,
+			service.tenantID, instanceID, sessionID.UUID, relationID).Scan(&targetEligible)
 	} else {
 		err = tx.QueryRowContext(ctx, `
-SELECT version FROM xiangwan_activity_instances
-WHERE tenant_id = $1 AND id = $2 AND status IN ('completed', 'archived') FOR SHARE
-`, service.tenantID, instanceID).Scan(&currentVersion)
+SELECT true FROM xiangwan_activity_instances AS target
+JOIN xiangwan_resource_relations AS relation ON relation.tenant_id = target.tenant_id AND relation.id = $3
+WHERE target.tenant_id = $1 AND target.id = $2 AND target.status IN ('completed', 'archived')
+  AND `+publicTargetVersionSQL("target", "instance", "relation")+targetLock,
+			service.tenantID, instanceID, relationID).Scan(&targetEligible)
 	}
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && currentVersion != targetVersion) {
+	if errors.Is(err, sql.ErrNoRows) {
 		return resource.PhotoCurationView{}, resource.ErrPhotoCurationNotFound
 	}
 	if err != nil {
@@ -416,12 +466,7 @@ ORDER BY content_block.sort_order ASC, content_block.id ASC LIMIT 31
 	if len(view.OriginalPhotos) > 30 {
 		return resource.PhotoCurationView{}, resource.ErrPhotoCurationConflict
 	}
-	var encoded []byte
-	var storedCover uuid.NullUUID
-	err = tx.QueryRowContext(ctx, `
-SELECT version, ordered_block_ids, cover_block_id FROM xiangwan_review_photo_curations
-WHERE tenant_id = $1 AND relation_id = $2 ORDER BY version DESC LIMIT 1
-`, service.tenantID, relationID).Scan(&view.Version, &encoded, &storedCover)
+	latest, err := latestPhotoCuration(ctx, tx, service.tenantID, relationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		view.Version = 0
 		view.OrderedBlockIDs = make([]uuid.UUID, 0, len(view.OriginalPhotos))
@@ -433,14 +478,9 @@ WHERE tenant_id = $1 AND relation_id = $2 ORDER BY version DESC LIMIT 1
 	if err != nil {
 		return resource.PhotoCurationView{}, err
 	}
-	view.OrderedBlockIDs, err = decodePhotoIDs(encoded)
-	if err != nil {
-		return resource.PhotoCurationView{}, resource.ErrPhotoCurationConflict
-	}
-	view.CoverBlockID = nullablePhotoCover(storedCover)
-	if view.CoverBlockID != nil && !containsPhotoID(view.OrderedBlockIDs, *view.CoverBlockID) {
-		return resource.PhotoCurationView{}, resource.ErrPhotoCurationConflict
-	}
+	view.Version = latest.Version
+	view.OrderedBlockIDs = latest.OrderedBlockIDs
+	view.CoverBlockID = latest.CoverBlockID
 	known := make(map[uuid.UUID]bool, len(view.OriginalPhotos))
 	for _, photo := range view.OriginalPhotos {
 		known[photo.BlockID] = true
@@ -522,6 +562,25 @@ func equalPhotoIDs(left, right []uuid.UUID) bool {
 		}
 	}
 	return true
+}
+
+func latestPhotoCuration(ctx context.Context, tx *sql.Tx, tenant, relation uuid.UUID) (resource.PhotoCurationReceipt, error) {
+	revision := resource.PhotoCurationReceipt{RelationID: relation}
+	var encoded []byte
+	var storedCover uuid.NullUUID
+	err := tx.QueryRowContext(ctx, `
+SELECT version, ordered_block_ids, cover_block_id FROM xiangwan_review_photo_curations
+WHERE tenant_id = $1 AND relation_id = $2 ORDER BY version DESC LIMIT 1
+`, tenant, relation).Scan(&revision.Version, &encoded, &storedCover)
+	if err != nil {
+		return resource.PhotoCurationReceipt{}, err
+	}
+	revision.OrderedBlockIDs, err = decodePhotoIDs(encoded)
+	revision.CoverBlockID = nullablePhotoCover(storedCover)
+	if err != nil || (revision.CoverBlockID != nil && !containsPhotoID(revision.OrderedBlockIDs, *revision.CoverBlockID)) {
+		return resource.PhotoCurationReceipt{}, resource.ErrPhotoCurationConflict
+	}
+	return revision, nil
 }
 
 func (service *PhotoCurationService) audit(

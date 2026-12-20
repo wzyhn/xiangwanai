@@ -23,10 +23,10 @@ const { SESSION_STORAGE_KEY_PREFIX, createSessionStoreOptions } = require("./ses
 
 test("Xiangwan resolves every environment version to the production origin", () => {
   assert.equal(resolveDefaultApiBaseUrl("develop"), DEVELOPMENT_API_BASE_URL);
-  assert.equal(DEVELOPMENT_API_BASE_URL, "https://api.weconq.cn");
+  assert.equal(DEVELOPMENT_API_BASE_URL, "https://api.xiangwanai.cn");
   // 2026-09-19(owner 决策):开发期不起本地后端,所有环境版本直连生产。
-  assert.equal(resolveDefaultApiBaseUrl("trial"), "https://api.weconq.cn");
-  assert.equal(resolveDefaultApiBaseUrl("release"), "https://api.weconq.cn");
+  assert.equal(resolveDefaultApiBaseUrl("trial"), "https://api.xiangwanai.cn");
+  assert.equal(resolveDefaultApiBaseUrl("release"), "https://api.xiangwanai.cn");
 });
 
 test("production URL and placeholder checks fail closed", () => {

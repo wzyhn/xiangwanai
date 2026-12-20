@@ -98,6 +98,19 @@ manual review. This makes hold expiry and other
 local unpaid closure recoverable without Redis, while a late trusted payment
 still follows the unique Refund-case path.
 
+In the last 20 seconds of a queried merchant's ten-minute hold, the worker
+can enqueue a read-only provider check for an unresolved Order with a
+queryable prepay attempt. Only a trusted outcome can converge the Order.
+An inconclusive response retries through the same queue, and the original
+hold deadline continues to govern expiry and payment eligibility.
+
+When no existing job is due, the same worker discovers one unresolved Order
+with a prepay attempt and a terminal hold in its configured merchant scope.
+It admits the Order to the same durable queue without changing its payment
+status. For an unknown Order, a provider close acknowledgment schedules
+another query for the authoritative terminal fact. A verified payment can
+still converge to the unique refund case when the seat has been released.
+
 The close worker binds its confirmer to the configured merchant-configuration
 generation for Orders carrying the immutable 791 snapshot. It keeps a separate
 legacy drain boundary for pre-791 NULL snapshots so queued close jobs can finish
@@ -140,8 +153,6 @@ counter in one transaction; an `unknown` provider outcome is preserved for
 later reconciliation. The expirer rejects a nil/zero-value transaction starter,
 clock, or context before opening a transaction. Expiry and explicit
 pending-registration cancellation also release the selected Coupon atomically.
-The runtime worker/cron wiring and unknown-to-reconcile queue remain separate
-follow-up contracts.
 
 Notification convergence uses the same tenant/provider/AppID/merchant ID and
 merchant-configuration generation admission as query (`active` or `draining`).
@@ -151,3 +162,21 @@ provider call happens before the later convergence transaction, so this package
 does not claim a live status, secret, or rotation TOCTOU fence. Exact replay
 after a configuration is revoked remains an operational retry boundary for a
 future replay-specific package.
+
+The existing WeChat SDK adapter also prepares `CreateRefund`, `QueryRefund` and
+signature/AES-GCM refund-notification decoding. These are currently used by
+isolated tests only; Runtime payment composition does not activate automatic
+refunds. The approval, delivery and activation boundaries are documented in
+[the refund module](../refund/README.md#prepared-wechat-v3-refund-boundary-not-activated).
+
+### Reopening an existing WeChat cashier
+
+The first ready prepay response returns the signed parameters. Existing ready
+attempts can return parameters once per recent signed merchant NOTPAY result.
+The acquisition transaction locks the Order and the latest query lease and
+records the consumed version. A replay with missing, expired, non-NOTPAY or
+consumed evidence returns the same attempt identity without parameters. The
+public response uses the existing unknown/pending shape to keep older clients
+on the query path. The stored prepay attempt remains ready. The client queries the same Order before asking the user to
+retry. Client diagnostics on payment queries have a fixed vocabulary and
+bounded numeric fields. They never determine Order status.

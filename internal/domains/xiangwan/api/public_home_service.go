@@ -59,6 +59,16 @@ type PublicHomePage struct {
 	Catalog activity.HomeCatalog
 }
 
+func (service *PublicHomeService) ReadActivityTypes(ctx context.Context) ([]activity.ActivityTypeDefinition, error) {
+	reader, ok := service.catalogReader.(interface {
+		ListActivityTypes(context.Context, uuid.UUID) ([]activity.ActivityTypeDefinition, error)
+	})
+	if !ok {
+		return nil, ErrInvalidPublicHomeService
+	}
+	return reader.ListActivityTypes(ctx, service.tenantID)
+}
+
 type PublicHomeService struct {
 	tenantID      uuid.UUID
 	profileReader publicHomeProfileReader

@@ -125,7 +125,7 @@ function projectRefund(value) {
   if (
     requestedRefundCents < 1 ||
     successfulRefundCents > requestedRefundCents ||
-    (status === "refunded" && successfulRefundCents !== requestedRefundCents) ||
+    (status === "refunded" && successfulRefundCents < 1) ||
     (status !== "refunded" && successfulRefundCents !== 0)
   ) {
     cancellationInvalid();
@@ -188,11 +188,14 @@ function nextActionCopy(nextAction, refund) {
     case "refund_processing":
       return {
         title: "取消已生效，退款处理中",
-        detail: `参与资格已失效，${refund.requestedRefundText} 退款将由人工处理，请留意报名详情。`,
+        detail: `参与资格已失效，申请退款 ${refund.requestedRefundText}。请在报名详情查看进度。`,
       };
     case "refund_completed":
       return {
-        title: "取消已生效，退款已完成",
+        title:
+          refund.successfulRefundCents < refund.requestedRefundCents
+            ? "取消已生效，已部分退款"
+            : "取消已生效，退款已完成",
         detail: `参与资格已失效，已退款 ${refund.successfulRefundText}。`,
       };
     case "contact_support":
@@ -268,8 +271,18 @@ function couponAdjustmentMatches(current, expected) {
   );
 }
 
-function orderMatches(currentPaymentStatus, expected) {
-  return !expected || currentPaymentStatus === expected.paymentStatus;
+function orderMatches(detail, expected) {
+  if (!expected) return true;
+  if (detail.orderId !== expected.orderId) return false;
+  // A cancellation receipt records payment at acceptance time. Later provider
+  // reconciliation may close an unknown payment or confirm a late payment and
+  // create a refund, without restoring the cancelled participation.
+  return (
+    detail.paymentStatus === expected.paymentStatus ||
+    (expected.paymentStatus === "unknown" && detail.paymentStatus === "closed_unpaid") ||
+    ((expected.paymentStatus === "unknown" || expected.paymentStatus === "closed_unpaid") &&
+      detail.paymentStatus === "paid_confirmed")
+  );
 }
 
 function cancellationReceiptMatchesDetail(detail, receipt) {
@@ -295,7 +308,7 @@ function detailReflectsCancellationReceipt(detail, receipt) {
       detail.privateAccessEligible === false &&
       detail.hasActiveAccess === false &&
       detail.canContinuePayment === false &&
-      orderMatches(detail.paymentStatus, receipt.order) &&
+      orderMatches(detail, receipt.order) &&
       couponAdjustmentMatches(detail.couponAdjustment, receipt.couponAdjustment),
   );
 }
@@ -320,6 +333,7 @@ function applyCancellationReceiptToDetail(detail, receipt) {
     cancellationPolicyRequired: false,
     cancellationPolicyAvailable: false,
     cancellationPolicyVersion: "",
+    orderId: receipt.order ? receipt.order.orderId : detail.orderId,
     paymentStatus: receiptPaymentStatus || detail.paymentStatus,
     paymentStatusText: receiptPaymentStatus
       ? PAYMENT_STATUS_LABELS[receiptPaymentStatus]

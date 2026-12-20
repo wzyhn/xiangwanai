@@ -14,6 +14,7 @@ import (
 	activitypostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity/postgres"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/admin"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/coupon"
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/people"
 	peoplepostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/people/postgres"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/resource"
 	"github.com/wzyhn/xiangwanai/internal/pkg/errx"
@@ -31,7 +32,7 @@ type AdminCatalogHandler struct {
 	scheduledPublications       xiangwanadmin.ScheduledPublicationCatalog
 	scheduledPublicationQueries xiangwanadmin.ScheduledPublicationQueryCatalog
 	scheduledPublicationCancel  xiangwanadmin.ScheduledPublicationCancellationCatalog
-	hostRulesModerator          func(context.Context, string) error
+	hostRulesModerator          func(context.Context, uuid.UUID, string) error
 	templates                   xiangwanadmin.QuestionnaireTemplateCatalog
 	cancellation                xiangwanadmin.InstanceCancellationService
 	sessionCancellation         xiangwanadmin.SessionCancellationService
@@ -46,6 +47,8 @@ type AdminCatalogHandler struct {
 	couponReplenisher           couponReplenisher
 	couponTenantID              uuid.UUID
 	mediaUploads                xiangwanadmin.ReviewMediaUploadService
+	works                       resource.WorksWorkflow
+	automaticRefunds            xiangwanadmin.AutomaticRefundService
 }
 
 func NewAdminCatalogHandler(catalog xiangwanadmin.Catalog) *AdminCatalogHandler {
@@ -132,6 +135,36 @@ func (handler *AdminCatalogHandler) SetReviewMediaUploadService(service xiangwan
 }
 
 func (handler *AdminCatalogHandler) RegisterRoutes(group *gin.RouterGroup) {
+	group.GET("/refund-cases/:case_id/automatic-execution", handler.GetAutomaticRefund)
+	group.POST("/refund-cases/:case_id/automatic-approvals", handler.ApproveAutomaticRefund)
+	group.GET("/works", handler.ListWorks)
+	group.POST("/works", handler.SaveWork)
+	group.GET("/works/:work_id", handler.GetWork)
+	group.PUT("/works/:work_id/draft", handler.SaveWork)
+	group.POST("/works/:work_id/publications", handler.PublishWork)
+	group.POST("/works/:work_id/unpublications", handler.UnpublishWork)
+	group.POST("/works/:work_id/sort-order", handler.SortWork)
+	group.POST("/works/:work_id/deletions", handler.DeleteWork)
+	if handler.mediaUploads != nil {
+		group.GET("/instances/:instance_id/review-media/:file_id/preview", handler.PreviewBoundMedia)
+		group.POST("/media-upload-intents", handler.IssueReviewMediaUpload)
+		group.GET("/media-upload-intents/:file_id", handler.GetReviewMediaUpload)
+		group.PUT("/media-upload-intents/:file_id/bytes", handler.StageReviewMediaBytes)
+		group.POST("/media-upload-intents/:file_id/confirmation", handler.ConfirmReviewMediaUpload)
+		group.GET("/media-upload-intents/:file_id/preview", handler.PreviewReviewMediaBytes)
+		group.POST("/media-upload-intents/:file_id/reviews", handler.ReviewMediaSafety)
+	}
+	group.GET("/policies", handler.ListPolicies)
+	group.PUT("/policies/:policy_kind/draft", handler.SavePolicyDraft)
+	group.POST("/policies/:policy_kind/publications", handler.PublishPolicy)
+	group.POST("/policies/:policy_kind/restorations", handler.RestorePolicy)
+	group.GET("/presentation-roles", handler.ListPresentationRoles)
+	group.POST("/presentation-roles", handler.CreatePresentationRole)
+	group.PATCH("/presentation-roles/:role_code", handler.UpdatePresentationRole)
+	group.DELETE("/presentation-roles/:role_code", handler.DeletePresentationRole)
+	group.GET("/activity-types", handler.ListActivityTypes)
+	group.POST("/activity-types", handler.CreateActivityType)
+	group.DELETE("/activity-types/:type_code", handler.DeleteActivityType)
 	group.GET("/host-rules", handler.GetHostRules)
 	group.POST("/host-rules", handler.PublishHostRules)
 	group.GET("/host-applications", handler.ListHostApplications)
@@ -145,14 +178,25 @@ func (handler *AdminCatalogHandler) RegisterRoutes(group *gin.RouterGroup) {
 	group.GET("/instances", handler.ListInstances)
 	group.POST("/instances", handler.CreateInstance)
 	group.GET("/instances/:instance_id", handler.GetInstance)
+	group.POST("/instances/:instance_id/deletions", handler.DeleteDraft)
 	group.POST("/instances/:instance_id/copies", handler.CopyInstance)
 	group.GET("/instances/:instance_id/review-status", handler.GetInstanceReviewStatus)
 	group.POST("/instances/:instance_id/review-resources", handler.CreateReviewResource)
 	group.GET("/instances/:instance_id/review-resources", handler.ListReviewResources)
+	group.GET("/instances/:instance_id/review-materials", handler.GetManagedReview)
+	group.PUT("/instances/:instance_id/review-materials", handler.SaveManagedReview)
+	group.POST("/instances/:instance_id/review-materials/publish", handler.PublishManagedReview)
+	group.POST("/instances/:instance_id/review-materials/unpublish", handler.UnpublishManagedReview)
+	group.GET("/series/:series_id/review-candidates", handler.GetReviewCandidates)
+	group.GET("/instances/:instance_id/previous-review", handler.GetPreviousReview)
+	group.PUT("/instances/:instance_id/previous-review", handler.SavePreviousReview)
 	group.GET("/instances/:instance_id/review-photo-curations", handler.ListReviewPhotoCurations)
 	group.GET("/review-resources/:relation_id/photo-curation", handler.GetReviewPhotoCuration)
 	group.POST("/review-resources/:relation_id/photo-curation", handler.WriteReviewPhotoCuration)
 	group.GET("/instances/:instance_id/questionnaire", handler.GetInstanceQuestionnaire)
+	group.GET("/instances/:instance_id/questionnaire-settings", handler.GetQuestionnaireSettings)
+	group.PUT("/instances/:instance_id/questionnaire-settings", handler.ConfigureQuestionnaire)
+	group.GET("/series/:series_id/questionnaire-default", handler.GetSeriesQuestionnaireDefaults)
 	group.PATCH("/instances/:instance_id", handler.UpdateInstance)
 	group.POST("/instances/:instance_id/sessions", handler.CreateSession)
 	group.PATCH("/instances/:instance_id/sessions/:session_id", handler.UpdateSession)
@@ -188,6 +232,8 @@ func (handler *AdminCatalogHandler) RegisterRoutes(group *gin.RouterGroup) {
 	group.POST("/people/:people_id/binding-invitation-revocations", handler.RevokePeopleBindingInvitation)
 	group.POST("/registrations/:registration_id/checkin-revocations", handler.RevokeRegistrationCheckin)
 	group.GET("/registrations", handler.ListRegistrations)
+	group.GET("/registrations/export", handler.ExportRegistrations)
+	group.GET("/registrations/answer-export", handler.ExportRegistrationAnswers)
 	group.GET("/registrations/answer-summaries", handler.ListRegistrationAnswerSummaries)
 	group.GET("/registrations/:registration_id/answers", handler.GetRegistrationAnswers)
 	group.GET("/registrations/:registration_id", handler.GetRegistration)
@@ -203,17 +249,23 @@ func (handler *AdminCatalogHandler) RegisterRoutes(group *gin.RouterGroup) {
 		group.POST("/coupon-grants", handler.ReplenishCoupon)
 	}
 	if handler.mediaUploads != nil {
-		group.POST("/media-upload-intents", handler.IssueReviewMediaUpload)
-		group.PUT("/media-upload-intents/:file_id/bytes", handler.StageReviewMediaBytes)
-		group.GET("/media-upload-intents/:file_id/preview", handler.PreviewReviewMediaBytes)
+		// Retain the N-1 confirmation URL; the new uploader uses the exact
+		// File path alias registered with the rest of the media routes above.
 		group.POST("/media-confirmations", handler.ConfirmReviewMediaUpload)
 	}
 	group.GET("/refund-cases", handler.ListRefundQueue)
 	group.GET("/refund-cases/:case_id", handler.GetRefundCase)
+	group.GET("/refund-cases/:case_id/contact", handler.GetRecordContact)
 	group.POST("/refund-cases/:case_id/actions", handler.TransitionRefund)
 	group.GET("/orders", handler.ListOrders)
 	group.GET("/orders/:order_id", handler.GetOrder)
+	group.GET("/orders/:order_id/contact", handler.GetRecordContact)
 	group.GET("/checkin-targets", handler.ListCheckinTargets)
+	group.POST("/users/search", handler.SearchConsumerUsers)
+	group.GET("/users/:user_id/activities", handler.GetConsumerUserActivities)
+	group.GET("/users/:user_id/coupons", handler.GetConsumerUserCoupons)
+	group.GET("/instances/:instance_id/leaders", handler.GetInstanceLeaders)
+	group.PUT("/instances/:instance_id/leaders", handler.SaveInstanceLeaders)
 	group.GET("/people", handler.ListPeople)
 	group.POST("/people", handler.CreatePeopleProfile)
 	group.PATCH("/people/:people_id", handler.UpdatePeopleProfile)
@@ -371,7 +423,8 @@ func (handler *AdminCatalogHandler) CreateSeries(c *gin.Context) {
 			ActorID: principal.PrincipalID, IdentityLinkID: principal.IdentityLinkID,
 			OperationID: operationID,
 			RequestID:   adminRequestID(c), Title: payload.Title,
-			HomeVisible: *payload.HomeVisible,
+			HomeVisible:  *payload.HomeVisible,
+			ActivityType: payload.ActivityType,
 		})
 	if err != nil {
 		writeAdminCatalogError(c, err)
@@ -416,7 +469,8 @@ func (handler *AdminCatalogHandler) ListInstances(c *gin.Context) {
 	for _, item := range result.Items {
 		items = append(items, AdminInstanceListItemResponse{
 			Instance:    projectAdminInstance(item.Instance),
-			SeriesTitle: item.SeriesTitle, SessionCount: item.SessionCount,
+			SeriesTitle: item.SeriesTitle, SessionCount: item.SessionCount, PastEligible: item.PastEligible,
+			Review: item.Review,
 		})
 	}
 	response.OK(c, AdminInstancePageResponse{
@@ -472,7 +526,9 @@ func (handler *AdminCatalogHandler) CreateInstance(c *gin.Context) {
 			}(),
 			Title: payload.Title, ActivityType: payload.ActivityType,
 			QuickTagCodes: payload.QuickTagCodes, CoverImageURL: payload.CoverImageURL,
-			DetailBlocks: payload.DetailBlocks,
+			RegistrationSettings: payload.RegistrationSettings, GroupJoinImageURL: payload.GroupJoinImageURL,
+			DetailBlocks: payload.DetailBlocks, Leaders: payload.Leaders, PreviousReviewInstanceID: payload.PreviousReviewInstanceID,
+			QuestionnaireConfiguration: questionnaireConfigurationFromRequest(payload.QuestionnaireConfiguration),
 		})
 	if err != nil {
 		writeAdminCatalogError(c, err)
@@ -537,10 +593,13 @@ func (handler *AdminCatalogHandler) CopyInstance(c *gin.Context) {
 			SeriesID: seriesID, ExpectedSeriesVersion: payload.ExpectedSeriesVersion,
 			IssueNo: optionalAdminIssueNo(payload.IssueNo), Title: payload.Title,
 			ActivityType: payload.ActivityType, QuickTagCodes: payload.QuickTagCodes,
-			CoverImageURL: payload.CoverImageURL, DetailBlocks: payload.DetailBlocks,
-			SourceInstanceID: sourceID, ExpectedSourceVersion: payload.ExpectedSourceVersion,
-			ExpectedSourcePresentationRevision:   payload.ExpectedSourcePresentationRevision,
-			ExpectedSourceQuestionnaireVersionID: sourceQuestionnaireVersionID,
+			RegistrationSettings: payload.RegistrationSettings, GroupJoinImageURL: payload.GroupJoinImageURL,
+			CoverImageURL: payload.CoverImageURL, DetailBlocks: payload.DetailBlocks, Leaders: payload.Leaders, PreviousReviewInstanceID: payload.PreviousReviewInstanceID,
+			QuestionnaireConfiguration: questionnaireConfigurationFromRequest(payload.QuestionnaireConfiguration),
+			SourceInstanceID:           sourceID, ExpectedSourceVersion: payload.ExpectedSourceVersion,
+			ExpectedSourcePresentationRevision:           payload.ExpectedSourcePresentationRevision,
+			ExpectedSourceQuestionnaireVersionID:         sourceQuestionnaireVersionID,
+			ExpectedSourceQuestionnaireAssignmentVersion: payload.ExpectedSourceQuestionnaireAssignmentVersion,
 		})
 	if err != nil {
 		writeAdminCatalogError(c, err)
@@ -839,7 +898,7 @@ func (handler *AdminCatalogHandler) PublishInstanceQuestionnaire(c *gin.Context)
 		options := make([]activity.QuestionnaireOption, 0, len(field.Options))
 		for _, option := range field.Options {
 			options = append(options, activity.QuestionnaireOption{
-				Code: option.Code, Label: option.Label,
+				Code: option.Code, Label: option.Label, AllowInput: option.AllowInput,
 			})
 		}
 		fields = append(fields, activity.QuestionnaireField{
@@ -1091,7 +1150,7 @@ func (handler *AdminCatalogHandler) AssignQuestionnaireTemplateToInstance(c *gin
 		writeError(c, errx.NewBadRequest("invalid questionnaire template id"))
 		return
 	}
-	handler.assignQuestionnaireTemplateWithInstance(c, principal, templateID, instanceID, payload.ExpectedInstanceVersion)
+	handler.assignQuestionnaireTemplateWithInstance(c, principal, templateID, instanceID, payload.ExpectedInstanceVersion, payload.ExpectedTemplateVersion, payload.ExpectedAssignmentVersion)
 }
 
 func (handler *AdminCatalogHandler) assignQuestionnaireTemplate(c *gin.Context, principal xiangwanadmin.Principal, templateID uuid.UUID) {
@@ -1110,23 +1169,23 @@ func (handler *AdminCatalogHandler) assignQuestionnaireTemplate(c *gin.Context, 
 		writeError(c, errx.NewBadRequest("invalid Instance id"))
 		return
 	}
-	handler.assignQuestionnaireTemplateWithOperation(c, principal, operationID, templateID, instanceID, payload.ExpectedInstanceVersion)
+	handler.assignQuestionnaireTemplateWithOperation(c, principal, operationID, templateID, instanceID, payload.ExpectedInstanceVersion, payload.ExpectedTemplateVersion, payload.ExpectedAssignmentVersion)
 }
 
-func (handler *AdminCatalogHandler) assignQuestionnaireTemplateWithInstance(c *gin.Context, principal xiangwanadmin.Principal, templateID, instanceID uuid.UUID, expectedVersion int64) {
+func (handler *AdminCatalogHandler) assignQuestionnaireTemplateWithInstance(c *gin.Context, principal xiangwanadmin.Principal, templateID, instanceID uuid.UUID, expectedVersion int64, expectedTemplateVersion, expectedAssignmentVersion *int64) {
 	operationID, err := parseOperationKey(c)
 	if err != nil {
 		writeError(c, err)
 		return
 	}
-	handler.assignQuestionnaireTemplateWithOperation(c, principal, operationID, templateID, instanceID, expectedVersion)
+	handler.assignQuestionnaireTemplateWithOperation(c, principal, operationID, templateID, instanceID, expectedVersion, expectedTemplateVersion, expectedAssignmentVersion)
 }
 
-func (handler *AdminCatalogHandler) assignQuestionnaireTemplateWithOperation(c *gin.Context, principal xiangwanadmin.Principal, operationID, templateID, instanceID uuid.UUID, expectedVersion int64) {
+func (handler *AdminCatalogHandler) assignQuestionnaireTemplateWithOperation(c *gin.Context, principal xiangwanadmin.Principal, operationID, templateID, instanceID uuid.UUID, expectedVersion int64, expectedTemplateVersion, expectedAssignmentVersion *int64) {
 	value, err := handler.templates.ApplyQuestionnaireTemplate(c.Request.Context(), xiangwanadmin.ApplyQuestionnaireTemplateCommand{
 		ActorID: principal.PrincipalID, IdentityLinkID: principal.IdentityLinkID,
 		OperationID: operationID, RequestID: adminRequestID(c), TemplateID: templateID,
-		InstanceID: instanceID, ExpectedVersion: expectedVersion,
+		InstanceID: instanceID, ExpectedVersion: expectedVersion, ExpectedTemplateVersion: expectedTemplateVersion, ExpectedAssignmentVersion: expectedAssignmentVersion,
 	})
 	if err != nil {
 		writeAdminCatalogError(c, err)
@@ -1137,7 +1196,7 @@ func (handler *AdminCatalogHandler) assignQuestionnaireTemplateWithOperation(c *
 
 // UpdateInstance godoc
 // @Summary Patch a Xiangwan Instance's presentational fields
-// @Description ADMIN OP-KEY command fenced by the Instance presentation_revision. Only cover_image_url and detail_blocks change; detail_blocks replaces the whole list. A byte-identical PATCH is a successful no-op and the operational version stays untouched, so published review resources pinned to it remain valid.
+// @Description ADMIN OP-KEY command fenced by the Instance presentation_revision. title, cover_image_url and detail_blocks are editable; detail_blocks replaces the whole list. A byte-identical PATCH is a successful no-op and the operational version stays untouched, so published review resources pinned to it remain valid.
 // @Tags xiangwan-admin
 // @Accept json
 // @Produce json
@@ -1171,7 +1230,7 @@ func (handler *AdminCatalogHandler) UpdateInstance(c *gin.Context) {
 		writeError(c, err)
 		return
 	}
-	if payload.CoverImageURL == nil && payload.DetailBlocks == nil {
+	if payload.Title == nil && payload.CoverImageURL == nil && payload.GroupJoinImageURL == nil && payload.DetailBlocks == nil && payload.SeriesID == nil && payload.RegistrationSettings == nil {
 		writeError(c, errx.NewBadRequest("no Instance field to update"))
 		return
 	}
@@ -1181,7 +1240,13 @@ func (handler *AdminCatalogHandler) UpdateInstance(c *gin.Context) {
 			OperationID: operationID,
 			RequestID:   adminRequestID(c), InstanceID: instanceID,
 			ExpectedPresentationRevision: payload.ExpectedPresentationRevision,
+			SeriesID:                     payload.SeriesID,
+			ExpectedInstanceVersion:      payload.ExpectedInstanceVersion,
+			ExpectedSeriesVersion:        payload.ExpectedSeriesVersion,
+			Title:                        payload.Title,
 			CoverImageURL:                payload.CoverImageURL,
+			GroupJoinImageURL:            payload.GroupJoinImageURL,
+			RegistrationSettings:         payload.RegistrationSettings,
 			DetailBlocks:                 payload.DetailBlocks,
 		})
 	if err != nil {
@@ -1782,7 +1847,7 @@ func questionnaireFieldsFromRequests(values []AdminQuestionnaireFieldRequest) []
 	for _, field := range values {
 		options := make([]activity.QuestionnaireOption, 0, len(field.Options))
 		for _, option := range field.Options {
-			options = append(options, activity.QuestionnaireOption{Code: option.Code, Label: option.Label})
+			options = append(options, activity.QuestionnaireOption{Code: option.Code, Label: option.Label, AllowInput: option.AllowInput})
 		}
 		fields = append(fields, activity.QuestionnaireField{
 			Code: field.Code, Type: field.Type, Label: field.Label, HelpText: field.HelpText,
@@ -1794,8 +1859,9 @@ func questionnaireFieldsFromRequests(values []AdminQuestionnaireFieldRequest) []
 }
 
 type CreateAdminSeriesRequest struct {
-	Title       string `json:"title"`
-	HomeVisible *bool  `json:"home_visible"`
+	Title        string                `json:"title"`
+	HomeVisible  *bool                 `json:"home_visible"`
+	ActivityType activity.ActivityType `json:"activity_type"`
 }
 
 type AdminBrandQuickTagRequest struct {
@@ -1833,17 +1899,23 @@ type AdminBrandProfileResponse struct {
 }
 
 type CreateAdminInstanceRequest struct {
-	SeriesID              string                 `json:"series_id"`
-	ExpectedSeriesVersion int64                  `json:"expected_series_version"`
-	IssueNo               *int                   `json:"issue_no,omitempty"`
-	Title                 string                 `json:"title"`
-	ActivityType          activity.ActivityType  `json:"activity_type"`
-	QuickTagCodes         []string               `json:"quick_tag_codes"`
-	CoverImageURL         string                 `json:"cover_image_url"`
-	DetailBlocks          []activity.DetailBlock `json:"detail_blocks"`
+	RegistrationSettings       *activity.RegistrationSettings          `json:"registration_settings,omitempty"`
+	GroupJoinImageURL          string                                  `json:"group_join_image_url,omitempty"`
+	QuestionnaireConfiguration *AdminQuestionnaireConfigurationRequest `json:"questionnaire_configuration,omitempty"`
+	PreviousReviewInstanceID   *uuid.UUID                              `json:"previous_review_instance_id,omitempty"`
+	SeriesID                   string                                  `json:"series_id"`
+	ExpectedSeriesVersion      int64                                   `json:"expected_series_version"`
+	IssueNo                    *int                                    `json:"issue_no,omitempty"`
+	Title                      string                                  `json:"title"`
+	ActivityType               activity.ActivityType                   `json:"activity_type"`
+	QuickTagCodes              []string                                `json:"quick_tag_codes"`
+	CoverImageURL              string                                  `json:"cover_image_url"`
+	DetailBlocks               []activity.DetailBlock                  `json:"detail_blocks"`
+	Leaders                    []people.LeaderAssignment               `json:"leaders,omitempty"`
 }
 
 type CopyAdminInstanceRequest struct {
+	ExpectedSourceQuestionnaireAssignmentVersion *int64 `json:"expected_source_questionnaire_assignment_version"`
 	CreateAdminInstanceRequest
 	ExpectedSourceVersion                int64  `json:"expected_source_version"`
 	ExpectedSourcePresentationRevision   int64  `json:"expected_source_presentation_revision"`
@@ -1851,8 +1923,9 @@ type CopyAdminInstanceRequest struct {
 }
 
 type AdminQuestionnaireOptionRequest struct {
-	Code  string `json:"code"`
-	Label string `json:"label"`
+	Code       string `json:"code"`
+	Label      string `json:"label"`
+	AllowInput bool   `json:"allow_input,omitempty"`
 }
 
 type AdminQuestionnaireFieldRequest struct {
@@ -1896,13 +1969,17 @@ type ArchiveAdminQuestionnaireTemplateRequest struct {
 }
 
 type AssignAdminQuestionnaireTemplateRequest struct {
-	InstanceID              string `json:"instance_id"`
-	ExpectedInstanceVersion int64  `json:"expected_instance_version"`
+	InstanceID                string `json:"instance_id"`
+	ExpectedInstanceVersion   int64  `json:"expected_instance_version"`
+	ExpectedTemplateVersion   *int64 `json:"expected_template_version"`
+	ExpectedAssignmentVersion *int64 `json:"expected_assignment_version"`
 }
 
 type AssignAdminQuestionnaireTemplateToInstanceRequest struct {
-	TemplateID              string `json:"template_id"`
-	ExpectedInstanceVersion int64  `json:"expected_instance_version"`
+	TemplateID                string `json:"template_id"`
+	ExpectedInstanceVersion   int64  `json:"expected_instance_version"`
+	ExpectedTemplateVersion   *int64 `json:"expected_template_version"`
+	ExpectedAssignmentVersion *int64 `json:"expected_assignment_version"`
 }
 
 // UpdateAdminInstanceRequest patches presentational Instance fields. An absent
@@ -1911,9 +1988,15 @@ type AssignAdminQuestionnaireTemplateToInstanceRequest struct {
 // (returned as presentation_revision), not the operational version, so a
 // cosmetic edit never invalidates published review resources.
 type UpdateAdminInstanceRequest struct {
-	ExpectedPresentationRevision int64                   `json:"expected_presentation_revision"`
-	CoverImageURL                *string                 `json:"cover_image_url"`
-	DetailBlocks                 *[]activity.DetailBlock `json:"detail_blocks"`
+	RegistrationSettings         *activity.RegistrationSettings `json:"registration_settings,omitempty"`
+	ExpectedPresentationRevision int64                          `json:"expected_presentation_revision"`
+	Title                        *string                        `json:"title"`
+	CoverImageURL                *string                        `json:"cover_image_url"`
+	GroupJoinImageURL            *string                        `json:"group_join_image_url"`
+	DetailBlocks                 *[]activity.DetailBlock        `json:"detail_blocks"`
+	SeriesID                     *uuid.UUID                     `json:"series_id"`
+	ExpectedInstanceVersion      int64                          `json:"expected_instance_version"`
+	ExpectedSeriesVersion        int64                          `json:"expected_series_version"`
 }
 
 type CreateAdminSessionRequest struct {
@@ -1958,17 +2041,19 @@ type AdminInstanceCancellationRequest struct {
 }
 
 type AdminSeriesResponse struct {
-	ID                 string  `json:"id"`
-	Title              string  `json:"title"`
-	Status             string  `json:"status"`
-	IsRecurring        bool    `json:"is_recurring"`
-	HomeVisible        bool    `json:"home_visible"`
-	PublishedInstances int     `json:"published_instances"`
-	FavoriteCount      int64   `json:"favorite_count"`
-	RegistrationCount  int64   `json:"registration_count"`
-	CurrentInstanceID  *string `json:"current_instance_id,omitempty"`
-	Version            int64   `json:"version"`
-	UpdatedAt          string  `json:"updated_at"`
+	ID                 string                 `json:"id"`
+	Title              string                 `json:"title"`
+	ActivityType       *activity.ActivityType `json:"activity_type,omitempty"`
+	ActivityTypeLocked bool                   `json:"activity_type_locked"`
+	Status             string                 `json:"status"`
+	IsRecurring        bool                   `json:"is_recurring"`
+	HomeVisible        bool                   `json:"home_visible"`
+	PublishedInstances int                    `json:"published_instances"`
+	FavoriteCount      int64                  `json:"favorite_count"`
+	RegistrationCount  int64                  `json:"registration_count"`
+	CurrentInstanceID  *string                `json:"current_instance_id,omitempty"`
+	Version            int64                  `json:"version"`
+	UpdatedAt          string                 `json:"updated_at"`
 }
 
 type AdminSeriesPageResponse struct {
@@ -1979,21 +2064,23 @@ type AdminSeriesPageResponse struct {
 }
 
 type AdminInstanceResponse struct {
-	ID                   string                 `json:"id"`
-	SeriesID             string                 `json:"series_id"`
-	IssueNo              int                    `json:"issue_no"`
-	Title                string                 `json:"title"`
-	Status               string                 `json:"status"`
-	ActivityType         *string                `json:"activity_type,omitempty"`
-	QuickTagCodes        []string               `json:"quick_tag_codes"`
-	CoverImageURL        string                 `json:"cover_image_url"`
-	DetailBlocks         []activity.DetailBlock `json:"detail_blocks"`
-	PublicationVersion   int64                  `json:"publication_version"`
-	PresentationRevision int64                  `json:"presentation_revision"`
-	Version              int64                  `json:"version"`
-	ScheduledAt          *string                `json:"scheduled_at,omitempty"`
-	PublishedAt          *string                `json:"published_at,omitempty"`
-	UpdatedAt            string                 `json:"updated_at"`
+	RegistrationSettings *activity.RegistrationSettings `json:"registration_settings,omitempty"`
+	ID                   string                         `json:"id"`
+	SeriesID             string                         `json:"series_id"`
+	IssueNo              int                            `json:"issue_no"`
+	Title                string                         `json:"title"`
+	Status               string                         `json:"status"`
+	ActivityType         *string                        `json:"activity_type,omitempty"`
+	QuickTagCodes        []string                       `json:"quick_tag_codes"`
+	CoverImageURL        string                         `json:"cover_image_url"`
+	GroupJoinImageURL    string                         `json:"group_join_image_url"`
+	DetailBlocks         []activity.DetailBlock         `json:"detail_blocks"`
+	PublicationVersion   int64                          `json:"publication_version"`
+	PresentationRevision int64                          `json:"presentation_revision"`
+	Version              int64                          `json:"version"`
+	ScheduledAt          *string                        `json:"scheduled_at,omitempty"`
+	PublishedAt          *string                        `json:"published_at,omitempty"`
+	UpdatedAt            string                         `json:"updated_at"`
 }
 
 type AdminInstanceCopyResponse struct {
@@ -2012,9 +2099,11 @@ type AdminInstanceCopyLineageResponse struct {
 }
 
 type AdminInstanceListItemResponse struct {
-	Instance     AdminInstanceResponse `json:"instance"`
-	SeriesTitle  string                `json:"series_title"`
-	SessionCount int                   `json:"session_count"`
+	Review       *xiangwanadmin.InstanceReviewSummary `json:"review,omitempty"`
+	PastEligible bool                                 `json:"past_eligible"`
+	Instance     AdminInstanceResponse                `json:"instance"`
+	SeriesTitle  string                               `json:"series_title"`
+	SessionCount int                                  `json:"session_count"`
 }
 
 type AdminInstancePageResponse struct {
@@ -2025,6 +2114,9 @@ type AdminInstancePageResponse struct {
 }
 
 type AdminSessionResponse struct {
+	OperationalEditable          bool                   `json:"operational_editable"`
+	OperationalEditReason        string                 `json:"operational_edit_reason"`
+	OperationalReferenceCount    int64                  `json:"operational_reference_count"`
 	ID                           string                 `json:"id"`
 	InstanceID                   string                 `json:"instance_id"`
 	Title                        string                 `json:"title"`
@@ -2222,6 +2314,8 @@ type AdminInstanceCancellationResponse struct {
 }
 
 type AdminRegistrationResponse struct {
+	SessionStartAt      *string `json:"session_start_at,omitempty"`
+	SessionEndAt        *string `json:"session_end_at,omitempty"`
 	ID                  string  `json:"id"`
 	SeriesID            string  `json:"series_id"`
 	InstanceID          string  `json:"instance_id"`
@@ -2289,6 +2383,7 @@ type AdminCheckinTargetPageResponse struct {
 func projectAdminSeries(value activity.Series) AdminSeriesResponse {
 	result := AdminSeriesResponse{
 		ID: value.ID.String(), Title: value.Title, Status: string(value.Status),
+		ActivityType: value.ActivityType, ActivityTypeLocked: value.ActivityTypeLocked,
 		IsRecurring: value.IsRecurring, HomeVisible: value.HomeVisible,
 		PublishedInstances: value.SuccessfulPublishedInstanceCount,
 		FavoriteCount:      value.FavoriteCount,
@@ -2325,6 +2420,8 @@ func projectAdminInstance(value activity.Instance) AdminInstanceResponse {
 		Status:               string(value.Status),
 		QuickTagCodes:        append([]string(nil), value.QuickTagCodes...),
 		CoverImageURL:        value.CoverImageURL,
+		RegistrationSettings: value.RegistrationSettings,
+		GroupJoinImageURL:    value.GroupJoinImageURL,
 		DetailBlocks:         append([]activity.DetailBlock(nil), value.DetailBlocks...),
 		PublicationVersion:   value.PublicationVersion,
 		PresentationRevision: value.PresentationRevision,
@@ -2443,7 +2540,7 @@ func projectAdminQuestionnaire(
 		options := make([]QuestionnaireOptionResponse, 0, len(field.Options))
 		for _, option := range field.Options {
 			options = append(options, QuestionnaireOptionResponse{
-				Code: option.Code, Label: option.Label,
+				Code: option.Code, Label: option.Label, AllowInput: option.AllowInput,
 			})
 		}
 		result.Fields = append(result.Fields, AdminQuestionnaireFieldResponse{
@@ -2464,7 +2561,7 @@ func projectAdminQuestionnaireTemplate(
 	for _, field := range value.Fields {
 		options := make([]QuestionnaireOptionResponse, 0, len(field.Options))
 		for _, option := range field.Options {
-			options = append(options, QuestionnaireOptionResponse{Code: option.Code, Label: option.Label})
+			options = append(options, QuestionnaireOptionResponse{Code: option.Code, Label: option.Label, AllowInput: option.AllowInput})
 		}
 		fields = append(fields, AdminQuestionnaireFieldResponse{
 			FieldID: field.FieldID.String(), Code: field.Code, Type: field.Type,
@@ -2486,6 +2583,7 @@ func projectAdminQuestionnaireTemplate(
 
 func projectAdminSession(value activity.Session) AdminSessionResponse {
 	return AdminSessionResponse{
+		OperationalEditable: value.OperationalEditable, OperationalEditReason: value.OperationalEditReason, OperationalReferenceCount: value.OperationalReferenceCount,
 		ID: value.ID.String(), InstanceID: value.InstanceID.String(),
 		Title: value.Title, Status: string(value.Status),
 		RegistrationStartAt: formatOptionalAdminTime(value.RegistrationStartAt),
@@ -2511,6 +2609,7 @@ func projectAdminRegistration(
 		ID: value.ID.String(), SeriesID: value.SeriesID.String(),
 		InstanceID: value.InstanceID.String(), SessionID: value.SessionID.String(),
 		InstanceTitle: value.InstanceTitle, SessionTitle: value.SessionTitle,
+		SessionStartAt: formatOptionalAdminTime(value.SessionStartAt), SessionEndAt: formatOptionalAdminTime(value.SessionEndAt),
 		ContactName: value.ContactNameMasked, ContactPhone: value.ContactPhoneMasked,
 		ParticipationStatus: value.ParticipationStatus,
 		PaymentStatus:       value.PaymentStatus, RefundStatus: value.RefundStatus,
@@ -2629,7 +2728,7 @@ func validAdminWriteRequest(c *gin.Context) bool {
 
 func decodeAdminCatalogJSON(c *gin.Context, target any) error {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxAdminCatalogBodyBytes)
-	decoder := json.NewDecoder(c.Request.Body)
+	decoder := json.NewDecoder(uniqueJSONBody(c.Request.Body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		var maxBytesError *http.MaxBytesError
@@ -2647,7 +2746,9 @@ func decodeAdminCatalogJSON(c *gin.Context, target any) error {
 
 func writeAdminCatalogError(c *gin.Context, err error) {
 	switch {
-	case errors.Is(err, xiangwanadmin.ErrInvalidCatalogRequest),
+	case errors.Is(err, xiangwanadmin.ErrDraftHasReferences):
+		writeError(c, errx.NewConflict("活动已有发布记录、场次业务或其他引用，不能删除；请保留记录并按业务规则下架或归档"))
+	case errors.Is(err, activity.ErrInvalidQuestionnaire), errors.Is(err, xiangwanadmin.ErrInvalidCatalogRequest),
 		errors.Is(err, activitypostgres.ErrInvalidPublicationCommand),
 		errors.Is(err, activitypostgres.ErrInvalidInstanceCancellationPreviewCommand),
 		errors.Is(err, activitypostgres.ErrInvalidInstanceCancellationCommand):
@@ -2663,6 +2764,7 @@ func writeAdminCatalogError(c *gin.Context, err error) {
 			"administrator data changed; refresh and retry",
 		))
 	case errors.Is(err, xiangwanadmin.ErrBrandQuickTagInUse),
+		errors.Is(err, xiangwanadmin.ErrInstanceSeriesLocked),
 		errors.Is(err, xiangwanadmin.ErrInstanceNotEnded),
 		errors.Is(err, xiangwanadmin.ErrArchiveNotAllowed),
 		errors.Is(err, xiangwanadmin.ErrPeopleProfileUnavailable):
@@ -2743,6 +2845,8 @@ func writeAdminCatalogError(c *gin.Context, err error) {
 
 func writeReviewResourceError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, resource.ErrManagedReviewPreviewChanged):
+		writeErrorWithData(c, errx.NewConflict("公开照片设置已更新，请重新预览后发布。"), gin.H{"reason": "review_preview_changed"})
 	case errors.Is(err, resource.ErrInvalidReviewResourceCommand):
 		writeError(c, errx.NewBadRequest("invalid review resource"))
 	case errors.Is(err, resource.ErrReviewResourceExternalLink):
@@ -2783,4 +2887,16 @@ func formatOptionalAdminTime(value *time.Time) *string {
 	}
 	formatted := value.UTC().Format(time.RFC3339Nano)
 	return &formatted
+}
+
+// Invalid nested settings are retained as an invalid scope and rejected by the catalog before any write.
+func questionnaireConfigurationFromRequest(p *AdminQuestionnaireConfigurationRequest) *xiangwanadmin.QuestionnaireConfiguration {
+	if p == nil {
+		return nil
+	}
+	value, err := p.command()
+	if err != nil {
+		return &xiangwanadmin.QuestionnaireConfiguration{Scope: "invalid"}
+	}
+	return &value
 }

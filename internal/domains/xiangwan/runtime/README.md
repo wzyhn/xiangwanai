@@ -24,11 +24,19 @@ tables:
   - "xiangwan_admin_grants"
   - "xiangwan_admin_operations"
   - "xiangwan_admin_audit_events"
+  - "xiangwan_presentation_roles"
+  - "xiangwan_policy_epochs"
+  - "xiangwan_policy_heads"
+  - "xiangwan_policy_publications"
+  - "xiangwan_policy_revisions"
+  - "xiangwan_media_safety_reviews"
+  - "xiangwan_refund_funding_proofs"
 events:
   emitted: []
   consumed: []
 config:
   - "XIANGWAN_API_DATABASE_DSN"
+  - "XIANGWAN_SCHEDULED_PUBLICATION_DATABASE_DSN"
   - "XIANGWAN_TENANT_ID"
   - "XIANGWAN_GENERATION_ID"
   - "JWT_SIGNING_KEY"
@@ -49,6 +57,13 @@ config:
   - "XIANGWAN_MANUAL_CONTACT_POLICY_VERSION"
   - "XIANGWAN_MANUAL_CONTACT_POLICY_TEXT"
   - "XIANGWAN_PAID_REGISTRATION_ENABLED"
+  - "XIANGWAN_PAID_REGISTRATION_INTAKE_PAUSED"
+  - "XIANGWAN_AUTOMATIC_REFUND_ENABLED"
+  - "XIANGWAN_REFUND_FUNDING_ENDPOINT"
+  - "XIANGWAN_REFUND_FUNDING_PUBLIC_KEY"
+  - "XIANGWAN_REFUND_FUNDING_TOKEN"
+  - "XIANGWAN_REFUND_OLD_FUNDS_FLOW"
+  - "XIANGWAN_REFUND_NOTIFY_URL"
   - "XIANGWAN_PAYMENT_MERCHANT_ID"
   - "XIANGWAN_PAYMENT_MERCHANT_CONFIG_GENERATION_ID"
   - "XIANGWAN_CANCEL_POLICY_VERSION"
@@ -98,6 +113,8 @@ runbook:
   - "Run go run ./cmd/xiangwan profile-moderation-worker to resolve pending profile moderation jobs"
   - "Run go run ./cmd/xiangwan media-cleanup-worker to expire private review File objects"
   - "Run go run ./cmd/xiangwan coupon-reconciliation-worker to drain eligible Checkin grants and revoked-Checkin corrections"
+  - "Run go run ./cmd/xiangwan scheduled-publication-worker to publish due schedules through the normal authorized publication writer"
+  - "Run go run ./cmd/xiangwan scheduled-publication-worker-health for read-only generation and queue schema readiness; it never claims tasks"
   - "Activate with the expected write epoch and a separate deployment-role PostgreSQL credential"
   - "PostgreSQL is the only runtime state and coordination dependency"
 ---
@@ -296,7 +313,17 @@ The same Xiangwan binary also exposes a dedicated `worker` process for durable
 provider close reconciliation. Its least-privilege configuration contains only
 the customer PostgreSQL identity, exact Tenant/generation, merchant identity,
 and read-only provider key paths; it does not load HTTP JWT, media, callback
-decryption, notification, or Redis configuration. The worker drains due jobs,
+decryption, notification, or Redis configuration. Before each queue poll it
+expires at most 25 due capacity holds for its configured Tenant, locking the
+active runtime generation in the same transaction before business rows. This
+releases capacity, cancels the unpaid reservation and releases a held Coupon
+atomically. Payment `unknown` remains unknown; a later verified SUCCESS follows
+the refund path and never revives an expired reservation. Each sweep has a
+five-second deadline, including database lock waits. Every full or partial batch
+then gives the provider close queue a turn, even if expiry stopped on a retryable
+transaction conflict or deadline. Retryable failures back off one poll interval;
+fatal generation/schema/permission errors still stop before provider work. The
+worker drains due close jobs,
 queries WeChat before every close attempt, exits when its configured generation
 is no longer active, and finishes an in-flight database completion during
 graceful shutdown. A lost close-job lease waits one poll interval and retries;
@@ -384,3 +411,5 @@ fails closed; bootstrap never replaces an active pair. The PostgreSQL bootstrap
 regression covers both restart cases and unchanged activation history.
 Cutover and read-only HTTP verification are documented in
 [`COOLIFY.md`](../../../../deploy/xiangwan/COOLIFY.md).
+
+Managed content/policy schema readiness and refund composition: see [rollout and verification boundaries](../../../../deploy/xiangwan/releases/2026-11-02-managed-content.md). Refund callbacks are provider-authenticated and remain outside generation admission. Pausing new paid intake preserves existing-order convergence. Automatic refunds remain off without a verified signed funding integration.

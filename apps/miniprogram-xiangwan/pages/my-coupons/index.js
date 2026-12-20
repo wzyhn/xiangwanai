@@ -1,4 +1,10 @@
 "use strict";
+const {
+  beginOwnedListRead,
+  clearOwnedList,
+  readOwner,
+  sameOwner,
+} = require("../../utils/owned-list");
 
 const { projectCouponsPage } = require("../../features/coupons/model");
 const { xiangwanApi } = require("../../services/xiangwan-api");
@@ -36,6 +42,7 @@ function createMyCouponsPageDefinition(api = xiangwanApi) {
       loadingMore: false,
       needsLogin: false,
       errorMessage: "",
+      loadMoreError: "",
       emptyMessage: "",
     },
 
@@ -48,6 +55,7 @@ function createMyCouponsPageDefinition(api = xiangwanApi) {
       const version = Number(this._showVersion || 0) + 1;
       this._showVersion = version;
       const app = resolveApp();
+      if (!sameOwner(this._listOwner, readOwner(app))) clearOwnedList(this);
       this.setData({ loading: true, errorMessage: "" });
       Promise.resolve((app && app.runtimeReady) || null)
         .then(() => {
@@ -56,6 +64,7 @@ function createMyCouponsPageDefinition(api = xiangwanApi) {
         })
         .catch((error) => {
           if (!this._active || version !== this._showVersion) return;
+          clearOwnedList(this);
           this.setData({
             loading: false,
             needsLogin: true,
@@ -71,6 +80,7 @@ function createMyCouponsPageDefinition(api = xiangwanApi) {
         void this.loadCoupons(false);
         return;
       }
+      clearOwnedList(this);
       this.setData({
         needsLogin: true,
         items: [],
@@ -102,7 +112,8 @@ function createMyCouponsPageDefinition(api = xiangwanApi) {
     },
 
     onReachBottom() {
-      if (this.data.nextCursor && !this.data.loadingMore) void this.loadCoupons(true);
+      if (this.data.nextCursor && !this.data.loadingMore && !this.data.loadMoreError)
+        void this.loadCoupons(true);
     },
 
     async loginAndLoad() {
@@ -127,13 +138,25 @@ function createMyCouponsPageDefinition(api = xiangwanApi) {
     },
 
     async loadCoupons(append) {
-      if (append && (!this.data.nextCursor || this.data.loadingMore)) return;
+      if (append && (!this.data.nextCursor || this.data.loading || this.data.loadingMore)) return;
       const version = Number(this._requestVersion || 0) + 1;
       this._requestVersion = version;
+      const context = beginOwnedListRead(this, resolveApp());
+      if (!context) {
+        if (typeof wx !== "undefined" && wx.stopPullDownRefresh) wx.stopPullDownRefresh();
+        return;
+      }
+      if (context.changed) append = false;
       this.setData(
         append
-          ? { loadingMore: true, errorMessage: "" }
-          : { loading: true, errorMessage: "", emptyMessage: "" },
+          ? { loadingMore: true, loadMoreError: "" }
+          : {
+              loading: true,
+              loadingMore: false,
+              errorMessage: "",
+              loadMoreError: "",
+              emptyMessage: "",
+            },
       );
       try {
         const page = projectCouponsPage(
@@ -143,7 +166,7 @@ function createMyCouponsPageDefinition(api = xiangwanApi) {
             limit: 20,
           }),
         );
-        if (!this._active || version !== this._requestVersion) return;
+        if (!this._active || version !== this._requestVersion || !context.isCurrent()) return;
         const items = append ? mergeCoupons(this.data.items, page.items) : page.items;
         this.setData({
           items,
@@ -152,28 +175,46 @@ function createMyCouponsPageDefinition(api = xiangwanApi) {
           emptyMessage: items.length ? "" : "当前分类还没有优惠券",
         });
       } catch (error) {
-        if (!this._active || version !== this._requestVersion) return;
-        if (Number(error && error.statusCode) === 401) {
-          this.setData({ needsLogin: true, items: [], nextCursor: "", asOf: "" });
+        if (!this._active || version !== this._requestVersion || !context.isCurrent()) return;
+        const statusCode = Number(error && error.statusCode);
+        const accessRejected = statusCode === 401 || statusCode === 403;
+        if (accessRejected) {
+          clearOwnedList(this);
+          this.setData({ needsLogin: statusCode === 401 });
         }
         if (append && Number(error && error.statusCode) === 409) {
           this.setData({ nextCursor: "" });
           return this.loadCoupons(false);
         }
-        this.setData({ errorMessage: getUserMessage(error, "优惠券加载失败，请稍后重试") });
+        this.setData({
+          [append && !accessRejected ? "loadMoreError" : "errorMessage"]: getUserMessage(
+            error,
+            "优惠券加载失败，请稍后重试",
+          ),
+        });
       } finally {
         if (this._active && version === this._requestVersion) {
-          this.setData({ loading: false, loadingMore: false });
+          if (context.isCurrent()) this.setData({ loading: false, loadingMore: false });
+          if (typeof wx !== "undefined" && wx.stopPullDownRefresh) wx.stopPullDownRefresh();
         }
-        if (typeof wx !== "undefined" && wx.stopPullDownRefresh) wx.stopPullDownRefresh();
       }
     },
 
     selectState(event) {
-      const state = String(event.currentTarget.dataset.value || "").trim();
+      const state = String(
+        (event.detail && event.detail.value) ||
+          (event.currentTarget &&
+            event.currentTarget.dataset &&
+            event.currentTarget.dataset.value) ||
+          "",
+      ).trim();
       if (!STATE_VALUES.has(state) || state === this.data.activeState) return;
-      this.setData({ activeState: state });
+      this.setData({ activeState: state, items: [], nextCursor: "", asOf: "" });
       void this.loadCoupons(false);
+    },
+
+    retryMore() {
+      return this.loadCoupons(true);
     },
 
     retry() {
@@ -182,8 +223,23 @@ function createMyCouponsPageDefinition(api = xiangwanApi) {
     },
 
     openOrder(event) {
-      const orderId = String(event.currentTarget.dataset.orderId || "").trim();
-      if (!orderId || typeof wx === "undefined" || typeof wx.navigateTo !== "function") return;
+      if (!this._active || !this._listOwner) return;
+      const owner = readOwner(resolveApp());
+      if (!sameOwner(this._listOwner, owner)) {
+        clearOwnedList(this);
+        this.setData({ needsLogin: !owner, errorMessage: "登录状态已变化，请刷新后再操作" });
+        return;
+      }
+      const { couponId, orderId } = event?.currentTarget?.dataset || {};
+      if (
+        !orderId ||
+        !this.data.items.some(
+          (item) => item.couponId === couponId && item.activeOrderId === orderId,
+        ) ||
+        typeof wx === "undefined" ||
+        typeof wx.navigateTo !== "function"
+      )
+        return;
       wx.navigateTo({
         url: `/pages/order-detail/index?order_id=${encodeURIComponent(orderId)}`,
       });

@@ -115,6 +115,7 @@ func TestPublicReviewHandlerReturnsSafeAnonymousProjection(t *testing.T) {
 		envelope.Data.InstanceID != instanceID.String() ||
 		envelope.Data.InstanceTitle != "September Night" ||
 		envelope.Data.SuccessfulPublishedInstanceCount != 3 ||
+		envelope.Data.CompletedInstanceCount != 1 ||
 		envelope.Data.HistoricalRegistrationCount != 42 ||
 		envelope.Data.SelectedSessionID != sessionID.String() ||
 		len(envelope.Data.Documents) != 1 ||

@@ -68,6 +68,7 @@ func validPastActivityItem(status InstanceStatus) PastActivityItem {
 		SeriesID:                         uuid.New(),
 		SeriesTitle:                      "AI Community Nights",
 		SuccessfulPublishedInstanceCount: 3,
+		CompletedInstanceCount:           1,
 		HistoricalRegistrationCount:      42,
 		InstanceID:                       uuid.New(),
 		InstanceTitle:                    "September Night",

@@ -1,7 +1,7 @@
 "use strict";
 
 // 守护 tdesign 打包裁剪的一致性:
-// - WXML 用到的 <t-*> 必须在 app.json 全局注册;
+// - WXML 用到的 <t-*> 必须在所属页面/组件显式注册;
 // - 依赖闭包(usingComponents 图 + JS import 图,两级都要)内的 tdesign 目录
 //   不得出现在 project.config.json packOptions.ignore;
 // - ignore 里的 tdesign 目录必须真实存在且不在闭包内。
@@ -21,19 +21,27 @@ function readJSON(relativePath) {
 }
 
 function collectUsedTags() {
-  const used = new Set();
+  const used = new Map();
   const pagesRoot = path.join(APP_ROOT, "pages");
   for (const entry of fs.readdirSync(pagesRoot)) {
     const wxml = path.join(pagesRoot, entry, "index.wxml");
     if (!fs.existsSync(wxml)) continue;
+    const components =
+      JSON.parse(fs.readFileSync(wxml.replace(/\.wxml$/, ".json"), "utf8")).usingComponents || {};
     for (const match of fs.readFileSync(wxml, "utf8").matchAll(/<t-[a-z-]+/g)) {
-      used.add(match[0].slice(1));
+      const tag = match[0].slice(1);
+      assert.ok(components[tag], `${wxml} 缺少 ${tag} 的本地注册`);
+      used.set(tag, components[tag]);
     }
   }
   const tabBarWxml = path.join(APP_ROOT, "custom-tab-bar", "index.wxml");
   if (fs.existsSync(tabBarWxml)) {
-    for (const match of fs.readFileSync(tabBarWxml, "utf8").matchAll(/<t-[a-z-]+/g))
-      used.add(match[0].slice(1));
+    const components = readJSON("custom-tab-bar/index.json").usingComponents || {};
+    for (const match of fs.readFileSync(tabBarWxml, "utf8").matchAll(/<t-[a-z-]+/g)) {
+      const tag = match[0].slice(1);
+      assert.ok(components[tag], `底栏缺少 ${tag} 的本地注册`);
+      used.set(tag, components[tag]);
+    }
   }
   return used;
 }
@@ -113,32 +121,30 @@ test("tdesign pack trim stays consistent with actual component usage", () => {
   const project = readJSON("project.config.json");
   const usedTags = collectUsedTags();
 
-  // 1) WXML 用到的组件必须已注册(未注册时真机直接渲染失败)。
-  for (const tag of usedTags) {
-    assert.ok(
-      app.usingComponents && app.usingComponents[tag],
-      `${tag} 在页面 WXML 中使用但未在 app.json 全局注册`,
-    );
-  }
+  // Local registration makes each page's requiredComponents graph explicit.
+  assert.equal(Object.keys(app.usingComponents || {}).length, 0);
 
   // 2) 从"实际使用的组件"出发计算两级依赖闭包。
-  const seedDirs = [...usedTags]
-    .map((tag) => dirOfComponentPath(app.usingComponents[tag]))
-    .filter(Boolean);
+  const seedDirs = [...usedTags.values()].map(dirOfComponentPath).filter(Boolean);
   const closure = dependencyClosure(seedDirs);
-
-  // 3) 全局注册指向的目录必须在闭包内(注册即可能被注入,不能被裁掉)。
-  for (const [tag, componentPath] of Object.entries(app.usingComponents || {})) {
-    const dir = dirOfComponentPath(componentPath);
-    if (dir && String(componentPath).includes("tdesign-miniprogram")) {
-      assert.ok(closure.has(dir), `app.json 注册的 ${tag} 依赖目录 ${dir} 不在使用闭包内`);
-    }
-  }
 
   // 4) ignore 的 tdesign 目录必须存在,且不在闭包内;闭包内的目录绝不能被 ignore。
   //    miniprogram_npm 是本地构建产物、不进 git:干净 checkout(如 CI)上目录
   //    尚不存在,目录级断言只在产物存在时强制(2026-09-19 codex follow-up)。
   const tdesignBuilt = fs.existsSync(TDESIGN_ROOT);
+  if (tdesignBuilt) {
+    for (const componentPath of usedTags.values()) {
+      const entry = path.join(APP_ROOT, componentPath.replace(/^\//, ""));
+      for (const extension of [".js", ".json", ".wxml", ".wxss"]) {
+        assert.ok(fs.existsSync(entry + extension), `组件构建产物缺失: ${entry}${extension}`);
+      }
+    }
+    for (const dependency of ["tslib", "dayjs"]) {
+      const entry = path.join(APP_ROOT, "miniprogram_npm", dependency, "index.js");
+      assert.ok(fs.existsSync(entry), `裸导入入口缺失: ${entry}`);
+      assert.ok(require(entry), `运行时入口不可加载: ${entry}`);
+    }
+  }
   const ignoredFolders = ((project.packOptions && project.packOptions.ignore) || [])
     .filter(
       (entry) =>

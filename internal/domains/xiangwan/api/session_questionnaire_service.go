@@ -40,6 +40,7 @@ type sessionQuestionnaireReader interface {
 }
 
 type SessionQuestionnaireService struct {
+	preparationWriter   questionnairePreparationWriter
 	tenantID            uuid.UUID
 	sessionReader       questionnaireSessionReader
 	questionnaireReader sessionQuestionnaireReader
@@ -110,4 +111,18 @@ func (service *SessionQuestionnaireService) Read(
 		)
 	}
 	return activity.CloneSessionQuestionnaire(questionnaire), nil
+}
+
+type questionnairePreparationWriter interface {
+	SaveQuestionnaireAnswers(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID, []activity.QuestionnaireAnswer) error
+}
+
+func (s *SessionQuestionnaireService) SetPreparationWriter(writer questionnairePreparationWriter) {
+	s.preparationWriter = writer
+}
+func (s *SessionQuestionnaireService) SaveQuestionnaireAnswers(ctx context.Context, principal, session, operation, version uuid.UUID, answers []activity.QuestionnaireAnswer) error {
+	if s == nil || s.preparationWriter == nil {
+		return ErrInvalidSessionQuestionnaireService
+	}
+	return s.preparationWriter.SaveQuestionnaireAnswers(ctx, principal, session, operation, version, answers)
 }

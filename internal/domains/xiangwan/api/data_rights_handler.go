@@ -193,7 +193,7 @@ func decodeDataRightsSubmission(
 		c.Request.Body,
 		maxDataRightsSubmissionBodyBytes,
 	)
-	decoder := json.NewDecoder(c.Request.Body)
+	decoder := json.NewDecoder(uniqueJSONBody(c.Request.Body))
 	decoder.DisallowUnknownFields()
 	var payload DataRightsSubmissionHTTPRequest
 	if err := decoder.Decode(&payload); err != nil {
@@ -225,11 +225,14 @@ func decodeDataRightsSubmission(
 
 func writeDataRightsError(c *gin.Context, err error) {
 	switch {
+	case isCurrentPolicyConflict(err):
+		writeError(c, errx.NewConflict("Data Rights facts changed; retry"))
 	case errors.Is(err, ErrInvalidDataRightsRequest),
 		errors.Is(err, datarights.ErrInvalidSubmission),
 		errors.Is(err, datarightspostgres.ErrInvalidSubmissionCommand):
 		writeError(c, errx.NewBadRequest("invalid Data Rights request"))
-	case errors.Is(err, ErrDataRightsPolicyUnavailable):
+	case errors.Is(err, ErrDataRightsPolicyUnavailable),
+		errors.Is(err, datarightspostgres.ErrDataRightsGenerationInactive):
 		c.PureJSON(http.StatusServiceUnavailable, response.Body{
 			Code:    int(errx.CodeInternal),
 			Message: "service unavailable",

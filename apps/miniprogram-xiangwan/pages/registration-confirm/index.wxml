@@ -1,74 +1,203 @@
 <view class="page confirm-page">
-  <view class="state-panel state-error" wx:if="{{invalidMessage}}">
-    <view>{{invalidMessage}}</view>
-    <t-button block theme="primary" variant="text" size="small" t-class="text-button" bindtap="backToDetail">返回活动详情</t-button>
-  </view>
-
-  <block wx:elif="{{draft}}">
-    <!-- 原型 .registration-summary -->
-    <view class="registration-summary">
-      <view class="registration-summary-copy">
-        <text class="registration-summary-kicker">确认报名</text>
-        <text class="registration-summary-title">{{draft.title}}</text>
-        <text class="registration-summary-meta" wx:if="{{draft.sessionTitle}}">场次：{{draft.sessionTitle}}</text>
-        <text class="registration-summary-meta" wx:elif="{{draft.instanceTitle && draft.instanceTitle !== draft.title}}">{{draft.instanceTitle}}</text>
-        <text class="registration-summary-meta">{{draft.startAt}} 至 {{draft.endAt}}</text>
+  <view class="state-panel state-error" wx:if="{{invalidMessage}}"
+    ><view>{{invalidMessage}}</view
+    ><t-button variant="text" bindtap="backToDetail">返回活动详情</t-button></view
+  >
+  <view class="state-panel" wx:elif="{{loading && !draft}}"
+    ><t-loading theme="circular" text="正在核对报名信息…"
+  /></view>
+  <block wx:if="{{draft && !invalidMessage}}">
+    <view class="booking-summary">
+      <view wx:if="{{draft.coverImageUrl}}" class="booking-cover">
+        <t-image
+          shape="round"
+          src="{{draft.coverImageUrl}}"
+          mode="aspectFill"
+          width="100%"
+          height="100%"
+          binderror="coverFailed"
+        />
       </view>
-      <view class="registration-summary-price">{{draft.price}}</view>
-    </view>
-
-    <view class="section-heading">报名与场次</view>
-    <view class="detail-list">
-      <view class="detail-list-row"><text class="detail-list-key">联系人</text><text class="detail-list-value">{{draft.contactName}}</text></view>
-      <view class="detail-list-row"><text class="detail-list-key">联系电话</text><text class="detail-list-value">{{draft.contactPhoneMasked}}</text></view>
-      <view class="detail-list-row"><text class="detail-list-key">地点</text><text class="detail-list-value">{{draft.venue || '以活动通知为准'}}</text></view>
-      <view class="detail-list-row" wx:if="{{draft.address}}"><text class="detail-list-key">详细地址</text><text class="detail-list-value">{{draft.address}}</text></view>
-      <view class="detail-list-row"><text class="detail-list-key">活动原价</text><text class="detail-list-value price">{{draft.price}}</text></view>
-    </view>
-
-    <view class="section-heading">使用优惠券（可选）</view>
-    <view class="coupon-choice-note" wx:if="{{couponLoading}}">正在读取可用优惠券…</view>
-    <view class="coupon-choice-note" wx:elif="{{couponMessage}}">{{couponMessage}}</view>
-    <view class="coupon-choice-list" wx:elif="{{coupons.length}}">
-      <view class="coupon-choice coupon-choice-none {{selectedCouponId ? '' : 'selected'}}" data-coupon-id="" bindtap="selectCoupon">
-        <view><text class="coupon-choice-title">不使用优惠券</text><text class="coupon-choice-subtitle">按活动原价提交</text></view>
-        <text class="coupon-choice-check">{{selectedCouponId ? '○' : '●'}}</text>
-      </view>
-      <view class="coupon-choice {{selectedCouponId === item.couponId ? 'selected' : ''}}" wx:for="{{coupons}}" wx:key="couponId" data-coupon-id="{{item.couponId}}" bindtap="selectCoupon">
-        <view><text class="coupon-choice-title">减 {{item.faceValueText}}</text><text class="coupon-choice-subtitle">{{item.minimumOrderText}} · {{item.applicabilityText}}</text></view>
-        <text class="coupon-choice-check">{{selectedCouponId === item.couponId ? '●' : '○'}}</text>
+      <view wx:else class="booking-cover booking-cover-empty">享玩</view>
+      <view class="booking-summary-copy">
+        <view class="booking-type" wx:if="{{draft.activityType}}">
+          <t-tag theme="primary" variant="light" shape="round">{{draft.activityType}}</t-tag>
+        </view>
+        <text class="booking-title">{{draft.title}}</text>
+        <text class="booking-meta">{{draft.scheduleText || draft.startAt + ' 至 ' + draft.endAt}}</text>
+        <text class="booking-meta">{{draft.venue || '以活动通知为准'}}</text>
       </view>
     </view>
-    <view class="coupon-choice-note" wx:if="{{draft.couponDiscountText}}">已减 {{draft.couponDiscountText}}，报名提交后生效。</view>
-
-    <view class="section-heading">报名规则</view>
-    <view class="field-hint">已同意本次报名的隐私与联系人政策。</view>
-    <t-button block theme="primary" variant="text" size="small" t-class="text-button policy-action" bindtap="openPoliciesPage">查看隐私与联系人政策 ›</t-button>
-
-    <block wx:if="{{draft.questionnaireAnswers.length}}">
-      <view class="section-heading">问卷答案</view>
-      <view class="answer-row" wx:for="{{draft.questionnaireAnswers}}" wx:key="fieldId">
-        <view class="answer-label">{{item.label}}</view>
-        <view class="answer-value">{{item.value}}</view>
-      </view>
-    </block>
-
-    <view class="truth-note confirm-truth">提交时会再次确认活动费用、剩余名额和报名状态。</view>
-    <view class="form-error confirm-feedback" wx:if="{{submitMessage}}">{{submitMessage}}</view>
-    <t-button block theme="default" variant="outline" shape="round" t-class="secondary-button form-submit" wx:if="{{conflictAction === 'refresh_form'}}" bindtap="backToForm">返回报名表并刷新</t-button>
-    <t-button block theme="default" variant="outline" shape="round" t-class="secondary-button form-submit" wx:elif="{{conflictAction === 'new_submission'}}" bindtap="backToForm">返回报名表重新提交</t-button>
-    <t-button block theme="default" variant="outline" shape="round" t-class="secondary-button form-submit" wx:elif="{{conflictAction === 'open_registrations'}}" bindtap="openMyRegistrations">查看我的报名</t-button>
-
-    <!-- 原型 .pay-bar -->
+    <view class="booking-section-title">报名人信息</view>
+    <t-cell
+      t-class="booking-contact-cell"
+      t-class-left="booking-contact-avatar"
+      title="{{draft.contactName}}"
+      description="{{draft.contactPhoneMasked}}"
+      aria-label="{{writeUnknown || submitting || conflicted ? '' : '修改报名人信息'}}"
+      arrow="{{!writeUnknown && !submitting && !conflicted}}"
+      hover="{{!writeUnknown && !submitting && !conflicted}}"
+      bind:click="editContact"
+    >
+      <t-avatar slot="image" size="74rpx" image="{{draft.avatarUrl}}" alt="享" binderror="avatarFailed">享</t-avatar>
+    </t-cell>
+    <t-cell
+      wx:if="{{draft.questionnaireConfigured}}"
+      t-class="booking-contact-cell"
+      title="{{draft.questionnaireScope === 'series' ? '系列报名问卷' : '本场报名问卷'}}"
+      arrow="{{!writeUnknown && !submitting && !conflicted}}"
+      hover="{{!writeUnknown && !submitting && !conflicted}}"
+      bind:click="editQuestionnaire"
+    >
+      <t-tag slot="note" theme="success" variant="light" shape="round">已完善</t-tag>
+    </t-cell>
+    <view class="booking-section-title">优惠</view>
+    <t-button
+      id="confirm-coupon-open"
+      wx:if="{{coupons.length && !couponLoading && !writeUnknown && !conflicted}}"
+      block
+      theme="default"
+      variant="text"
+      t-class="confirmation-coupon-button"
+      custom-style="width:100%;height:auto;padding:0;border:0;text-align:left;white-space:normal;"
+      disabled="{{submitting || loading || quoteLoading}}"
+      bindtap="toggleCoupons"
+    >
+      <view class="booking-coupon"
+        ><t-icon name="coupon" size="32rpx" color="#52687f" /><text class="booking-coupon-label"
+          >活动优惠券</text
+        ><text class="booking-coupon-state"
+          >{{selectedCouponId ? '已选择' : coupons.length + ' 张可用'}}</text
+        ><t-icon name="chevron-right" size="26rpx" color="#8291a6"
+      /></view>
+    </t-button>
+    <view class="booking-coupon" wx:else
+      ><t-icon name="coupon" size="32rpx" color="#8b98a8" /><text class="booking-coupon-label"
+        >活动优惠券</text
+      ><text class="booking-coupon-state"
+        >{{couponLoading ? '正在读取…' : selectedCouponId ? '已选择' : '暂无可用'}}</text
+      ></view
+    >
+    <view class="field-hint" wx:if="{{couponNotice}}">{{couponNotice}}</view>
+    <view class="field-hint" wx:if="{{couponMessage}}">{{couponMessage}}</view>
+    <t-button
+      wx:if="{{couponMessage && !writeUnknown && !conflicted}}"
+      theme="primary"
+      variant="text"
+      size="small"
+      disabled="{{couponLoading || submitting || loading}}"
+      bindtap="retryCoupons"
+      >重新读取优惠券</t-button
+    >
+    <view class="booking-fees"
+      ><view><text>活动价格</text><text>{{quote ? quote.priceText : '—'}}</text></view
+      ><view
+        ><text>优惠金额</text
+        ><text
+          >{{quote ? (quote.discount_cents > 0 ? '-' : '') + quote.discountText : '—'}}</text
+        ></view
+      ><view class="booking-total"
+        ><text>实付</text><text>{{quote ? quote.payableText : '—'}}</text></view
+      ></view
+    >
+    <view class="form-agreement-controls booking-agreement-row" aria-role="group" aria-label="活动须知确认">
+      <t-checkbox-group
+        value="{{noticeAcknowledged ? ['notice'] : []}}"
+        disabled="{{submitting || writeUnknown}}"
+        bindchange="updateNotice"
+      >
+        <t-checkbox value="notice" label="我已阅读并同意" icon="rectangle" borderless />
+      </t-checkbox-group>
+      <t-button id="booking-agreement-notice" theme="primary" variant="text" size="extra-small"
+        custom-style="margin: 0; padding: 0; width: auto; justify-content: flex-start;"
+        aria-expanded="{{noticeExpanded}}" bindtap="toggleNotice">《活动须知》</t-button>
+    </view>
+    <view class="booking-notice" wx:if="{{noticeExpanded}}"
+      ><view class="booking-notice-content">{{draft.activityNotice}}</view
+      ><view class="booking-cancellation-note" wx:if="{{draft.cancellationPolicyContent}}"><view class="booking-notice-subtitle">取消与退款（平台已公布政策）</view><view>{{draft.cancellationPolicyContent}}</view></view
+      ><t-button theme="primary" variant="text" size="small" bindtap="openPoliciesPage"
+        >查看当前政策</t-button
+      ></view
+    >
+    <view class="field-hint" wx:if="{{loading || quoteLoading}}"
+      >正在向服务端确认费用与报名资格…</view
+    >
+    <view class="form-error" wx:if="{{quoteError}}">{{quoteError}}</view>
+    <t-button wx:if="{{quoteError && !conflicted && !writeUnknown}}" variant="text" bindtap="retry"
+      >重新读取费用</t-button
+    >
+    <view class="form-error" wx:if="{{submitMessage}}">{{submitMessage}}</view>
+    <t-button
+      wx:if="{{conflictAction === 'refresh_form'}}"
+      variant="outline"
+      block
+      bindtap="backToForm"
+      >刷新报名资料并重新核对</t-button
+    >
+    <t-button
+      wx:elif="{{conflictAction === 'open_registrations'}}"
+      variant="outline"
+      block
+      bindtap="openMyRegistrations"
+      >查看我的报名</t-button
+    >
     <view class="bottom-action-spacer"></view>
-    <view class="pay-bar">
-      <view><text class="pay-bar-label">最终应付</text><text class="pay-bar-amount">{{draft.payableText || draft.price}}</text></view>
-      <t-button theme="primary" shape="rectangle"
-        t-class="primary-button confirm-submit-button"
+    <view class="pay-bar booking-pay-bar"
+      ><view
+        ><text class="pay-bar-label">合计</text
+        ><text class="pay-bar-amount">{{quote ? quote.payableText : '—'}}</text></view
+      ><t-button
+        theme="primary"
+        shape="rectangle"
+        t-class="booking-submit"
         loading="{{submitting}}"
-        disabled="{{submitting || submitted || conflicted}}"
+        disabled="{{submitting || submitted || conflicted || loading || quoteLoading || (!writeUnknown && (!quote || quoteError))}}"
         bindtap="submitRegistration"
-      >{{submitted ? '已提交' : '确认并提交报名'}}</t-button>
-    </view>
+        >{{writeUnknown ? '核对并重试报名' : quote && quote.payable_cents > 0 ? '微信支付 ' +
+        quote.payableText : '确认报名'}}</t-button
+      ></view
+    >
   </block>
 </view>
+
+<t-popup
+  visible="{{couponExpanded && !writeUnknown && !conflicted && !invalidMessage}}"
+  placement="bottom"
+  bindvisible-change="couponVisibilityChanged"
+  custom-style="border-radius:24rpx 24rpx 0 0;overflow:hidden;"
+>
+  <view class="coupon-popup">
+    <view class="coupon-popup-heading"
+      ><view class="coupon-popup-title">选择优惠券</view
+      ><view class="coupon-popup-close"
+        ><t-button
+          id="confirm-coupon-close"
+          custom-style="width:100%;height:80rpx;padding:0;"
+          theme="primary"
+          variant="text"
+          size="small"
+          bindtap="closeCoupons"
+          >完成</t-button
+        ></view
+      ></view
+    >
+    <view class="coupon-popup-note">优惠金额以重新确认的费用为准</view>
+    <scroll-view class="coupon-popup-scroll" scroll-y enhanced>
+      <t-radio-group
+        value="{{selectedCouponId}}"
+        disabled="{{submitting || writeUnknown || conflicted || quoteLoading}}"
+        bindchange="selectCoupon"
+      >
+        <t-radio value="" label="不使用优惠券" borderless />
+        <t-radio
+          wx:for="{{coupons}}"
+          wx:key="couponId"
+          value="{{item.couponId}}"
+          label="减 {{item.faceValueText}}"
+          content="{{item.minimumOrderText}} · {{item.applicabilityText}}"
+          borderless
+        />
+      </t-radio-group>
+    </scroll-view>
+  </view>
+</t-popup>

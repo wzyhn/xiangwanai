@@ -21,6 +21,9 @@ import (
 	"time"
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/payment"
+	"github.com/wzyhn/xiangwanai/internal/pkg/logx"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 const (
@@ -68,6 +71,20 @@ func TestNotificationDecoderVerifiesDecryptsAndProjectsSuccess(t *testing.T) {
 	}
 }
 
+func TestNotificationDecoderBoundsBodyWithoutHTTPMiddleware(t *testing.T) {
+	t.Parallel()
+	decoder := mustNotificationDecoder(t, mustNotificationRSAKey(t), testNotificationAPIv3Key)
+	const offered = 3 * maxNotificationBodyBytes
+	reader := &io.LimitedReader{R: strings.NewReader(strings.Repeat(" ", offered)), N: offered}
+	request := httptest.NewRequest(http.MethodPost, "/notifications", reader)
+	if _, err := decoder.Decode(context.Background(), request); !errors.Is(err, ErrInvalidNotification) {
+		t.Fatalf("oversized notification was not rejected: %v", err)
+	}
+	if consumed := offered - reader.N; consumed > maxNotificationBodyBytes+1 {
+		t.Fatalf("decoder consumed %d bytes before rejecting oversized input", consumed)
+	}
+}
+
 func TestNotificationDecoderRejectsTamperingWrongIdentityAndWrongKey(t *testing.T) {
 	t.Parallel()
 
@@ -79,11 +96,14 @@ func TestNotificationDecoderRejectsTamperingWrongIdentityAndWrongKey(t *testing.
 		eventType  string
 		appID      string
 		tamperBody bool
+		serial     string
+		stage      string
 	}{
-		{name: "signature tampering", apiKey: testNotificationAPIv3Key, eventType: payment.PaymentNotificationEventTransactionSuccess, appID: testNotificationAppID, tamperBody: true},
-		{name: "wrong app identity", apiKey: testNotificationAPIv3Key, eventType: payment.PaymentNotificationEventTransactionSuccess, appID: "wxother1234567890"},
-		{name: "wrong event", apiKey: testNotificationAPIv3Key, eventType: "TRANSACTION.CLOSED", appID: testNotificationAppID},
-		{name: "wrong decryption key", apiKey: "different-api-v3-key-for-tests!!", eventType: payment.PaymentNotificationEventTransactionSuccess, appID: testNotificationAppID},
+		{name: "signature tampering", apiKey: testNotificationAPIv3Key, eventType: payment.PaymentNotificationEventTransactionSuccess, appID: testNotificationAppID, tamperBody: true, stage: "signature_verification"},
+		{name: "wrong app identity", apiKey: testNotificationAPIv3Key, eventType: payment.PaymentNotificationEventTransactionSuccess, appID: "wxother1234567890", stage: "merchant_or_app"},
+		{name: "wrong event", apiKey: testNotificationAPIv3Key, eventType: "TRANSACTION.CLOSED", appID: testNotificationAppID, stage: "notification_fields"},
+		{name: "wrong decryption key", apiKey: "different-api-v3-key-for-tests!!", eventType: payment.PaymentNotificationEventTransactionSuccess, appID: testNotificationAppID, stage: "resource_authentication"},
+		{name: "unknown signing key", apiKey: testNotificationAPIv3Key, eventType: payment.PaymentNotificationEventTransactionSuccess, appID: testNotificationAppID, serial: "PUB_KEY_ID_OTHER", stage: "signing_key_mismatch"},
 	}
 	for _, test := range tests {
 		test := test
@@ -101,11 +121,20 @@ func TestNotificationDecoderRejectsTamperingWrongIdentityAndWrongKey(t *testing.
 				request.Body = http.NoBody
 				request.Body = io.NopCloser(strings.NewReader(string(rawBody) + " "))
 			}
-			if _, err := decoder.Decode(context.Background(), request); !errors.Is(
+			if test.serial != "" {
+				request.Header.Set("Wechatpay-Serial", test.serial)
+			}
+			core, logs := observer.New(zap.WarnLevel)
+			ctx := logx.WithContext(context.Background(), zap.New(core))
+			if _, err := decoder.Decode(ctx, request); !errors.Is(
 				err,
 				ErrInvalidNotification,
 			) {
 				t.Fatalf("Decode(invalid) error = %v", err)
+			}
+			entries := logs.All()
+			if len(entries) != 1 || len(entries[0].ContextMap()) != 1 || entries[0].ContextMap()["stage"] != test.stage {
+				t.Fatalf("unexpected notification diagnostics: %+v", entries)
 			}
 		})
 	}

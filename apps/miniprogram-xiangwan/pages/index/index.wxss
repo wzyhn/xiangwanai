@@ -1,95 +1,23 @@
-/* 首页页级样式：公共组件类在 app.wxss（严格对齐原型 styles.css） */
-
+/* 首页按原型：白底行式列表、左海报右内容；顶部图片按已确认需求铺满叠字。 */
 .home-page {
   padding-top: 0;
+  padding-left: 40rpx;
+  padding-right: 40rpx;
+  background: #fff;
 }
-
-.brand-hero-image {
-  display: block;
-  width: 100%;
-  height: 330rpx;
-}
-
-/* 原型 .topics 横向滚动条隐藏 */
-.topics {
-  width: 100%;
-  white-space: nowrap;
-}
-
-.topic-pill-pressed {
-  opacity: 0.7;
-}
-
-.filter-trigger-pressed {
-  background: #f6f8fb;
-}
-
-.feed {
-  padding-bottom: 12rpx;
-}
-
-.event-social {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  flex-direction: column;
-  gap: 4rpx;
-}
-
-.event-participants {
-  gap: 8rpx;
-  padding-top: 0;
-}
-
-.event-schedule {
-  display: flex;
-  flex-direction: column;
-  gap: 6rpx;
-}
-
-.event-session {
-  overflow: hidden;
-  color: #6f7c8d;
-  font-size: 22rpx;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .home-hero {
   position: relative;
-  margin-right: -28rpx;
-  margin-left: -28rpx;
+  overflow: hidden;
+  margin-top: 20rpx;
+  border-radius: 20rpx;
+  background: #eef4fb;
 }
 .home-hero .home-intro {
   margin: 0;
-  padding: 28rpx;
-}
-.home-hero-with-image {
-  min-height: 330rpx;
-}
-.home-hero-with-image .brand-hero-image {
-  position: absolute;
-  top: 0;
-  left: 0;
-  height: 100%;
-}
-.home-hero-with-image .home-intro {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  min-height: 330rpx;
-  box-sizing: border-box;
-  padding-top: 60rpx;
-  color: #fff;
-  background: linear-gradient(transparent, rgba(10, 24, 42, 0.82));
-}
-.home-hero-with-image .eyebrow,
-.home-hero-with-image .home-title,
-.home-hero-with-image .home-kicker,
-.home-hero-with-image .home-slogan {
-  color: #fff;
+  padding: 40rpx 32rpx 44rpx;
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(135deg, #f5f9ff, #eef4fb);
 }
 .home-hero .home-brand-line {
   flex-wrap: wrap;
@@ -99,25 +27,206 @@
 .home-hero .home-title {
   min-width: 0;
   white-space: normal;
-  word-break: break-word;
-  font-size: 44rpx;
+  overflow-wrap: anywhere;
+  font-size: 52rpx;
   line-height: 1.3;
 }
 .home-hero .home-kicker {
   margin-left: 0;
   white-space: normal;
-  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .home-hero .home-slogan {
-  margin-top: 10rpx;
-  line-height: 1.5;
-  word-break: break-word;
+  margin-top: 20rpx;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
 }
-.filter-trigger-copy {
+.home-hero-with-image {
+  display: flex;
+  min-height: 380rpx;
+  flex-direction: column;
+  justify-content: flex-end;
+  margin: 0 -40rpx;
+  border-radius: 0;
+  background: #253346;
+}
+.home-hero-with-image .brand-hero-image {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+}
+.home-hero-with-image .home-intro {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 72rpx 40rpx 32rpx;
+  background: linear-gradient(
+    180deg,
+    rgba(9, 20, 34, 0) 0,
+    rgba(9, 20, 34, 0.65) 64rpx,
+    rgba(9, 20, 34, 0.84) 100%
+  );
+}
+.home-hero-with-image .eyebrow,
+.home-hero-with-image .home-title {
+  color: #fff;
+}
+.home-hero-with-image .home-brand-line {
+  margin-top: 8rpx;
+}
+.home-hero-with-image .home-kicker,
+.home-hero-with-image .home-slogan {
+  color: rgba(255, 255, 255, 0.9);
+}
+.home-hero-with-image .home-slogan {
+  max-width: 640rpx;
+  margin-top: 10rpx;
+  font-size: 24rpx;
+  line-height: 1.6;
+}
+.home-people-entry {
+  --td-cell-title-color: var(--td-brand-color);
+  --td-cell-title-font: 600 24rpx / 32rpx "PingFang SC", sans-serif;
+  --td-cell-vertical-padding: 22rpx;
+  --td-cell-horizontal-padding: 0;
+  --td-cell-right-icon-size: 28rpx;
+}
+.home-dropdown {
+  --td-dropdown-menu-height: 88rpx;
+  --td-dropdown-menu-font-size: 24rpx;
+  --td-dropdown-menu-icon-size: 28rpx;
+  --td-dropdown-menu-border-width: 0;
+  display: flex;
+  gap: 10rpx;
+}
+.topics {
+  width: 100%;
+  white-space: nowrap;
+  margin-top: 8rpx;
+  --td-tag-medium-padding: 8rpx 18rpx;
+  --td-tag-medium-font: 500 22rpx / 32rpx "PingFang SC", sans-serif;
+  --td-tag-default-light-color: #eef2f6;
+  --td-tag-default-font-color: var(--td-text-color-secondary);
+  --td-tag-primary-light-color: var(--td-brand-color);
+  --td-tag-primary-color: #fff;
+}
+.home-page .topics-inner {
+  padding: 0 0 26rpx;
+  gap: 12rpx;
+}
+.home-page .section-title {
+  margin: 8rpx 0 0;
+}
+.home-page .section-title-main {
+  font-size: 34rpx;
+}
+.feed {
+  padding-bottom: 24rpx;
+}
+.feed .event-row {
+  display: grid;
+  grid-template-columns: 216rpx minmax(0, 1fr);
+  align-items: start;
+  gap: 24rpx;
+  margin: 0;
+  padding: 26rpx 0;
+  border: 0;
+  border-bottom: 1rpx solid #e6ebf1;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.feed .event-poster {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 216rpx;
+  height: 290rpx;
+  min-height: 0;
+  border-radius: 16rpx;
+  align-self: start;
+}
+.feed .event-poster-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.feed .event-poster-text {
+  padding: 24rpx;
+  font-size: 27rpx;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.feed .event-info {
+  display: flex;
+  min-width: 0;
+  min-height: 290rpx;
+  flex-direction: column;
+  gap: 8rpx;
+}
+.event-category-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8rpx 12rpx;
+}
+.feed .event-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: #10233f;
+  font-size: 30rpx;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.feed .event-line {
+  gap: 8rpx;
+  font-size: 22rpx;
+  line-height: 1.45;
+}
+.feed .event-line > text {
   min-width: 0;
 }
-.filter-trigger-value {
+.event-location > text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+.feed .event-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 12rpx;
+  margin-top: auto;
+  padding-top: 8rpx;
+}
+.event-social {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 8rpx;
+}
+.event-social .avatar-stack {
+  flex: none;
+}
+.feed .event-foot-note {
+  flex: 1;
+  min-width: 0;
+  font-size: 20rpx;
+}
+@media (max-width: 360px) {
+  .home-hero-with-image {
+    margin-left: -40rpx;
+    margin-right: -40rpx;
+  }
+  .feed .event-row {
+    gap: 20rpx;
+  }
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/coupon"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/payment"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/registration"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -530,4 +531,31 @@ func dueCapacityHoldFixture(t *testing.T) (PaidRegistrationContext, time.Time) {
 	createdAt := time.Date(2026, time.September, 12, 6, 0, 0, 0, time.UTC)
 	current := existingPaidRegistrationContext(t, startCommand, createdAt)
 	return current, current.Payment.Hold.ExpiresAt.Add(time.Minute)
+}
+
+func TestCapacityHoldExpiryRequiresActiveGenerationBeforeCandidateRead(t *testing.T) {
+	current, processedAt := dueCapacityHoldFixture(t)
+	expirer, tx, capture := newCapacityHoldExpirerHarness(t, current, processedAt, capacityHoldExpirerScenario{})
+	expirer.tenantID = current.Payment.Order.TenantID
+	expirer.generationID = uuid.New()
+	tx.generationErr = ErrPaidRegistrationGenerationInactive
+	if _, err := expirer.ExpireDue(context.Background(), 1); !errors.Is(err, ErrPaidRegistrationGenerationInactive) {
+		t.Fatalf("retired generation: %v", err)
+	}
+	if tx.generationLockCalls != 1 || !tx.rolledBack || tx.committed || len(capture.lockOrder) != 0 || capture.holdUpdates != 0 {
+		t.Fatalf("retired writer touched business rows: %+v %+v", tx, capture)
+	}
+}
+
+func TestGenerationBoundCapacityHoldExpirerRejectsIncompleteBindings(t *testing.T) {
+	for _, tc := range []struct {
+		db                 *sql.DB
+		tenant, generation uuid.UUID
+	}{
+		{nil, uuid.New(), uuid.New()}, {&sql.DB{}, uuid.Nil, uuid.New()}, {&sql.DB{}, uuid.New(), uuid.Nil},
+	} {
+		if _, err := NewCapacityHoldExpirerForGeneration(tc.db, tc.tenant, tc.generation); !errors.Is(err, ErrInvalidCapacityHoldExpirer) {
+			t.Fatalf("incomplete generation binding: %v", err)
+		}
+	}
 }

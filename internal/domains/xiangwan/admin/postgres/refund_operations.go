@@ -10,6 +10,7 @@ import (
 
 	xiangwanadmin "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/admin"
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/coupon"
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/refund"
 	refundpostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/refund/postgres"
 	"github.com/google/uuid"
 )
@@ -17,6 +18,7 @@ import (
 type RefundOperator struct {
 	tenantID  uuid.UUID
 	processor *refundpostgres.Processor
+	authorize refundpostgres.RefundOperationAuthorizer
 	now       func() time.Time
 }
 
@@ -63,8 +65,32 @@ FOR SHARE
 	return &RefundOperator{
 		tenantID:  tenantID,
 		processor: refundpostgres.NewAuthorizedProcessorWithCouponRefundPolicy(db, policy, authorize),
+		authorize: authorize,
 		now:       time.Now,
 	}, nil
+}
+
+// NewRefundExecutionStore shares the manual operator's exact live generation,
+// identity and finance Grant checks. Funding is a trusted server integration,
+// never a balance or settlement flag received from the administrator form.
+func NewRefundExecutionStore(db *sql.DB, tenantID, generationID uuid.UUID, authorizer *GrantAuthorizer,
+	config refundpostgres.ExecutionStoreConfig, funding refund.FundingPort, policy coupon.RefundPolicyEvaluator) (*refundpostgres.ExecutionStore, error) {
+	if config.TenantID != tenantID {
+		return nil, xiangwanadmin.ErrInvalidAdminConfiguration
+	}
+	operator, err := NewRefundOperator(db, tenantID, generationID, authorizer, policy)
+	if err != nil {
+		return nil, err
+	}
+	store, err := refundpostgres.NewExecutionStore(db, config, operator.authorize, funding, policy)
+	if err != nil {
+		return nil, err
+	}
+	err = store.SetApprovalAuditor(func(ctx context.Context, tx *sql.Tx, e refund.Execution, requestID string) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO xiangwan_admin_audit_events(id,tenant_id,actor_id,action_code,target_type,target_id,request_id,details,occurred_at,created_at) VALUES($1,$2,$3,'refund.automatic_approved','refund_case',$4,$5,jsonb_build_object('identity_link_id',$6::text,'operation_id',$7::text,'refund_cents',$8::bigint,'out_refund_no',$9::text,'merchant_config_generation_id',$10::text),$11,$11)`, uuid.New(), tenantID, e.ApprovedBy, e.CaseID, requestID, e.IdentityLinkID.String(), e.OperationID.String(), e.Request.RefundCents, e.Request.OutRefundNo, e.MerchantConfigGenerationID.String(), e.ApprovedAt)
+		return err
+	})
+	return store, err
 }
 
 func (operator *RefundOperator) TransitionRefund(

@@ -1,0 +1,11 @@
+<import src="../../features/past-activities/review-documents.wxml" />
+<view class="page review-page work-detail-page">
+ <view class="state-panel" wx:if="{{loading}}"><t-loading theme="circular" text="正在加载作品…"/></view>
+ <view class="state-panel state-error" wx:elif="{{errorMessage}}"><view>{{errorMessage}}</view><t-button wx:if="{{canRetry}}" theme="primary" variant="text" bindtap="loadReview">重新加载</t-button><t-button theme="primary" variant="text" bindtap="browseWorks">查看其他作品</t-button></view>
+ <block wx:elif="{{work && review}}">
+  <view class="work-heading"><view class="work-heading-title">{{work.title}}</view><view class="work-heading-author">创作者 · {{work.author_name}}</view><view class="work-heading-activity">{{work.instance_title}}</view></view>
+  <view wx:if="{{resourceErrorMessage}}" class="state-error">{{resourceErrorMessage}}</view>
+  <template is="resource-documents" data="{{review:review,reviewRenderVersion:reviewRenderVersion,failedImages:failedImages,resourceErrors:resourceErrors,downloading:downloading,downloadingBlockId:downloadingBlockId}}" />
+  <view class="work-return"><t-button id="work-back-to-period" theme="primary" variant="outline" block bindtap="browseWorks">查看本期其他作品</t-button></view>
+ </block>
+</view>

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -323,9 +324,24 @@ function writeOwnershipManifest(miniprogramNpmDir, dependencyNames) {
   });
 }
 
-function run({ rootDir = workspaceRoot, logger = console } = {}) {
+function run({ rootDir = workspaceRoot, logger = console, apps } = {}) {
   const workspacePackageMap = buildWorkspacePackageMap(path.join(rootDir, "packages"));
-  const miniProgramApps = listMiniProgramApps(path.join(rootDir, "apps"));
+  let miniProgramApps = listMiniProgramApps(path.join(rootDir, "apps"));
+  if (apps !== undefined) {
+    if (
+      !Array.isArray(apps) ||
+      !apps.length ||
+      apps.some((name) => typeof name !== "string" || !name)
+    )
+      throw new Error("apps must be a non-empty list of mini program names");
+    const requested = new Set(
+      apps.map((name) => (name.startsWith("miniprogram-") ? name : `miniprogram-${name}`)),
+    );
+    const available = new Set(miniProgramApps.map((app) => path.basename(app.dir)));
+    for (const name of requested)
+      if (!available.has(name)) throw new Error(`unknown mini program: ${name}`);
+    miniProgramApps = miniProgramApps.filter((app) => requested.has(path.basename(app.dir)));
+  }
 
   miniProgramApps.forEach((app) => {
     fs.mkdirSync(app.miniprogramNpmDir, { recursive: true });
@@ -357,6 +373,17 @@ function run({ rootDir = workspaceRoot, logger = console } = {}) {
     logger.log(
       `[sync:miniprogram] ${relativeAppPath} <- ${syncedCount} workspace packages; removed ${cleanup.removed.length} stale`,
     );
+    if (
+      path.basename(app.dir) === "miniprogram-schedule" &&
+      app.manifest.dependencies?.["tdesign-miniprogram"]
+    ) {
+      const build = spawnSync(process.execPath, [path.join(app.dir, "scripts/build-tdesign.mjs")], {
+        cwd: rootDir,
+        stdio: "inherit",
+      });
+      if (build.error || build.status !== 0)
+        throw new Error("Schedule TDesign source graph build failed", { cause: build.error });
+    }
   });
 }
 
@@ -367,7 +394,11 @@ function comparablePath(filePath) {
 
 const entryPath = process.argv[1] ? comparablePath(process.argv[1]) : "";
 if (entryPath === comparablePath(__filename)) {
-  run();
+  const args = process.argv.slice(2);
+  if (!args.length) run();
+  else if (args.length === 2 && args[0] === "--app") run({ apps: [args[1]] });
+  else
+    throw new Error("usage: node scripts/sync-miniprogram-workspace-packages.mjs [--app <name>]");
 }
 
 export {

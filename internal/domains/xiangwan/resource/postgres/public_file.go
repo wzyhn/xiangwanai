@@ -20,7 +20,16 @@ var (
 	)
 )
 
-const publicFileGrantSelect = `
+const publicWorkFileEligibility = `(relation.relation_kind = 'instance_review' OR (relation.relation_kind='excellent_work' AND EXISTS(
+            SELECT 1 FROM xiangwan_works wh
+            JOIN xiangwan_work_versions wc ON wc.tenant_id=wh.tenant_id AND wc.work_id=wh.work_id AND wc.version=wh.version AND wc.deleted_at IS NULL
+            JOIN xiangwan_work_versions wp ON wp.tenant_id=wc.tenant_id AND wp.work_id=wc.work_id AND wp.version=wc.published_version
+            JOIN principals author ON author.id=wp.author_id AND author.status='active' AND author.deleted_at IS NULL
+            WHERE wh.tenant_id=relation.tenant_id AND wc.published_relation_id=relation.id
+            AND NOT EXISTS(SELECT 1 FROM xiangwan_data_rights_cases d WHERE d.tenant_id=wh.tenant_id AND d.principal_id=wp.author_id AND d.request_type='deletion' AND d.status<>'rejected' AND d.request_scope IN ('all_xiangwan_data','activity_participation'))
+          )))`
+
+var publicFileGrantSelect = `
 SELECT
     relation.tenant_id,
     relation.id,
@@ -116,14 +125,14 @@ WHERE relation.tenant_id = $1
           relation.relation_kind = 'instance_review'
           AND relation.session_id IS NULL
           AND activity_instance.status IN ('completed', 'archived')
-          AND activity_instance.version = relation.expected_target_version
+          AND ` + publicTargetVersionSQL("activity_instance", "instance", "relation") + `
       )
       OR (
           relation.relation_kind = 'session_resources'
           AND relation.session_id IS NOT NULL
           AND activity_instance.status IN ('published', 'completed', 'archived')
           AND activity_session.status IN ('published', 'ended', 'archived')
-          AND activity_session.version = relation.expected_target_version
+          AND ` + publicTargetVersionSQL("activity_session", "session", "relation") + `
       )
   )
 LIMIT 2
@@ -140,9 +149,13 @@ func (repository *Repository) AuthorizePublicFile(
 		relationID == uuid.Nil || blockID == uuid.Nil || fileID == uuid.Nil {
 		return resource.PublicFileGrant{}, ErrInvalidPublicFileQuery
 	}
+	query := publicFileGrantSelect
+	if repository.managedReviews {
+		query = strings.Replace(query, "relation.relation_kind = 'instance_review'", publicWorkFileEligibility, 1)
+	}
 	rows, err := repository.db.queryContext(
 		ctx,
-		publicFileGrantSelect,
+		repository.managedPublicSQL(query),
 		tenantID,
 		relationID,
 		blockID,

@@ -2,6 +2,7 @@ package xiangwanapi
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	xiangwanadmin "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/admin"
+	"github.com/wzyhn/xiangwanai/internal/pkg/errx"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -16,15 +18,20 @@ import (
 type couponCorrectionActionStub struct {
 	called  bool
 	command xiangwanadmin.CouponCorrectionActionCommand
+	err     error
 }
 
 func (stub *couponCorrectionActionStub) TransitionCouponCorrection(_ context.Context,
 	command xiangwanadmin.CouponCorrectionActionCommand) (xiangwanadmin.CouponCorrectionActionResult, error) {
 	stub.called, stub.command = true, command
+	if stub.err != nil {
+		return xiangwanadmin.CouponCorrectionActionResult{}, stub.err
+	}
 	return xiangwanadmin.CouponCorrectionActionResult{
 		CorrectionEntryID: command.CorrectionEntryID, CouponID: apiUUID(240),
 		Status: "resolved", Version: 2, AdjustmentCents: command.AdjustmentCents,
-		RecordedAt: time.Now().UTC(),
+		EvidenceKind: command.EvidenceKind,
+		RecordedAt:   time.Now().UTC(),
 	}, nil
 }
 
@@ -63,6 +70,39 @@ func TestCouponCorrectionActionKeepsExactAmountAndPrivateEvidence(t *testing.T) 
 		strings.Contains(result.Body.String(), "verified official record") ||
 		result.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("unsafe or inexact correction action status=%d command=%+v body=%s", result.Code, stub.command, result.Body.String())
+	}
+}
+
+func TestCouponCorrectionActionDistinguishesIndependentReviewRefusal(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"initiator", xiangwanadmin.ErrCouponCorrectionRequiresIndependentReviewer, "coupon_correction_requires_independent_reviewer"},
+		{"grant", xiangwanadmin.ErrScopeForbidden, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stub := &couponCorrectionActionStub{err: test.err}
+			request := httptest.NewRequest(http.MethodPost,
+				"/api/v1/xiangwan/admin/coupon-corrections/"+apiUUID(244).String()+"/actions",
+				strings.NewReader(`{"action":"resolve","expected_version":1,"evidence_kind":"entitlement","evidence_reference":"case-1","operator_note":"checked"}`))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("Idempotency-Key", uuid.NewString())
+			result := serveCouponCorrectionAction(stub, xiangwanAdminPrincipalForTest(), request)
+			var body struct {
+				Code errx.Code
+				Data struct{ Reason string }
+			}
+			if err := json.Unmarshal(result.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if result.Code != http.StatusForbidden || body.Code != errx.CodeXiangwanAdminScopeForbidden ||
+				body.Data.Reason != test.reason || !stub.called {
+				t.Fatalf("correction refusal = %d %s", result.Code, result.Body.String())
+			}
+		})
 	}
 }
 

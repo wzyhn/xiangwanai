@@ -122,6 +122,7 @@ func (handler *CreateRegistrationHandler) CreateRegistration(c *gin.Context) {
 }
 
 type CreateRegistrationHTTPRequest struct {
+	NoticeConsent              *registration.NoticeConsent           `json:"notice_consent,omitempty"`
 	InstancePublicationVersion *int64                                `json:"instance_publication_version" binding:"required"`
 	PriceCents                 *int64                                `json:"price_cents" binding:"required"`
 	CouponID                   *string                               `json:"coupon_id,omitempty"`
@@ -150,7 +151,7 @@ func decodeCreateRegistrationRequest(
 		c.Request.Body,
 		maxCreateRegistrationBodyBytes,
 	)
-	decoder := json.NewDecoder(c.Request.Body)
+	decoder := json.NewDecoder(uniqueJSONBody(c.Request.Body))
 	decoder.DisallowUnknownFields()
 	var payload CreateRegistrationHTTPRequest
 	if err := decoder.Decode(&payload); err != nil {
@@ -195,6 +196,7 @@ func decodeCreateRegistrationRequest(
 		return CreateRegistrationRequest{}, err
 	}
 	request := CreateRegistrationRequest{
+		NoticeConsent:              payload.NoticeConsent,
 		InstancePublicationVersion: *payload.InstancePublicationVersion,
 		PriceCents:                 *payload.PriceCents,
 		CouponID:                   couponID,
@@ -282,6 +284,8 @@ func parseOperationKey(c *gin.Context) (uuid.UUID, error) {
 
 func writeCreateRegistrationError(c *gin.Context, err error) {
 	switch {
+	case isCurrentPolicyConflict(err):
+		writeCreateRegistrationConflict(c, "Registration privacy policy changed", CreateRegistrationConflictFactsChanged)
 	case errors.Is(err, ErrInvalidCreateRegistrationRequest),
 		errors.Is(err, registration.ErrInvalidRegistrationSubmission),
 		errors.Is(err, registrationpostgres.ErrInvalidFreeRegistrationCommand),
@@ -372,6 +376,8 @@ func writeCreateRegistrationError(c *gin.Context, err error) {
 			"Session is not open for registration",
 			CreateRegistrationConflictFactsChanged,
 		)
+	case errors.Is(err, paymentpostgres.ErrCouponPaymentUnavailable):
+		writeCreateRegistrationConflict(c, "Registration coupon unavailable", CreateRegistrationConflictCouponUnavailable)
 	case errors.Is(err, paymentpostgres.ErrPaidRegistrationFreeSession):
 		writeCreateRegistrationConflict(
 			c,
@@ -407,9 +413,10 @@ func writeCreateRegistrationError(c *gin.Context, err error) {
 type CreateRegistrationConflictReason string
 
 const (
-	CreateRegistrationConflictFactsChanged   CreateRegistrationConflictReason = "registration_facts_changed"
-	CreateRegistrationConflictAlreadyOpen    CreateRegistrationConflictReason = "registration_already_open"
-	CreateRegistrationConflictIdempotencyKey CreateRegistrationConflictReason = "idempotency_key_conflict"
+	CreateRegistrationConflictFactsChanged      CreateRegistrationConflictReason = "registration_facts_changed"
+	CreateRegistrationConflictCouponUnavailable CreateRegistrationConflictReason = "registration_coupon_unavailable"
+	CreateRegistrationConflictAlreadyOpen       CreateRegistrationConflictReason = "registration_already_open"
+	CreateRegistrationConflictIdempotencyKey    CreateRegistrationConflictReason = "idempotency_key_conflict"
 )
 
 type CreateRegistrationConflictResponse struct {

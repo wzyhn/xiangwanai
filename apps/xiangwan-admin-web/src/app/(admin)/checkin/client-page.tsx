@@ -1,11 +1,16 @@
 "use client";
+import { ActivitySelect } from "@/components/activity-select";
+import { OwnedRecoveryStatus } from "@/components/owned-recovery-status";
+import { useOwnedRecovery } from "@/components/use-owned-recovery";
 
-import { Camera, CheckCircle2, Keyboard, QrCode, RefreshCw, ScanLine, ShieldAlert, XCircle } from "lucide-react";
+import { CameraIcon, CheckCircleIcon, CheckIcon, CloseCircleIcon, KeyboardIcon, LightbulbIcon, QrcodeIcon, RefreshIcon, ScanIcon, ShieldErrorIcon } from "tdesign-icons-react";
 import jsQR from "jsqr";
 import QrScanner from "qr-scanner";
 import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
-import { api, definitiveFailure, displayError, operationHeaders, operationKey } from "@/lib/api";
+import { Alert, Button, Input, Radio, type InputRef } from "tdesign-react";
+import { ownedDefinitiveFailure, displayError, operationHeaders, operationKey } from "@/lib/api";
 import { listAllCheckinTargets } from "@/lib/checkin-targets";
+import { requestConfirmation } from "@/lib/required-reason-dialog";
 import { formatShanghaiDateTime } from "@/lib/time";
 import type { Checkin, CheckinTarget, Verification } from "@/lib/types";
 
@@ -29,6 +34,8 @@ type PendingVerification = {
 };
 
 const pendingVerificationKey = "xiangwan.admin.checkin.verification.pending.v1";
+const manualCredentialId = "checkin-credential";
+const maxCredentialLength = 512;
 
 const decisionLabels: Record<string, string> = {
   valid: "凭证有效，可以签到",
@@ -47,6 +54,8 @@ async function credentialDigest(value: string): Promise<string> {
 }
 
 export default function CheckinPage() {
+  const operationGuard = useOwnedRecovery(pendingVerificationKey);
+  const api = operationGuard.request;
   const [targets, setTargets] = useState<CheckinTarget[]>([]);
   const [targetId, setTargetId] = useState("");
   const [kind, setKind] = useState<"qr_token" | "backup_code">("backup_code");
@@ -55,6 +64,7 @@ export default function CheckinPage() {
   const [recorded, setRecorded] = useState<Checkin | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [recordingOutcomeUnknown, setRecordingOutcomeUnknown] = useState(false);
   const [cameraActive, setCameraActive] = useState(false);
   const [scanPhase, setScanPhase] = useState<"idle" | "starting" | "scanning" | "detected" | "verifying">("idle");
   const [capturedFrame, setCapturedFrame] = useState<string | null>(null);
@@ -64,14 +74,17 @@ export default function CheckinPage() {
   const [recoveryNotice, setRecoveryNotice] = useState("");
   const [frameReady, setFrameReady] = useState(false);
   const [imageScanBusy, setImageScanBusy] = useState(false);
+  const [videoGeneration, setVideoGeneration] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const qrScannerRef = useRef<QrScanner | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fallbackFrameRef = useRef<number | null>(null);
   const fallbackBusyRef = useRef(false);
   const fallbackLastScanAt = useRef(0);
-  const decodedValueRef = useRef<string | null>(null);
+  const decodedRef = useRef(false);
+  const autoVerifyTimer = useRef<number | null>(null);
   const acceptDecodedValueRef = useRef<(rawValue: string, frameOverride?: string | null) => void>(() => {});
   const verifyValueRef = useRef<(value: string, kindOverride?: "qr_token" | "backup_code") => Promise<void>>(async () => {});
   const activeCameraGeneration = useRef(0);
@@ -84,11 +97,25 @@ export default function CheckinPage() {
   const frameWaitNoticeRef = useRef(false);
 
   const selected = targets.find((item) => item.session_id === targetId) || null;
+  const credentialInputLocked = busy || recordingOutcomeUnknown;
+
+  const bindCredentialInput = useCallback((ref: InputRef | null) => {
+    const input = ref?.inputElement;
+    if (!input) return;
+    // Input 1.18.4 does not forward these attributes to its native input.
+    input.id = manualCredentialId;
+    input.required = true;
+    input.maxLength = maxCredentialLength;
+    input.setAttribute("aria-required", "true");
+  }, []);
 
   const loadTargets = useCallback(async () => {
+    if (!operationGuard.ready) return;
     setError("");
     try {
+      await operationGuard.check();
       const values = await listAllCheckinTargets();
+      await operationGuard.check();
       setTargets(values);
       // Targets arrive newest-start-first, so the first row is the furthest
       // future Session rather than the one being staffed. Only a single
@@ -97,31 +124,46 @@ export default function CheckinPage() {
     } catch (reason) {
       setError(displayError(reason));
     }
-  }, []);
+  }, [operationGuard]);
 
   useEffect(() => {
+    if (!operationGuard.ready) return;
     try {
-      const restored = JSON.parse(sessionStorage.getItem(pendingVerificationKey) || "null") as PendingVerification | null;
+      const restored = JSON.parse(operationGuard.storage.getItem(pendingVerificationKey) || "null") as PendingVerification | null;
       if (restored?.version === 1 && restored.operationKey && restored.sessionId && restored.presentedDigest) {
         pendingVerification.current = restored;
         verificationOperation.current = restored.operationKey;
         setTargetId(restored.sessionId);
         setKind(restored.presentedKind);
         setRecoveryNotice("上次核验结果尚未确认。请保持当前场次，并重新扫描同一凭证。");
-      }
+      } else if (restored !== null) throw new Error("原签到核验请求无法核对。");
     } catch {
-      sessionStorage.removeItem(pendingVerificationKey);
+      operationGuard.block();
+      setError("原签到核验请求无法核对，已保留且暂停操作。");
+      return;
     }
     void loadTargets();
-  }, [loadTargets]);
+  }, [loadTargets, operationGuard]);
 
   const stopCamera = useCallback(() => {
     cameraGeneration.current += 1;
     activeCameraGeneration.current = 0;
+    if (autoVerifyTimer.current !== null) window.clearTimeout(autoVerifyTimer.current);
+    autoVerifyTimer.current = null;
     if (fallbackFrameRef.current !== null) cancelAnimationFrame(fallbackFrameRef.current);
     fallbackFrameRef.current = null;
     fallbackBusyRef.current = false;
-    qrScannerRef.current?.stop();
+    const scanner = qrScannerRef.current;
+    qrScannerRef.current = null;
+    scanner?.destroy();
+    scanner?.$overlay?.remove();
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    // qr-scanner stops its video after a delay. Retire that DOM element too,
+    // so its old cleanup can never stop a newly opened camera stream.
+    if (scanner) setVideoGeneration((value) => value + 1);
+    setImageScanBusy(false);
     setCameraActive(false);
     setScanHint("");
     setFlashAvailable(false);
@@ -130,6 +172,12 @@ export default function CheckinPage() {
     frameReadyRef.current = false;
     frameWaitNoticeRef.current = false;
   }, []);
+
+  function resetScan() {
+    stopCamera();
+    setScanPhase("idle");
+    setCapturedFrame(null);
+  }
 
   function captureCurrentFrame(): string | null {
     const video = videoRef.current;
@@ -146,8 +194,8 @@ export default function CheckinPage() {
   function acceptDecodedValue(rawValue: string, frameOverride?: string | null) {
     const value = rawValue.trim();
     const cameraIsActive = activeCameraGeneration.current !== 0 && activeCameraGeneration.current === cameraGeneration.current;
-    if (!value || (!cameraIsActive && !frameOverride) || decodedValueRef.current) return;
-    decodedValueRef.current = value;
+    if (credentialInputLocked || !value || (!cameraIsActive && !frameOverride) || decodedRef.current) return;
+    decodedRef.current = true;
     const frame = frameOverride || captureCurrentFrame();
     if (frame) setCapturedFrame(frame);
     setScanPhase("detected");
@@ -157,8 +205,9 @@ export default function CheckinPage() {
     // Keep the frame visible briefly, like WeChat's capture-and-confirm
     // feedback, so a successful detection is unmistakable to the operator.
     const stoppedGeneration = cameraGeneration.current;
-    window.setTimeout(() => {
+    autoVerifyTimer.current = window.setTimeout(() => {
       if (cameraGeneration.current !== stoppedGeneration) return;
+      autoVerifyTimer.current = null;
       setScanPhase("verifying");
       void verifyValueRef.current(value, "qr_token");
     }, 180);
@@ -169,25 +218,44 @@ export default function CheckinPage() {
   });
 
   useEffect(() => () => {
+    verificationGeneration.current += 1;
     stopCamera();
-    qrScannerRef.current?.destroy();
-    qrScannerRef.current = null;
   }, [stopCamera]);
 
   function invalidateVerification(discardPending = true) {
     verificationGeneration.current += 1;
-    if (discardPending) {
-      verificationOperation.current = null;
-      pendingVerification.current = null;
-      sessionStorage.removeItem(pendingVerificationKey);
-      setRecoveryNotice("");
+    if (discardPending && !pendingVerification.current) {
+      try {
+        operationGuard.storage.removeItem(pendingVerificationKey);
+        verificationOperation.current = null;
+        setRecoveryNotice("");
+      } catch {
+        operationGuard.block();
+        return;
+      }
     }
     setVerification(null);
     setRecorded(null);
   }
 
+  function editManualCredential(value: string, mode?: PendingVerification["presentedKind"]) {
+    if (credentialInputLocked) return;
+    resetScan();
+    if (mode) setKind(mode);
+    setPresentedValue(value);
+    invalidateVerification(mode !== undefined);
+  }
+
+  function selectTarget(value: string) {
+    if (credentialInputLocked) return;
+    resetScan();
+    setTargetId(value);
+    setPresentedValue("");
+    invalidateVerification();
+  }
+
   async function startCamera() {
-    if (busy) return;
+    if (credentialInputLocked) return;
     const requestGeneration = cameraGeneration.current + 1;
     cameraGeneration.current = requestGeneration;
     activeCameraGeneration.current = requestGeneration;
@@ -199,7 +267,7 @@ export default function CheckinPage() {
     cameraStartedAt.current = 0;
     frameReadyRef.current = false;
     frameWaitNoticeRef.current = false;
-    decodedValueRef.current = null;
+    decodedRef.current = false;
     fallbackLastScanAt.current = 0;
     setRecoveryNotice("");
     invalidateVerification(false);
@@ -215,46 +283,55 @@ export default function CheckinPage() {
       return;
     }
     try {
-      if (!qrScannerRef.current) {
-        let lastDecodeErrorAt = 0;
-        qrScannerRef.current = new QrScanner(
-          video,
-          (result) => {
-            if (activeCameraGeneration.current !== cameraGeneration.current) return;
-            acceptDecodedValueRef.current(result.data);
+      let lastDecodeErrorAt = 0;
+      const scanner = new QrScanner(
+        video,
+        (result) => {
+          if (activeCameraGeneration.current !== requestGeneration || cameraGeneration.current !== requestGeneration) return;
+          acceptDecodedValueRef.current(result.data);
+        },
+        {
+          preferredCamera: "environment",
+          maxScansPerSecond: 15,
+          calculateScanRegion: (currentVideo) => {
+            const width = currentVideo.videoWidth;
+            const height = currentVideo.videoHeight;
+            const scale = Math.min(1, 960 / Math.max(width, height));
+            return {
+              x: 0,
+              y: 0,
+              width,
+              height,
+              downScaledWidth: Math.max(1, Math.round(width * scale)),
+              downScaledHeight: Math.max(1, Math.round(height * scale)),
+            };
           },
-          {
-            preferredCamera: "environment",
-            maxScansPerSecond: 15,
-            calculateScanRegion: (currentVideo) => {
-              const width = currentVideo.videoWidth;
-              const height = currentVideo.videoHeight;
-              const scale = Math.min(1, 960 / Math.max(width, height));
-              return {
-                x: 0,
-                y: 0,
-                width,
-                height,
-                downScaledWidth: Math.max(1, Math.round(width * scale)),
-                downScaledHeight: Math.max(1, Math.round(height * scale)),
-              };
-            },
-            highlightScanRegion: true,
-            highlightCodeOutline: true,
-            returnDetailedScanResult: true,
-            onDecodeError: () => {
-              const now = performance.now();
-              if (now - lastDecodeErrorAt < 2500 || activeCameraGeneration.current !== cameraGeneration.current) return;
-              lastDecodeErrorAt = now;
-              setScanHint("请将完整二维码放入框内，保持画面稳定");
-            },
+          highlightScanRegion: true,
+          highlightCodeOutline: true,
+          returnDetailedScanResult: true,
+          onDecodeError: () => {
+            const now = performance.now();
+            if (now - lastDecodeErrorAt < 2500 || activeCameraGeneration.current !== requestGeneration || cameraGeneration.current !== requestGeneration) return;
+            lastDecodeErrorAt = now;
+            setScanHint("请将完整二维码放入框内，保持画面稳定");
           },
-        );
-        qrScannerRef.current.setInversionMode("both");
+        },
+      );
+      qrScannerRef.current = scanner;
+      scanner.setInversionMode("both");
+      // Acquire once ourselves: qr-scanner collapses permission, missing-device
+      // and busy-device failures into the same string. Reuse this stream in the
+      // scanner so the operator receives the original browser diagnosis.
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: "environment" } } });
+      if (cameraGeneration.current !== requestGeneration || !videoRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
       }
-      await qrScannerRef.current.start();
+      cameraStreamRef.current = stream;
+      video.srcObject = stream;
+      await scanner.start();
       if (cameraGeneration.current !== requestGeneration) {
-        qrScannerRef.current.stop();
+        stream.getTracks().forEach((track) => track.stop());
         return;
       }
       setCameraActive(true);
@@ -303,11 +380,13 @@ export default function CheckinPage() {
       };
       fallbackFrameRef.current = requestAnimationFrame(runFallbackScan);
       try {
-        setFlashAvailable(await qrScannerRef.current.hasFlash());
+        const available = await scanner.hasFlash();
+        if (cameraGeneration.current === requestGeneration) setFlashAvailable(available);
       } catch {
-        setFlashAvailable(false);
+        if (cameraGeneration.current === requestGeneration) setFlashAvailable(false);
       }
     } catch (reason) {
+      if (cameraGeneration.current !== requestGeneration) return;
       stopCamera();
       setScanPhase("idle");
       setError(cameraErrorMessage(reason));
@@ -315,7 +394,7 @@ export default function CheckinPage() {
   }
 
   async function captureAndDecodeCurrentFrame() {
-    if (!cameraActive || busy || imageScanBusy) return;
+    if (!cameraActive || credentialInputLocked || imageScanBusy) return;
     const video = videoRef.current;
     if (!video || video.videoWidth < 1 || video.videoHeight < 1) {
       setScanHint("当前还没有可用视频帧，请等待画面稳定后再截取");
@@ -370,7 +449,7 @@ export default function CheckinPage() {
   async function handleImageSelection(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0] || null;
     event.target.value = "";
-    if (!file) return;
+    if (!file || credentialInputLocked) return;
     if (!selected) {
       setError("请先选择已授权场次，再识别二维码图片。");
       return;
@@ -384,16 +463,18 @@ export default function CheckinPage() {
       return;
     }
     stopCamera();
+    const requestGeneration = cameraGeneration.current;
     setError("");
     setScanHint("");
     setCapturedFrame(null);
     setPresentedValue("");
     setScanPhase("starting");
     setImageScanBusy(true);
-    decodedValueRef.current = null;
+    decodedRef.current = false;
     invalidateVerification(false);
     try {
       const result = await decodeImageFile(file);
+      if (cameraGeneration.current !== requestGeneration) return;
       if (!result) {
         setScanPhase("idle");
         setError("图片中没有识别到二维码。请确认截图包含完整二维码和四周白边。");
@@ -401,79 +482,96 @@ export default function CheckinPage() {
       }
       acceptDecodedValue(result.data, result.preview);
     } catch {
+      if (cameraGeneration.current !== requestGeneration) return;
       setScanPhase("idle");
       setError("读取二维码图片失败，请换一张清晰截图重试。");
     } finally {
-      setImageScanBusy(false);
+      if (cameraGeneration.current === requestGeneration) setImageScanBusy(false);
     }
   }
 
   async function toggleFlash() {
     if (!cameraActive || !flashAvailable || !qrScannerRef.current) return;
+    const scanner = qrScannerRef.current;
+    const requestGeneration = cameraGeneration.current;
     try {
-      await qrScannerRef.current.toggleFlash();
-      setFlashOn(qrScannerRef.current.isFlashOn());
+      await scanner.toggleFlash();
+      if (cameraGeneration.current === requestGeneration) setFlashOn(scanner.isFlashOn());
     } catch {
-      setError("当前摄像头不支持闪光灯，请保持环境光线充足。");
+      if (cameraGeneration.current === requestGeneration) setError("当前摄像头不支持闪光灯，请保持环境光线充足。");
     }
   }
 
   async function verifyValue(value: string, kindOverride = kind) {
-    if (!selected) return;
+    if (!selected || credentialInputLocked) return;
     stopCamera();
     setScanPhase("verifying");
     const submittedTarget = selected;
     const submittedKind = kindOverride;
     const submittedValue = value.trim();
-    let digest: string;
-    try {
-      digest = await credentialDigest(submittedValue);
-    } catch {
-      setError("当前设备无法完成核验，请更换设备后重试。");
-      return;
-    }
     const generation = verificationGeneration.current + 1;
     verificationGeneration.current = generation;
     setBusy(true);
     setError("");
     setVerification(null);
     setRecorded(null);
-    const recovered = pendingVerification.current;
-    const sameRequest = recovered?.seriesId === submittedTarget.series_id &&
-      recovered.instanceId === submittedTarget.instance_id &&
-      recovered.sessionId === submittedTarget.session_id &&
-      recovered.presentedKind === submittedKind && recovered.presentedDigest === digest;
-    if (recovered && !sameRequest) {
-      // A different credential must not silently overwrite the unknown
-      // verification: losing its operation key turns a replay into a second
-      // immutable verification attempt. Make the operator discard it
-      // explicitly (codex review 2026-09-19, P1).
-      const discardPrevious = window.confirm(
-        "上一次核验结果仍未知：重新提交同一凭证会自动接续处理。\n改用新凭证将放弃对上一次的重放机会，确定继续？",
-      );
-      if (!discardPrevious) {
-        setBusy(false);
-        setPresentedValue("");
-        return;
-      }
-      pendingVerification.current = null;
-      verificationOperation.current = null;
-      sessionStorage.removeItem(pendingVerificationKey);
-      setRecoveryNotice("已放弃上次未确认的核验请求，本次提交使用新的核验操作。");
-    }
-    const pending: PendingVerification = {
-      version: 1,
-      operationKey: sameRequest ? recovered.operationKey : operationKey(),
-      seriesId: submittedTarget.series_id,
-      instanceId: submittedTarget.instance_id,
-      sessionId: submittedTarget.session_id,
-      presentedKind: submittedKind,
-      presentedDigest: digest,
-    };
-    pendingVerification.current = pending;
-    verificationOperation.current = pending.operationKey;
-    sessionStorage.setItem(pendingVerificationKey, JSON.stringify(pending));
+    let digest: string;
     try {
+      digest = await credentialDigest(submittedValue);
+    } catch {
+      if (verificationGeneration.current !== generation) return;
+      setBusy(false);
+      setError("当前设备无法完成核验，请更换设备后重试。");
+      setScanPhase("idle");
+      return;
+    }
+    if (verificationGeneration.current !== generation) return;
+    let dispatched = false;
+    try {
+      const recovered = pendingVerification.current;
+      const sameRequest = recovered?.seriesId === submittedTarget.series_id &&
+        recovered.instanceId === submittedTarget.instance_id &&
+        recovered.sessionId === submittedTarget.session_id &&
+        recovered.presentedKind === submittedKind && recovered.presentedDigest === digest;
+      if (recovered && !sameRequest) {
+        // A different credential must not silently overwrite the unknown
+        // verification: losing its operation key turns a replay into a second
+        // immutable verification attempt. Make the operator discard it
+        // explicitly (codex review 2026-09-19, P1).
+        const stored = operationGuard.storage.getItem(pendingVerificationKey);
+        const discardPrevious = await requestConfirmation({
+          title: "改用新的签到凭证",
+          description: "上一次核验结果仍未知。重新提交同一凭证可以继续核对，改用新凭证会放弃对上一次的重试机会。",
+          confirmLabel: "改用新凭证",
+        });
+        if (verificationGeneration.current !== generation) return;
+        if (!discardPrevious) {
+          setBusy(false);
+          setPresentedValue("");
+          return;
+        }
+        await operationGuard.check();
+        if (verificationGeneration.current !== generation) return;
+        if (pendingVerification.current !== recovered || operationGuard.storage.getItem(pendingVerificationKey) !== stored)
+          throw new Error("上一次核验记录已变化，请刷新后核对。");
+        operationGuard.storage.removeItem(pendingVerificationKey);
+        pendingVerification.current = null;
+        verificationOperation.current = null;
+        setRecoveryNotice("已放弃上次未确认的核验请求，本次提交使用新的核验操作。");
+      }
+      const pending: PendingVerification = {
+        version: 1,
+        operationKey: sameRequest ? recovered.operationKey : operationKey(),
+        seriesId: submittedTarget.series_id,
+        instanceId: submittedTarget.instance_id,
+        sessionId: submittedTarget.session_id,
+        presentedKind: submittedKind,
+        presentedDigest: digest,
+      };
+      pendingVerification.current = pending;
+      verificationOperation.current = pending.operationKey;
+      operationGuard.storage.setItem(pendingVerificationKey, JSON.stringify(pending));
+      dispatched = true;
       const result = await api<Verification>("/checkin-verifications", {
         method: "POST", headers: operationHeaders(verificationOperation.current),
         body: JSON.stringify({
@@ -485,26 +583,35 @@ export default function CheckinPage() {
         }),
       });
       if (verificationGeneration.current !== generation) return;
+      operationGuard.storage.removeItem(pendingVerificationKey);
       verificationOperation.current = null;
       pendingVerification.current = null;
-      sessionStorage.removeItem(pendingVerificationKey);
       setRecoveryNotice("");
       setVerification(result);
       setPresentedValue("");
     } catch (reason) {
       if (verificationGeneration.current !== generation) return;
-      if (definitiveFailure(reason)) {
+      if (!dispatched) {
+        operationGuard.block();
+        return;
+      }
+      if (ownedDefinitiveFailure(reason)) {
+        try {
+          operationGuard.storage.removeItem(pendingVerificationKey);
+        } catch {
+          operationGuard.block();
+          return;
+        }
         verificationOperation.current = null;
         pendingVerification.current = null;
-        sessionStorage.removeItem(pendingVerificationKey);
         setRecoveryNotice("");
       } else {
         setRecoveryNotice("核验结果仍未知；请保持当前场次并重新输入同一凭证后重试。");
       }
       setError(displayError(reason));
     } finally {
-      setBusy(false);
       if (verificationGeneration.current === generation) {
+        setBusy(false);
         setCapturedFrame(null);
         setScanPhase("idle");
       }
@@ -521,24 +628,37 @@ export default function CheckinPage() {
   }
 
   async function record() {
-    if (!verification?.can_record || !verification.registration_id || !verification.credential_id) return;
+    const attempt = verification;
+    if (busy || !attempt?.can_record || !attempt.registration_id || !attempt.credential_id) return;
     setBusy(true);
     setError("");
     try {
-      const result = await api<Checkin>(`/registrations/${verification.registration_id}/checkins`, {
+      const result = await api<Checkin>(`/registrations/${attempt.registration_id}/checkins`, {
         method: "POST",
         body: JSON.stringify({
-          series_id: verification.series_id,
-          instance_id: verification.instance_id,
-          session_id: verification.session_id,
-          credential_id: verification.credential_id,
-          verification_attempt_id: verification.verification_attempt_id,
+          series_id: attempt.series_id,
+          instance_id: attempt.instance_id,
+          session_id: attempt.session_id,
+          credential_id: attempt.credential_id,
+          verification_attempt_id: attempt.verification_attempt_id,
         }),
       });
+      if (
+        !result ||
+        result.registration_id !== attempt.registration_id ||
+        result.series_id !== attempt.series_id ||
+        result.instance_id !== attempt.instance_id ||
+        result.session_id !== attempt.session_id ||
+        (result.status !== "checked_in" && (result.status !== "revoked" || result.duplicate !== true))
+      ) {
+        throw new Error("签到回执与本次操作不匹配，请再次核对同一笔签到。");
+      }
       setRecorded(result);
-      setVerification(null);
+      setVerification((current) => current === attempt ? null : current);
+      setRecordingOutcomeUnknown(false);
       await loadTargets();
     } catch (reason) {
+      setRecordingOutcomeUnknown(!ownedDefinitiveFailure(reason));
       setError(displayError(reason));
     } finally {
       setBusy(false);
@@ -549,7 +669,9 @@ export default function CheckinPage() {
   // It carries can_record false, so it must not render as a refusal.
   const alreadyCheckedIn = verification?.decision === "already_checked_in";
   const verificationAccepted = Boolean(verification?.can_record) || alreadyCheckedIn;
+  const recordedRevoked = recorded?.status === "revoked";
 
+  if (!operationGuard.ready) return <div className="page-content"><OwnedRecoveryStatus recovery={operationGuard} /></div>;
   return (
     <div className="page-content checkin-page">
       <section className="checkin-stats">
@@ -559,65 +681,168 @@ export default function CheckinPage() {
       </section>
 
       <section className="scan-panel">
-        <div className="scan-heading"><span className="scan-icon"><ScanLine /></span><div><h2>扫码签到</h2><p>扫描凭证后，请核对结果并确认签到。</p></div></div>
-        <label className="target-select">签到场次 <span className="required-mark" aria-hidden="true">*</span><select value={targetId} disabled={busy} onChange={(event) => { stopCamera(); setScanPhase("idle"); setCapturedFrame(null); setTargetId(event.target.value); setPresentedValue(""); invalidateVerification(); }} required={true} aria-required={true}><option value="">选择已授权场次</option>{targets.map((target) => <option key={target.session_id} value={target.session_id}>{target.instance_title} · {target.session_title}</option>)}</select></label>
+        <div className="scan-heading"><span className="scan-icon"><ScanIcon /></span><div><h2>扫码签到</h2><p>扫描凭证后，请核对结果并确认签到。</p></div></div>
+        <div className="target-select">
+          <span>签到场次 <span className="required-mark" aria-hidden="true">*</span></span>
+          <ActivitySelect
+            label="签到场次"
+            field="checkin-session"
+            value={targetId}
+            options={[
+              { value: "", label: "选择已授权场次" },
+              ...targets.map((target) => ({
+                value: target.session_id,
+                label: `${target.instance_title} · ${target.session_title}`,
+              })),
+            ]}
+            onChange={selectTarget}
+            disabled={credentialInputLocked}
+            required
+          />
+        </div>
         {recoveryNotice && <div className="inline-message warning">{recoveryNotice}</div>}
         {selected && <div className="target-summary"><b>{selected.series_title}</b><span>{formatShanghaiDateTime(selected.session_start_at)} · {selected.venue_name || "线上活动"}</span></div>}
         <div className={`camera-frame ${cameraActive ? "active" : ""}`}>
-          <video ref={videoRef} playsInline autoPlay muted />
+          <video key={videoGeneration} ref={videoRef} playsInline autoPlay muted />
           {capturedFrame && !cameraActive && <div className="camera-capture" role="img" aria-label="已捕获二维码画面" style={{ backgroundImage: `url(${capturedFrame})` }} />}
-          {!cameraActive && !capturedFrame && <QrCode />}
-          {cameraActive && flashAvailable && <button className="flash-button" type="button" onClick={() => void toggleFlash()} aria-label={flashOn ? "关闭闪光灯" : "打开闪光灯"}>{flashOn ? "关灯" : "补光"}</button>}
+          {!cameraActive && !capturedFrame && <QrcodeIcon />}
+          {cameraActive && flashAvailable && (
+            <Button
+              className="flash-button"
+              tag="button"
+              type="button"
+              size="small"
+              shape="round"
+              variant="outline"
+              icon={<LightbulbIcon aria-hidden="true" />}
+              onClick={() => void toggleFlash()}
+              aria-label={flashOn ? "关闭闪光灯" : "打开闪光灯"}
+            >
+              {flashOn ? "关灯" : "补光"}
+            </Button>
+          )}
           <span aria-live="polite">{cameraActive ? (scanHint || (frameReady ? "视频帧已收到，正在识别二维码…" : "已授权，等待视频帧…")) : scanPhase === "starting" ? "正在打开摄像头…" : scanPhase === "detected" ? "已识别二维码，正在截取画面…" : scanPhase === "verifying" ? "已截取画面，正在核验…" : capturedFrame ? "已截取画面，正在核验…" : "摄像头未启动"}</span>
         </div>
         {cameraActive && <div className={`scan-health ${frameReady ? "ready" : "waiting"}`} role="status">
           <span className="health-dot" />{frameReady ? "摄像头画面已进入识别器" : "摄像头已打开，等待画面"}
         </div>}
-        <button
-          className="secondary-button wide"
-          type="button"
-          onClick={() => {
-            if (cameraActive) {
-              stopCamera();
-              setScanPhase("idle");
-              setCapturedFrame(null);
-              return;
-            }
-            if (!selected) {
-              setError("请先选择已授权场次，再开始扫码。");
-              return;
-            }
-            void startCamera();
-          }}
-          disabled={busy || imageScanBusy || (!cameraActive && scanPhase !== "idle")}
-        >
-          {cameraActive ? <><XCircle /> 停止扫码</> : <><Camera /> 开始扫码</>}
-        </button>
-        {cameraActive && <button className="secondary-button wide" type="button" onClick={() => void captureAndDecodeCurrentFrame()} disabled={busy || imageScanBusy}>
-          <ScanLine /> 截取当前画面识别
-        </button>}
-        <input ref={imageInputRef} className="visually-hidden" type="file" accept="image/*" onChange={(event) => void handleImageSelection(event)} />
-        <button className="secondary-button wide" type="button" onClick={() => imageInputRef.current?.click()} disabled={busy || imageScanBusy || cameraActive || scanPhase !== "idle"}>
-          <QrCode /> {imageScanBusy ? "正在识别图片…" : "选择二维码图片识别"}
-        </button>
+        <div style={{ display: "grid", gap: 8 }}>
+          <Button
+            block
+            size="large"
+              tag="button"
+            type="button"
+            theme={cameraActive ? "default" : "primary"}
+            variant={cameraActive ? "outline" : "base"}
+            icon={cameraActive ? <CloseCircleIcon aria-hidden="true" /> : <CameraIcon aria-hidden="true" />}
+            onClick={() => {
+              if (cameraActive) {
+                resetScan();
+                return;
+              }
+              if (!selected) {
+                setError("请先选择已授权场次，再开始扫码。");
+                return;
+              }
+              void startCamera();
+            }}
+            disabled={credentialInputLocked || imageScanBusy || (!cameraActive && scanPhase !== "idle")}
+          >
+            {cameraActive ? "停止扫码" : "开始扫码"}
+          </Button>
+          {cameraActive && (
+            <Button block size="large" tag="button" type="button" variant="outline" icon={<ScanIcon aria-hidden="true" />}
+              onClick={() => void captureAndDecodeCurrentFrame()} disabled={credentialInputLocked || imageScanBusy}>
+              识别当前画面
+            </Button>
+          )}
+          <input ref={imageInputRef} className="visually-hidden" type="file" accept="image/*"
+            aria-label="选择二维码图片识别" tabIndex={-1} disabled={credentialInputLocked}
+            onChange={(event) => void handleImageSelection(event)} />
+          <Button block size="large" tag="button" type="button" variant="outline" icon={<QrcodeIcon aria-hidden="true" />}
+            onClick={() => imageInputRef.current?.click()}
+            disabled={credentialInputLocked || imageScanBusy || cameraActive || scanPhase !== "idle"}>
+            {imageScanBusy ? "正在识别图片…" : "识别二维码图片"}
+          </Button>
+        </div>
         <div className="or-divider"><span>或使用备份码</span></div>
-        <form className="manual-checkin" onSubmit={verify}>
-          <div className="segmented compact"><button type="button" disabled={busy} className={kind === "backup_code" ? "active" : ""} onClick={() => { setKind("backup_code"); setPresentedValue(""); invalidateVerification(); }}><Keyboard /> 备份码</button><button type="button" disabled={busy} className={kind === "qr_token" ? "active" : ""} onClick={() => { setKind("qr_token"); setPresentedValue(""); invalidateVerification(); }}><QrCode /> 扫码结果</button></div>
-          <label><span>{kind === "backup_code" ? "输入用户备份码" : "扫码结果"} <span className="required-mark" aria-hidden="true">*</span></span><input type="password" autoComplete="off" value={presentedValue} disabled={busy} onChange={(event) => { setPresentedValue(event.target.value); invalidateVerification(false); }} placeholder={kind === "backup_code" ? "区分大小写" : "扫码内容已隐藏"} maxLength={512} required aria-required={true} /></label>
-          <button className="primary-button wide" disabled={!selected || !presentedValue.trim() || busy}><ShieldAlert /> {busy ? "正在核验…" : "核验签到凭证"}</button>
+        <form onSubmit={verify} style={{ display: "grid", gap: 12 }}>
+          <div role="radiogroup" aria-label="凭证类型">
+            <Radio.Group name="checkin-credential-mode" variant="primary-filled" value={kind}
+              disabled={credentialInputLocked}
+              onChange={(mode) => {
+                if (mode === "backup_code" || mode === "qr_token") editManualCredential("", mode);
+              }}>
+              <Radio.Button value="backup_code" onClick={() => {
+                if (kind === "backup_code") editManualCredential("", "backup_code");
+              }}>
+                <KeyboardIcon aria-hidden="true" /> 备份码
+              </Radio.Button>
+              <Radio.Button value="qr_token" onClick={() => {
+                if (kind === "qr_token") editManualCredential("", "qr_token");
+              }}>
+                <QrcodeIcon aria-hidden="true" /> 扫码结果
+              </Radio.Button>
+            </Radio.Group>
+          </div>
+          <div className="target-select">
+            <label htmlFor={manualCredentialId}>
+              {kind === "backup_code" ? "输入用户备份码" : "扫码结果"} <span className="required-mark" aria-hidden="true">*</span>
+            </label>
+            <Input
+              ref={bindCredentialInput}
+              type="password"
+              size="large"
+              autocomplete="off"
+              maxlength={maxCredentialLength}
+              suffixIcon={<></>}
+              value={presentedValue}
+              disabled={credentialInputLocked}
+              onChange={(value) => editManualCredential(value)}
+              placeholder={kind === "backup_code" ? "区分大小写" : "扫码内容已隐藏"}
+            />
+          </div>
+          <Button block size="large" theme="primary" tag="button" type="submit" icon={<ShieldErrorIcon aria-hidden="true" />}
+            disabled={!selected || !presentedValue.trim() || credentialInputLocked}>
+            {busy && scanPhase === "verifying" ? "正在核验…" : "核验签到凭证"}
+          </Button>
         </form>
       </section>
 
       <aside className="verification-panel">
-        <div className="panel-head"><div><h2>核验结果</h2><p>为保护隐私，这里不会显示姓名或手机号。</p></div><button className="icon-button" disabled={busy} onClick={() => { invalidateVerification(); setError(""); }} aria-label="清空结果"><RefreshCw /></button></div>
+        <div className="panel-head">
+          <div><h2>核验结果</h2><p>为保护隐私，这里不会显示姓名或手机号。</p></div>
+          <Button tag="button" type="button" variant="text" shape="square" icon={<RefreshIcon aria-hidden="true" />}
+            disabled={credentialInputLocked} onClick={() => { invalidateVerification(); setError(""); }} aria-label="清空结果" />
+        </div>
         {error && <div className="inline-message error">{error}</div>}
-        {recorded ? <div className="result-card success"><CheckCircle2 /><h3>签到成功</h3><p>{formatShanghaiDateTime(recorded.checked_in_at)}</p><small>{recorded.duplicate ? "这次签到已经记录，无需重复操作" : "签到记录已保存"}</small></div> : verification ? <div className={`result-card ${verificationAccepted ? (alreadyCheckedIn ? "success" : "valid") : "rejected"}`}>
-          {verificationAccepted ? <CheckCircle2 /> : <XCircle />}
+        {recorded ? (
+          <div className={`result-card ${recordedRevoked ? "rejected" : "success"}`} role="status">
+            {recordedRevoked ? <CloseCircleIcon /> : <CheckCircleIcon />}
+            <h3>{recordedRevoked ? "签到已撤销" : "签到成功"}</h3>
+            <p>{recordedRevoked && "原签到时间 "}{formatShanghaiDateTime(recorded.checked_in_at)}</p>
+            {!recordedRevoked && <small>{recorded.duplicate ? "这次签到已经记录，无需重复操作" : "签到记录已保存"}</small>}
+          </div>
+        ) : recordingOutcomeUnknown ? (
+          <div className="result-card">
+            <Alert theme="warning" title="签到结果待核对" message="请核对当前签到，系统会沿用上次的核验记录。" />
+            <Button block size="large" theme="primary" tag="button" type="button" icon={<RefreshIcon aria-hidden="true" />}
+              style={{ maxWidth: 280, marginTop: 12 }} onClick={() => void record()} disabled={busy}>
+              核对签到结果
+            </Button>
+          </div>
+        ) : verification ? <div className={`result-card ${verificationAccepted ? (alreadyCheckedIn ? "success" : "valid") : "rejected"}`}>
+          {verificationAccepted ? <CheckCircleIcon /> : <CloseCircleIcon />}
           <h3>{verification.can_record ? "凭证有效" : alreadyCheckedIn ? "此人已签到" : "无法签到"}</h3>
           <p>{decisionLabels[verification.decision] || "请重新核对签到凭证"}</p>
           <small>核验完成后不会保留凭证内容</small>
-          {verification.can_record && <button className="primary-button wide" onClick={() => void record()} disabled={busy}>确认签到</button>}
-        </div> : <div className="result-placeholder"><QrCode /><p>完成扫码或输入备份码后，核验结果会显示在这里。</p></div>}
+          {verification.can_record && (
+            <Button block size="large" theme="primary" tag="button" type="button" icon={<CheckIcon aria-hidden="true" />}
+              style={{ maxWidth: 280 }} onClick={() => void record()} disabled={busy}>
+              确认签到
+            </Button>
+          )}
+        </div> : <div className="result-placeholder"><QrcodeIcon /><p>完成扫码或输入备份码后，核验结果会显示在这里。</p></div>}
       </aside>
     </div>
   );

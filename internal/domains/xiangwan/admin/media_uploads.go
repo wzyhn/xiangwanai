@@ -61,3 +61,23 @@ type ReviewMediaUploadService interface {
 	ConfirmReviewMediaUpload(context.Context, Principal, uuid.UUID, string) (ReviewMediaUpload, error)
 	OpenReviewMediaPreview(context.Context, Principal, uuid.UUID) (ReviewMediaPreview, error)
 }
+
+type ReviewMediaSafetyCommand struct {
+	OperationID uuid.UUID
+	FileID      uuid.UUID
+	SHA256      string
+	Decision    string
+	Reason      string
+	RequestID   string
+}
+type ReviewMediaSafetyReceipt struct {
+	FileID        uuid.UUID `json:"file_id"`
+	SHA256        string    `json:"sha256"`
+	Decision      string    `json:"decision"`
+	PolicyVersion string    `json:"policy_version"`
+}
+type ReviewMediaSafetyService interface {
+	OpenBoundReviewMediaPreview(context.Context, Principal, uuid.UUID, uuid.UUID) (ReviewMediaPreview, error)
+	GetReviewMediaUpload(context.Context, Principal, uuid.UUID) (ReviewMediaUpload, error)
+	ReviewMediaSafety(context.Context, Principal, ReviewMediaSafetyCommand) (ReviewMediaSafetyReceipt, error)
+}

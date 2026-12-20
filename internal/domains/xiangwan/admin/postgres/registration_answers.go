@@ -25,6 +25,7 @@ func (catalog *Catalog) ListRegistrationAnswerSummaries(
 		principal.IdentityLinkID == uuid.Nil || err != nil ||
 		!validOptionalID(filter.InstanceID) || !validOptionalID(filter.SessionID) ||
 		!validOptionalID(filter.RegistrationID) ||
+		!validParticipationState(filter.ParticipationState) ||
 		(filter.InstanceID == nil && filter.SessionID == nil && filter.RegistrationID == nil) ||
 		(filter.Format != "" && filter.Format != "json" && filter.Format != "csv") {
 		return xiangwanadmin.RegistrationAnswerSummaryPage{}, xiangwanadmin.ErrInvalidCatalogRequest
@@ -47,6 +48,7 @@ func (catalog *Catalog) ListRegistrationAnswerSummaries(
 		nullableUUID(filter.InstanceID),
 		nullableUUID(filter.SessionID),
 		nullableUUID(filter.RegistrationID),
+		filter.ParticipationState,
 	}
 	var total int64
 	if err := tx.QueryRowContext(ctx, registrationAnswerSummaryCountSQL, args...).Scan(&total); err != nil {
@@ -102,6 +104,7 @@ func (catalog *Catalog) ListRegistrationAnswerSummaries(
 		"instance_id":            optionalUUIDString(filter.InstanceID),
 		"session_id":             optionalUUIDString(filter.SessionID),
 		"registration_id":        optionalUUIDString(filter.RegistrationID),
+		"participation_status":   filter.ParticipationState,
 		"page":                   page,
 		"page_size":              pageSize,
 		"total":                  total,
@@ -146,6 +149,7 @@ WHERE answer.tenant_id = $1
   AND ($2::UUID IS NULL OR answer.instance_id = $2)
   AND ($3::UUID IS NULL OR registration.session_id = $3)
   AND ($4::UUID IS NULL OR answer.registration_id = $4)
+  AND ($5 = '' OR registration.participation_status = $5)
 `
 
 const registrationAnswerSummaryCountSQL = "SELECT COUNT(*) " + registrationAnswerSummaryFilterSQL
@@ -161,7 +165,7 @@ const registrationAnswerSummaryListSQL = `SELECT
     jsonb_array_length(answer.answer_values), answer.created_at
 ` + registrationAnswerSummaryFilterSQL + `
 ORDER BY answer.created_at DESC, answer.registration_id DESC, answer.sort_order ASC
-OFFSET $5 LIMIT $6
+OFFSET $6 LIMIT $7
 `
 
 func registrationAnswerAuditTarget(

@@ -58,34 +58,66 @@ func TestPrepayAttemptStoreReusesOneOrderAcrossOperationKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepare ready attempt: %v", err)
 	}
-	capture := &prepayStoreCapture{}
-	tx := fixture.transaction(t, capture, func(query string, _ ...any) rowScanner {
-		switch {
-		case strings.Contains(query, "FROM xiangwan_payment_attempts") &&
-			strings.Contains(query, "AND idempotency_key = $3"):
-			return &fakeRow{err: sql.ErrNoRows}
-		case strings.Contains(query, "FROM xiangwan_payment_attempts"):
-			return &fakeRow{values: prepayAttemptScanValues(ready)}
-		case strings.Contains(query, "INSERT INTO xiangwan_payment_attempts"):
-			capture.attemptInserts++
-			return &fakeRow{err: errors.New("must not insert replay")}
-		default:
-			return fixture.factRow(t, query)
-		}
-	})
-	store := fixture.store(t, &fakePrepayTransactionStarter{transactions: []prepayTransaction{tx}})
-	command := fixture.command
-	command.IdempotencyKey = uuid.New()
-
-	acquisition, err := store.AcquirePrepayAttempt(context.Background(), command)
-	if err != nil {
-		t.Fatalf("replay prepay: %v", err)
-	}
-	parameters, available := acquisition.Attempt.PaymentParameters()
-	if !tx.committed || capture.attemptInserts != 0 ||
-		acquisition.ProviderRequest != nil || !available ||
-		parameters.Package != validStoreProviderResult().Parameters.Package {
-		t.Fatalf("unexpected replay: %+v", acquisition)
+	for _, tc := range []struct {
+		name           string
+		tradeState     payment.ProviderTradeState
+		age            time.Duration
+		alreadyClaimed bool
+		allowed        bool
+	}{
+		{name: "no query"},
+		{name: "previous cashier in progress", tradeState: payment.ProviderTradeStateUserPaying},
+		{name: "expired query", tradeState: payment.ProviderTradeStateNotPay, age: cashierRetryMaxAge},
+		{name: "fresh query", tradeState: payment.ProviderTradeStateNotPay, allowed: true},
+		{name: "already claimed on another device", tradeState: payment.ProviderTradeStateNotPay, alreadyClaimed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := &prepayStoreCapture{}
+			claims := 0
+			tx := fixture.transaction(t, capture, func(query string, args ...any) rowScanner {
+				switch {
+				case strings.Contains(query, "FROM xiangwan_payment_attempts") &&
+					strings.Contains(query, "AND idempotency_key = $3"):
+					return &fakeRow{err: sql.ErrNoRows}
+				case strings.Contains(query, "FROM xiangwan_payment_attempts"):
+					return &fakeRow{values: prepayAttemptScanValues(ready)}
+				case strings.Contains(query, "FROM xiangwan_payment_query_leases"):
+					if tc.tradeState == "" {
+						return &fakeRow{err: sql.ErrNoRows}
+					}
+					observedAt := fixture.now.Add(-tc.age)
+					nextQuery := observedAt.Add(payment.PaymentQueryRetryDelay)
+					return &fakeRow{values: paymentQueryLeaseScanValues(payment.PaymentQueryLease{
+						ID: uuid.New(), TenantID: fixture.order.TenantID, OrderID: fixture.order.ID,
+						PrincipalID: fixture.order.PrincipalID, GenerationID: fixture.command.GenerationID,
+						PaymentAppID: fixture.order.PaymentAppID, PaymentMerchantID: fixture.order.PaymentMerchantID,
+						OutTradeNo: fixture.order.MerchantOrderNo, AmountCents: fixture.order.PayableCents,
+						Currency: payment.PaymentQueryCurrency, QueryStatus: payment.PaymentQueryStatusPending,
+						NextQueryAt: &nextQuery, LastTradeState: &tc.tradeState,
+						Version: 2, CreatedAt: observedAt.Add(-time.Second), UpdatedAt: observedAt,
+					})}
+				case strings.Contains(query, "INSERT INTO xiangwan_payment_cashier_retries"):
+					claims++
+					if tc.alreadyClaimed {
+						return &fakeRow{err: sql.ErrNoRows}
+					}
+					return &fakeRow{values: []any{args[2]}}
+				default:
+					return fixture.factRow(t, query)
+				}
+			})
+			store := fixture.store(t, &fakePrepayTransactionStarter{transactions: []prepayTransaction{tx}})
+			command := fixture.command
+			command.IdempotencyKey = uuid.New()
+			acquisition, err := store.AcquirePrepayAttempt(context.Background(), command)
+			if err != nil || !tx.committed || acquisition.Attempt.ID != ready.ID ||
+				acquisition.ProviderRequest != nil || acquisition.CashierRetryAllowed != tc.allowed {
+				t.Fatalf("cashier retry not fenced: allowed=%t err=%v", acquisition.CashierRetryAllowed, err)
+			}
+			if (claims == 1) != (tc.allowed || tc.alreadyClaimed) {
+				t.Fatalf("unexpected claim count %d", claims)
+			}
+		})
 	}
 }
 

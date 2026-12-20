@@ -13,16 +13,21 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/wzyhn/xiangwanai/internal/capabilities/storage/publicobject"
+	adminpostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/admin/postgres"
+	xiangwanidentity "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/identity"
 	identitypostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/identity/postgres"
 	"github.com/wzyhn/xiangwanai/internal/pkg/errx"
+	"github.com/wzyhn/xiangwanai/internal/pkg/logx"
 	"github.com/wzyhn/xiangwanai/internal/pkg/response"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 const (
@@ -36,6 +41,15 @@ const (
 	consumerAvatarPublicPrefix   = "/api/v1/xiangwan/avatars/"
 	consumerLegacyAvatarPrefix   = consumerAvatarPublicPrefix + "legacy/"
 	maxLegacyAvatarBytes         = 2 << 20
+	// orphanConsumerAvatarMaxAge keeps the GC away from avatars written in the
+	// last 24h: a successful upload and Principal update may be observed by
+	// separate connections before the next request finishes.
+	orphanConsumerAvatarMaxAge = 24 * time.Hour
+	// orphanConsumerAvatarRetention is counted from the first observation that
+	// a filename lost every Principal reference. Public avatar reads are
+	// immutable and cacheable for a year, so replacements retain a grace window
+	// before collection.
+	orphanConsumerAvatarRetention = 7 * 24 * time.Hour
 )
 
 // Customer-facing moderation outcomes. These two copies are reviewed wording
@@ -79,6 +93,29 @@ type ConsumerLegacyAvatarReader interface {
 	Open(context.Context, uuid.UUID, uuid.UUID) (*publicobject.Object, error)
 }
 
+// StoredConsumerAvatar is one on-disk object observed by the delayed avatar
+// GC. The filename pattern is checked again by the collector before any
+// database probe or removal.
+type StoredConsumerAvatar struct {
+	Name    string
+	ModTime time.Time
+}
+
+// ConsumerAvatarGCStore is the optional local-store surface used by the
+// delayed collector. Uploads continue to work with a store that only
+// implements ConsumerAvatarStore; in that case the handler never deletes.
+type ConsumerAvatarGCStore interface {
+	ConsumerAvatarStore
+	List() ([]StoredConsumerAvatar, error)
+}
+
+// These aliases keep the API package's historical names while placing the
+// transaction-bound GC contract in the dependency-free identity package.
+type ConsumerAvatarReferenceChecker = xiangwanidentity.AvatarReferenceChecker
+type ConsumerAvatarReferenceLocker = xiangwanidentity.AvatarReferenceLocker
+type ConsumerAvatarGCMarkerStore = xiangwanidentity.AvatarGCMarkerStore
+type ConsumerAvatarGCLock = xiangwanidentity.AvatarGCLock
+
 // LocalConsumerAvatarStore writes each upload into one dedicated directory
 // under the runtime's local storage root. Filenames are generated
 // server-side, so a stored object is immutable and safe to cache forever.
@@ -97,23 +134,91 @@ func NewLocalConsumerAvatarStore(root string) (*LocalConsumerAvatarStore, error)
 }
 
 func (store *LocalConsumerAvatarStore) Save(data []byte, extension string) (string, error) {
-	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
-		return "", fmt.Errorf("generate consumer avatar name: %w", err)
+	if _, ok := map[string]bool{".jpg": true, ".png": true, ".webp": true}[extension]; !ok {
+		return "", fmt.Errorf("unsupported consumer avatar extension %q", extension)
 	}
-	name := hex.EncodeToString(raw) + extension
-	path := filepath.Join(store.root, name)
-	if err := os.WriteFile(path, data, 0o640); err != nil {
-		return "", fmt.Errorf("write consumer avatar: %w", err)
+	for attempt := 0; attempt < 4; attempt++ {
+		raw := make([]byte, 16)
+		if _, err := rand.Read(raw); err != nil {
+			return "", fmt.Errorf("generate consumer avatar name: %w", err)
+		}
+		name := hex.EncodeToString(raw) + extension
+		path := filepath.Join(store.root, name)
+		file, err := os.OpenFile(
+			path,
+			os.O_WRONLY|os.O_CREATE|os.O_EXCL,
+			0o640,
+		)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("open consumer avatar: %w", err)
+		}
+		written, writeErr := file.Write(data)
+		closeErr := file.Close()
+		if writeErr != nil {
+			_ = os.Remove(path)
+			return "", fmt.Errorf("write consumer avatar: %w", writeErr)
+		}
+		if written != len(data) {
+			_ = os.Remove(path)
+			return "", io.ErrShortWrite
+		}
+		if closeErr != nil {
+			_ = os.Remove(path)
+			return "", fmt.Errorf("close consumer avatar: %w", closeErr)
+		}
+		return name, nil
 	}
-	return name, nil
+	return "", errors.New("unable to allocate unique consumer avatar name")
 }
 
 func (store *LocalConsumerAvatarStore) Open(name string) (*os.File, error) {
 	if !consumerAvatarFilePattern.MatchString(name) {
 		return nil, os.ErrNotExist
 	}
-	return os.Open(filepath.Join(store.root, name))
+	path := filepath.Join(store.root, name)
+	// Lstat is intentional: os.Open follows a same-name symlink, which would
+	// let an operator-created link expose an arbitrary local file through the
+	// immutable public avatar route. Only a regular directory entry owned by
+	// this store is readable.
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, os.ErrNotExist
+	}
+	if !info.Mode().IsRegular() {
+		return nil, os.ErrNotExist
+	}
+	return os.Open(path)
+}
+
+// List returns regular files in the avatar root. The collector applies the
+// emitted filename pattern and age cutoff; unrelated operator files are
+// ignored and never become SQL probes or delete candidates.
+func (store *LocalConsumerAvatarStore) List() ([]StoredConsumerAvatar, error) {
+	entries, err := os.ReadDir(store.root)
+	if err != nil {
+		return nil, fmt.Errorf("list consumer avatar storage: %w", err)
+	}
+	files := make([]StoredConsumerAvatar, 0, len(entries))
+	for _, entry := range entries {
+		// Do not follow operator-created symlinks while collecting local files.
+		// The collector must only inspect and remove regular files owned by the
+		// avatar directory itself.
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		files = append(files, StoredConsumerAvatar{
+			Name:    entry.Name(),
+			ModTime: info.ModTime(),
+		})
+	}
+	return files, nil
 }
 
 func (store *LocalConsumerAvatarStore) Remove(name string) error {
@@ -144,6 +249,57 @@ type consumerIdentityWriter interface {
 	) (previous string, err error)
 }
 
+// consumerAvatarGCMarkerAdapter keeps the handler independent of SQL table
+// details while the runtime can reuse its existing database connection.
+type consumerAvatarGCMarkerAdapter struct {
+	store    *adminpostgres.AvatarGCMarkerStore
+	database adminpostgres.AvatarGCMarkerDB
+}
+
+// NewConsumerAvatarGCMarkerAdapter adapts the durable marker store to the
+// handler's narrow filename-only seam.
+func NewConsumerAvatarGCMarkerAdapter(
+	store *adminpostgres.AvatarGCMarkerStore,
+	database adminpostgres.AvatarGCMarkerDB,
+) ConsumerAvatarGCMarkerStore {
+	return consumerAvatarGCMarkerAdapter{store: store, database: database}
+}
+
+func (adapter consumerAvatarGCMarkerAdapter) OrphanedAt(
+	ctx context.Context,
+	filename string,
+) (time.Time, bool, error) {
+	return adapter.store.OrphanedAt(ctx, adapter.database, filename)
+}
+
+func (adapter consumerAvatarGCMarkerAdapter) IsDeleted(
+	ctx context.Context,
+	filename string,
+) (bool, error) {
+	return adapter.store.IsDeleted(ctx, adapter.database, filename)
+}
+
+func (adapter consumerAvatarGCMarkerAdapter) MarkOrphaned(
+	ctx context.Context,
+	filename string,
+) error {
+	return adapter.store.MarkOrphaned(ctx, adapter.database, filename)
+}
+
+func (adapter consumerAvatarGCMarkerAdapter) Clear(
+	ctx context.Context,
+	filename string,
+) error {
+	return adapter.store.Clear(ctx, adapter.database, filename)
+}
+
+func (adapter consumerAvatarGCMarkerAdapter) MarkDeleted(
+	ctx context.Context,
+	filename string,
+) error {
+	return adapter.store.MarkDeleted(ctx, adapter.database, filename)
+}
+
 type ConsumerIdentityHandler struct {
 	writer              consumerIdentityWriter
 	avatars             ConsumerAvatarStore
@@ -152,6 +308,10 @@ type ConsumerIdentityHandler struct {
 	moderator           AvatarModerator
 	nicknameModerator   ConsumerNicknameModerator
 	registrationContact registrationContactApplication
+	avatarRefs          ConsumerAvatarReferenceChecker
+	gcMarkers           ConsumerAvatarGCMarkerStore
+	gcMu                sync.Mutex
+	gcRunning           bool
 }
 
 // SetLegacyAvatarReader wires the narrow compatibility read used for old Auth
@@ -179,6 +339,20 @@ func NewConsumerIdentityHandler(
 		moderator:         moderator,
 		nicknameModerator: nicknameModerator,
 	}
+}
+
+// SetAvatarGCDependencies enables delayed collection for the production
+// local store. Dependencies are optional so existing test/dry-run handlers
+// retain the fail-safe behavior of never deleting an avatar.
+func (handler *ConsumerIdentityHandler) SetAvatarGCDependencies(
+	references ConsumerAvatarReferenceChecker,
+	markers ConsumerAvatarGCMarkerStore,
+) {
+	if handler == nil {
+		return
+	}
+	handler.avatarRefs = references
+	handler.gcMarkers = markers
 }
 
 func (handler *ConsumerIdentityHandler) RegisterAuthenticatedRoutes(
@@ -284,6 +458,7 @@ func (handler *ConsumerIdentityHandler) UpdateNickname(c *gin.Context) {
 // @Failure 400 {object} response.Body
 // @Failure 401 {object} response.Body
 // @Failure 403 {object} response.Body
+// @Failure 409 {object} response.Body
 // @Failure 500 {object} response.Body
 // @Router /xiangwan/me/avatar [post]
 func (handler *ConsumerIdentityHandler) UploadAvatar(c *gin.Context) {
@@ -374,11 +549,164 @@ func (handler *ConsumerIdentityHandler) UploadAvatar(c *gin.Context) {
 		writeConsumerIdentityError(c, err)
 		return
 	}
+	handler.startAvatarOrphanGC(logx.Detach(c.Request.Context()))
 	// The replaced object is deliberately NOT removed: published avatar
 	// objects answer immutable-cache reads forever, so an old file may still
 	// be served from cache even after avatar_url moved on. Stale objects are
 	// collected by a delayed GC instead (docs/architecture/upgrade-backlog.md).
 	response.OK(c, ConsumerAvatarResponse{AvatarURL: avatarURL})
+}
+
+func (handler *ConsumerIdentityHandler) startAvatarOrphanGC(parent context.Context) {
+	if handler == nil {
+		return
+	}
+	handler.gcMu.Lock()
+	if handler.gcRunning {
+		handler.gcMu.Unlock()
+		return
+	}
+	handler.gcRunning = true
+	handler.gcMu.Unlock()
+	go func() {
+		defer func() {
+			handler.gcMu.Lock()
+			handler.gcRunning = false
+			handler.gcMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+		defer cancel()
+		handler.gcOrphanAvatarsContext(ctx, func(err error) {
+			logx.FromContext(ctx).Error(
+				"xiangwan consumer avatar orphan GC failed",
+				zap.Error(err),
+			)
+		})
+	}()
+}
+
+// gcOrphanAvatars is the synchronous test/maintenance entrypoint. Production
+// uploads call startAvatarOrphanGC so a slow database or disk probe never
+// extends the user-facing avatar request.
+func (handler *ConsumerIdentityHandler) gcOrphanAvatars(c *gin.Context) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	handler.gcOrphanAvatarsContext(c.Request.Context(), func(err error) {
+		_ = c.Error(err)
+	})
+}
+
+// gcOrphanAvatarsContext implements the same two-phase contract as cover GC:
+// files must be older than the upload grace period, a reference probe must
+// return false, and a durable orphan marker must age past the retention window
+// before removal. Any missing dependency or failure leaves the object in place.
+func (handler *ConsumerIdentityHandler) gcOrphanAvatarsContext(
+	ctx context.Context,
+	report func(error),
+) {
+	if handler == nil || handler.avatarRefs == nil || handler.gcMarkers == nil {
+		return
+	}
+	locker, ok := handler.avatarRefs.(ConsumerAvatarReferenceLocker)
+	if !ok {
+		if report != nil {
+			report(errors.New(
+				"consumer avatar orphan GC requires a transaction-bound reference locker",
+			))
+		}
+		return
+	}
+	gcStore, ok := handler.avatars.(ConsumerAvatarGCStore)
+	if !ok {
+		return
+	}
+	files, err := gcStore.List()
+	if err != nil {
+		if report != nil {
+			report(fmt.Errorf("list consumer avatars for orphan GC: %w", err))
+		}
+		return
+	}
+	cutoff := time.Now().Add(-orphanConsumerAvatarMaxAge)
+	for _, file := range files {
+		if !consumerAvatarFilePattern.MatchString(file.Name) ||
+			!file.ModTime.Before(cutoff) {
+			continue
+		}
+		process := func(
+			references ConsumerAvatarReferenceChecker,
+			markers ConsumerAvatarGCMarkerStore,
+		) (bool, error) {
+			referenced, err := references.Referenced(ctx, file.Name)
+			if err != nil {
+				return false, fmt.Errorf(
+					"probe consumer avatar reference %s: %w",
+					file.Name,
+					err,
+				)
+			}
+			if referenced {
+				return false, markers.Clear(ctx, file.Name)
+			}
+			deleted, err := markers.IsDeleted(ctx, file.Name)
+			if err != nil {
+				return false, fmt.Errorf(
+					"read consumer avatar deletion state %s: %w",
+					file.Name,
+					err,
+				)
+			}
+			if deleted {
+				return true, nil
+			}
+			orphanedAt, marked, err := markers.OrphanedAt(
+				ctx, file.Name,
+			)
+			if err != nil {
+				return false, fmt.Errorf(
+					"read consumer avatar GC marker %s: %w",
+					file.Name,
+					err,
+				)
+			}
+			if !marked {
+				return false, markers.MarkOrphaned(ctx, file.Name)
+			}
+			if !orphanedAt.Before(
+				time.Now().Add(-orphanConsumerAvatarRetention),
+			) {
+				return false, nil
+			}
+			if err := markers.MarkDeleted(ctx, file.Name); err != nil {
+				return false, err
+			}
+			// The marker transaction must commit before filesystem removal. A
+			// committed tombstone fences a concurrent writer if removal or the
+			// process crashes; the next sweep retries the idempotent removal.
+			return true, nil
+		}
+		var remove bool
+		var lockedRemove bool
+		processErr := locker.WithAvatarLock(ctx, file.Name, func(lock ConsumerAvatarGCLock) error {
+			var err error
+			lockedRemove, err = process(lock, lock)
+			return err
+		})
+		remove = lockedRemove
+		if processErr == nil && remove {
+			if err := gcStore.Remove(file.Name); err != nil && !os.IsNotExist(err) {
+				processErr = fmt.Errorf(
+					"remove orphan consumer avatar %s: %w",
+					file.Name,
+					err,
+				)
+			}
+		}
+		if processErr != nil && report != nil {
+			report(processErr)
+		}
+	}
 }
 
 // GetAvatar godoc
@@ -403,7 +731,7 @@ func (handler *ConsumerIdentityHandler) GetAvatar(c *gin.Context) {
 	defer func() { _ = object.Close() }()
 	c.Header("Content-Type", consumerAvatarContentType(c.Param("filename")))
 	c.Header("Cache-Control", "public, max-age=31536000, immutable")
-	http.ServeContent(c.Writer, c.Request, c.Param("filename"), time.Time{}, object)
+	serveMediaContent(c, c.Param("filename"), object)
 }
 
 // GetLegacyAvatar serves a currently published platform avatar through the
@@ -434,13 +762,7 @@ func (handler *ConsumerIdentityHandler) GetLegacyAvatar(c *gin.Context) {
 	defer func() { _ = object.Close() }()
 	c.Header("Cache-Control", "no-store")
 	c.Header("Content-Type", strings.ToLower(strings.TrimSpace(object.MIME)))
-	http.ServeContent(
-		c.Writer,
-		c.Request,
-		fileID.String(),
-		time.Time{},
-		object,
-	)
+	serveMediaContent(c, fileID.String(), object)
 }
 
 type ConsumerNicknameHTTPRequest struct {
@@ -466,7 +788,7 @@ func decodeConsumerNicknameRequest(
 		c.Request.Body,
 		maxConsumerNicknameBytes,
 	)
-	decoder := json.NewDecoder(c.Request.Body)
+	decoder := json.NewDecoder(uniqueJSONBody(c.Request.Body))
 	decoder.DisallowUnknownFields()
 	var payload ConsumerNicknameHTTPRequest
 	if err := decoder.Decode(&payload); err != nil {
@@ -506,6 +828,10 @@ func normalizeConsumerNickname(value string) (string, bool) {
 
 func writeConsumerIdentityError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, ErrNicknameReviewRequired):
+		writeError(c, errx.NewBadRequest(NicknameReviewCustomerMessage))
+	case errors.Is(err, ErrNicknameIdentityUnavailable):
+		writeError(c, errx.NewBadRequest(NicknameIdentityCustomerMessage))
 	case errors.Is(err, ErrNicknameRejected):
 		writeError(c, errx.NewBadRequest("nickname was rejected by content security"))
 	case errors.Is(err, ErrNicknameModerationUnavailable):
@@ -515,6 +841,11 @@ func writeConsumerIdentityError(c *gin.Context, err error) {
 		})
 	case errors.Is(err, identitypostgres.ErrProfileETagConflict):
 		writeError(c, errx.NewConflict("profile changed; refresh and retry"))
+	case errors.Is(err, identitypostgres.ErrAvatarObjectRetired):
+		// A delayed GC tombstone may have won the filename race before this
+		// writer reached the database. The client must upload/retry with a
+		// fresh immutable object rather than treating this as a server fault.
+		writeError(c, errx.NewConflict("avatar changed; upload again and retry"))
 	case errors.Is(err, identitypostgres.ErrPrincipalUnavailable):
 		writeError(c, errx.NewForbidden("account is unavailable"))
 	default:

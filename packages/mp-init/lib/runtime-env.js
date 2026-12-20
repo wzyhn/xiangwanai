@@ -5,8 +5,8 @@
 // 历史:apps/miniprogram-{community,study,schedule}/utils/runtime-env.js 三个
 // byte-identical copy。Phase B5-followup F5 抽到 mp-init。
 //
-// 三 app 的 utils/runtime-env.js 改为 1 行 reexport。新 app 直接从
-// `require("mp-init")` 取。
+// 产品可通过 createRuntimeEnv 绑定自己的发布地址；直接导出保留 legacy
+// 消费者的默认行为，不把未知环境当作新发布消费者的开发授权。
 
 const LOCAL_API_BASE_URL = "http://127.0.0.1:8080";
 const PRODUCTION_API_BASE_URL = "https://api.wequer.com";
@@ -79,7 +79,35 @@ function resolveDefaultApiBaseUrl() {
   return override || DEFAULT_API_BASE_URL;
 }
 
+function createRuntimeEnv(productionApiBaseUrl) {
+  const { normalizeApiOrigin } = require("mp-auth-session");
+  const origin = normalizeApiOrigin(productionApiBaseUrl);
+  function readBoundEnvironment() {
+    try {
+      const info = wx.getAccountInfoSync();
+      const version = info && info.miniProgram && info.miniProgram.envVersion;
+      return ["develop", "trial", "release"].includes(version) ? version : "unknown";
+    } catch (_error) {
+      return "unknown";
+    }
+  }
+  function isDevelop(envVersion = readBoundEnvironment()) {
+    return envVersion === "develop";
+  }
+  return Object.freeze({
+    ...module.exports,
+    DEFAULT_API_BASE_URL: origin,
+    PRODUCTION_API_BASE_URL: origin,
+    readMiniProgramEnvVersion: readBoundEnvironment,
+    isDevelopmentToolsEnabled: isDevelop,
+    getDevApiBaseOverride: () => (isDevelop() ? getDevApiBaseOverride() : ""),
+    resolveDefaultApiBaseUrl: (envVersion = readBoundEnvironment()) =>
+      isDevelop(envVersion) ? getDevApiBaseOverride() || origin : origin,
+  });
+}
+
 module.exports = {
+  createRuntimeEnv,
   DEFAULT_API_BASE_URL,
   LOCAL_API_BASE_URL,
   PRODUCTION_API_BASE_URL,

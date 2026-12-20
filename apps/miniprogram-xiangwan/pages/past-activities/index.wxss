@@ -1,23 +1,101 @@
-/* 往期活动页级样式：公共类在 app.wxss（原型 category-tabs/past-grid） */
-
 .past-page {
-  padding-top: 8rpx;
+  padding-top: 24rpx;
 }
-
+.past-intro {
+  margin-bottom: 24rpx;
+}
+.discovery-title {
+  color: #10233f;
+  font-size: 38rpx;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.discovery-caption {
+  color: #7b899c;
+  font-size: 24rpx;
+  line-height: 1.6;
+  margin-top: 8rpx;
+}
 .past-series-heading {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  margin: 28rpx 32rpx 14rpx;
+  gap: 16rpx;
+  margin: 32rpx 0 18rpx;
 }
-
 .past-series-title {
-  color: #1d2a3a;
-  font-size: 32rpx;
-  font-weight: 600;
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  color: #10233f;
+  font-size: 30rpx;
+  font-weight: 650;
+  line-height: 1.45;
 }
-
 .past-series-count {
-  color: #8b98a8;
-  font-size: 24rpx;
+  flex: none;
+  color: #7b899c;
+  font-size: 22rpx;
+}
+.past-page .past-grid {
+  gap: 20rpx;
+  align-items: stretch;
+}
+.past-page .past-card {
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 20rpx;
+  overflow: hidden;
+  background: #fff;
+}
+.past-page .past-card-cover {
+  height: auto;
+  aspect-ratio: 4 / 3;
+}
+.past-page .past-card-cover-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.past-page .past-card-cover-text {
+  font-size: 26rpx;
+  padding: 24rpx;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.past-page .past-card-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  padding: 20rpx;
+  gap: 12rpx;
+}
+.past-page .past-card-title {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 120rpx;
+  margin: 0;
+  font-size: 27rpx;
+  line-height: 40rpx;
+  overflow-wrap: anywhere;
+}
+.past-page .past-card-date {
+  color: #7b899c;
+  font-size: 22rpx;
+  margin: auto 0 0;
+  line-height: 1.5;
+}
+.past-page .past-card-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 0;
+  padding-top: 12rpx;
+  border-top: 1rpx solid #f0f3f7;
+  color: #526d89;
+  font-size: 23rpx;
+  line-height: 1.5;
 }

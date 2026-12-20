@@ -42,6 +42,17 @@ func GinAccessLogger(root *zap.Logger) gin.HandlerFunc {
 
 		c.Next()
 
+		const directoryCorrectionPath = "/api/v1/compass/schools/published/corrections"
+		if path := c.Request.URL.Path; path == directoryCorrectionPath || path == directoryCorrectionPath+"/" {
+			root.Info("http_access",
+				zap.String("method", c.Request.Method),
+				zap.String("path", directoryCorrectionPath),
+				zap.Int("status", c.Writer.Status()),
+				zap.Int64("duration_ms", time.Since(start).Milliseconds()),
+			)
+			return
+		}
+
 		path := safeRequestPath(c.Request.URL)
 
 		fields := []zap.Field{
@@ -106,6 +117,17 @@ func safeRequestPath(requestURL *url.URL) string {
 		return ""
 	}
 	path := requestURL.Path
+	if path == "/api/v1/tree/launch" || path == "/api/v1/tree/launch/" {
+		return path
+	}
+	if constPrefix := "/api/v1/tree/publish-intents/"; strings.HasPrefix(path, constPrefix) {
+		// The QR intent ID can bind the work to the first authenticated
+		// confirmer. Do not persist it in the application access log.
+		path = constPrefix + "[REDACTED]"
+		if strings.HasSuffix(requestURL.Path, "/confirm") {
+			path += "/confirm"
+		}
+	}
 	if requestURL.RawQuery == "" {
 		return path
 	}

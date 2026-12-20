@@ -64,9 +64,19 @@ type cachedAccessToken struct {
 
 // MiniApp is a WeChat Mini Program client.
 type MiniApp struct {
-	httpClient *http.Client
-	mu         sync.Mutex
-	tokens     map[string]cachedAccessToken
+	httpClient        *http.Client
+	mu                sync.Mutex
+	tokens            map[string]cachedAccessToken
+	stableAccessToken bool
+}
+
+// NewMiniAppWithStableAccessToken lets independent Xiangwan API/worker
+// processes share WeChat's stable credential without invalidating each other.
+// Refreshing our local cache always uses the provider's ordinary mode.
+func NewMiniAppWithStableAccessToken() *MiniApp {
+	client := NewMiniApp()
+	client.stableAccessToken = true
+	return client
 }
 
 // NewMiniApp creates a MiniApp client.
@@ -74,6 +84,16 @@ func NewMiniApp() *MiniApp {
 	return &MiniApp{
 		httpClient: &http.Client{Timeout: 5 * time.Second},
 		tokens:     make(map[string]cachedAccessToken),
+	}
+}
+
+func rejectWechatRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func (m *MiniApp) invalidateAccessToken(appID, token string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cached, ok := m.tokens[appID]; ok && cached.value == token {
+		delete(m.tokens, appID)
 	}
 }
 
@@ -131,6 +151,10 @@ func (m *MiniApp) Code2Session(ctx context.Context, appID, appSecret, code strin
 
 // GetUnlimitedQRCode generates a WeChat mini program code image.
 func (m *MiniApp) GetUnlimitedQRCode(ctx context.Context, appID, appSecret string, req UnlimitedQRCodeRequest) ([]byte, error) {
+	return m.getUnlimitedQRCode(ctx, appID, appSecret, req, true)
+}
+
+func (m *MiniApp) getUnlimitedQRCode(ctx context.Context, appID, appSecret string, req UnlimitedQRCodeRequest, retryToken bool) ([]byte, error) {
 	ctx = ensureCtx(ctx)
 	accessToken, err := m.getAccessToken(ctx, appID, appSecret, false)
 	if err != nil {
@@ -142,10 +166,12 @@ func (m *MiniApp) GetUnlimitedQRCode(ctx context.Context, appID, appSecret strin
 		return nil, fmt.Errorf("wechat getwxacodeunlimit marshal failed: %w", err)
 	}
 
+	endpoint := url.URL{Scheme: "https", Host: "api.weixin.qq.com", Path: "/wxa/getwxacodeunlimit"}
+	endpoint.RawQuery = url.Values{"access_token": {accessToken}}.Encode()
 	httpReq, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
-		fmt.Sprintf("https://api.weixin.qq.com/wxa/getwxacodeunlimit?access_token=%s", accessToken),
+		endpoint.String(),
 		bytes.NewReader(payload),
 	)
 	if err != nil {
@@ -154,15 +180,25 @@ func (m *MiniApp) GetUnlimitedQRCode(ctx context.Context, appID, appSecret strin
 	httpReq.Header.Set("Content-Type", "application/json")
 	applyRequestIDHeader(httpReq)
 
-	resp, err := m.httpClient.Do(httpReq)
+	client := *m.httpClient
+	client.CheckRedirect = rejectWechatRedirect
+	client.Jar = nil
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("wechat getwxacodeunlimit request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("wechat getwxacodeunlimit returned HTTP %d", resp.StatusCode)
+	}
+	const maxCodeImageBytes = 2 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCodeImageBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("wechat getwxacodeunlimit read body failed: %w", err)
+	}
+	if len(body) > maxCodeImageBytes {
+		return nil, fmt.Errorf("wechat getwxacodeunlimit response exceeds size limit")
 	}
 
 	if isWechatJSONResponse(resp.Header.Get("Content-Type"), body) {
@@ -170,10 +206,10 @@ func (m *MiniApp) GetUnlimitedQRCode(ctx context.Context, appID, appSecret strin
 		if err := json.Unmarshal(body, &result); err != nil {
 			return nil, fmt.Errorf("wechat getwxacodeunlimit unmarshal failed: %w", err)
 		}
-		if shouldRetryWechatAccessToken(result.ErrCode) {
+		if retryToken && shouldRetryWechatAccessToken(result.ErrCode) {
 			refreshedToken, refreshErr := m.getAccessToken(ctx, appID, appSecret, true)
 			if refreshErr == nil && refreshedToken != accessToken {
-				return m.GetUnlimitedQRCode(ctx, appID, appSecret, req)
+				return m.getUnlimitedQRCode(ctx, appID, appSecret, req, false)
 			}
 		}
 		if result.ErrCode != 0 {
@@ -192,6 +228,16 @@ func (m *MiniApp) SendSubscribeMessage(ctx context.Context, appID, appSecret str
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// AccessToken reuses the official account-bound token cache for server-owned
+// integrations such as xpay. The caller must keep both input credentials and
+// the result out of logs, HTTP responses and persisted order snapshots.
+func (m *MiniApp) AccessToken(ctx context.Context, appID, appSecret string) (string, error) {
+	if ctx == nil || strings.TrimSpace(appID) == "" || strings.TrimSpace(appSecret) == "" {
+		return "", fmt.Errorf("wechat token account and context required")
+	}
+	return m.getAccessToken(ctx, appID, appSecret, false)
 }
 
 func (m *MiniApp) getAccessToken(ctx context.Context, appID, appSecret string, forceRefresh bool) (string, error) {
@@ -224,13 +270,26 @@ func (m *MiniApp) getAccessToken(ctx context.Context, appID, appSecret string, f
 		endpoint.String(),
 		nil,
 	)
+	if m.stableAccessToken {
+		payload, _ := json.Marshal(struct {
+			GrantType    string `json:"grant_type"`
+			AppID        string `json:"appid"`
+			Secret       string `json:"secret"`
+			ForceRefresh bool   `json:"force_refresh"`
+		}{"client_credential", appID, appSecret, false})
+		httpReq, err = http.NewRequestWithContext(ctx, http.MethodPost,
+			"https://api.weixin.qq.com/cgi-bin/stable_token", bytes.NewReader(payload))
+		if err == nil {
+			httpReq.Header.Set("Content-Type", "application/json")
+		}
+	}
 	if err != nil {
-		return "", fmt.Errorf("wechat access_token request build failed: %w", err)
+		return "", fmt.Errorf("wechat access_token request build failed: %w", sanitizeWechatRequestError(err))
 	}
 	applyRequestIDHeader(httpReq)
 	resp, err := m.httpClient.Do(httpReq)
 	if err != nil {
-		return "", fmt.Errorf("wechat access_token request failed: %w", err)
+		return "", fmt.Errorf("wechat access_token request failed: %w", sanitizeWechatRequestError(err))
 	}
 	defer resp.Body.Close()
 
@@ -244,7 +303,10 @@ func (m *MiniApp) getAccessToken(ctx context.Context, appID, appSecret string, f
 		return "", fmt.Errorf("wechat access_token unmarshal failed: %w", err)
 	}
 	if result.ErrCode != 0 {
-		return "", fmt.Errorf("wechat access_token error: %d %s", result.ErrCode, result.ErrMsg)
+		return "", &APIError{Operation: "access_token", Code: result.ErrCode}
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("wechat access_token HTTP status: %d", resp.StatusCode)
 	}
 	if strings.TrimSpace(result.AccessToken) == "" {
 		return "", fmt.Errorf("wechat access_token missing access_token")
@@ -254,10 +316,11 @@ func (m *MiniApp) getAccessToken(ctx context.Context, appID, appSecret string, f
 	if expiresIn <= 0 {
 		expiresIn = 2 * time.Hour
 	}
-	expiresAt := now.Add(expiresIn - 2*time.Minute)
-	if !expiresAt.After(now) {
-		expiresAt = now.Add(time.Minute)
+	cacheTTL := expiresIn - 2*time.Minute
+	if cacheTTL <= 0 {
+		cacheTTL = expiresIn / 2
 	}
+	expiresAt := now.Add(cacheTTL)
 
 	m.mu.Lock()
 	m.tokens[appID] = cachedAccessToken{
@@ -278,5 +341,5 @@ func isWechatJSONResponse(contentType string, body []byte) bool {
 }
 
 func shouldRetryWechatAccessToken(errCode int) bool {
-	return errCode == 40001 || errCode == 42001
+	return errCode == 40001 || errCode == 40014 || errCode == 42001
 }

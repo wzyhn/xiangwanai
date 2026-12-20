@@ -1,96 +1,276 @@
 <view class="page my-profile-page">
-  <view class="state-panel" wx:if="{{loading}}"><t-loading theme="circular" size="40rpx" text="正在读取资料…" /></view>
-
-  <!-- 未登录：仅提示 + 返回（资料页不承载登录动作） -->
+  <view class="state-panel" wx:if="{{loading}}"
+    ><t-loading theme="circular" size="40rpx" text="正在读取资料…"
+  /></view>
   <view class="state-panel" wx:elif="{{needsLogin}}">
-    <view>请先登录</view>
-    <t-button block theme="primary" shape="rectangle" t-class="primary-button inline-action" bindtap="goBack">返回</t-button>
+    <view>请先登录后编辑资料</view>
+    <t-button block theme="primary" t-class="inline-action" bindtap="goBack">返回我的</t-button>
     <view class="form-error" wx:if="{{errorMessage}}">{{errorMessage}}</view>
   </view>
-
   <block wx:else>
-    <view class="profile-edit-heading">
-      <view class="section-heading">个人资料</view>
-      <view class="profile-edit-intro">头像和昵称用于享玩页面中的个人展示，方便你管理自己的资料。</view>
+    <view class="form-surface" wx:if="{{profileReadError}}">
+      <t-notice-bar visible theme="warning" content="{{profileReadError}}" />
+      <t-button
+        id="profile-basics-retry"
+        block
+        theme="primary"
+        variant="text"
+        loading="{{profileRetrying}}"
+        disabled="{{profileRetrying}}"
+        bindtap="retryProfile"
+        >重新读取基本资料</t-button
+      >
     </view>
-
-    <!-- 头像：chooseAvatar 按钮取微信头像临时路径,选中即上传 -->
-    <view class="profile-edit-row">
-      <button
-        class="profile-avatar-button"
+    <view class="form-surface profile-avatar-panel">
+      <t-button
+        theme="primary"
+        variant="text"
+        t-class="profile-row-button"
         open-type="chooseAvatar"
         bindchooseavatar="onChooseAvatar"
-        disabled="{{avatarUploading || saving || !profileReady}}"
+        disabled="{{avatarUploading || profileSaving || saving || !profileReady}}"
         aria-label="更换头像"
+        custom-style="display: flex; width: 100%; height: auto; padding: 0; margin: 0; text-align: left;"
       >
-        <image
-          wx:if="{{avatarUrl && !avatarFailed}}"
-          class="profile-avatar profile-avatar-image"
-          src="{{avatarUrl}}"
-          data-url="{{avatarUrl}}"
-          mode="aspectFill"
-          binderror="onAvatarError"
-        />
-        <view wx:else class="profile-avatar">{{avatarInitial}}</view>
-        <view class="profile-avatar-mask" wx:if="{{avatarUploading}}">
-          <t-loading theme="circular" size="36rpx" />
+        <view class="profile-avatar-row">
+          <view class="profile-avatar-frame">
+            <t-avatar
+              wx:for="{{[avatarFailed ? '' : avatarUrl]}}"
+              wx:for-item="shownAvatar"
+              wx:key="*this"
+              t-class="profile-avatar"
+              t-class-content="profile-avatar-initial"
+              size="112rpx"
+              aria-hidden="{{true}}"
+              image="{{shownAvatar}}"
+              alt="{{avatarInitial}}"
+              data-url="{{shownAvatar}}"
+              binderror="onAvatarError"
+              >{{avatarInitial}}</t-avatar
+            >
+            <view class="profile-avatar-mask" wx:if="{{avatarUploading}}"
+              ><t-loading theme="circular" size="36rpx"
+            /></view>
+          </view>
+          <view class="profile-avatar-copy"
+            ><view class="profile-avatar-title">{{nickname || '设置个人头像'}}</view
+            ><view class="form-caption"
+              >{{avatarUploading ? '正在更新头像…' : avatarChanged ? '头像已更新' :
+              '点击更换头像'}}</view
+            ></view
+          >
+          <t-icon name="chevron-right" size="32rpx" color="#8b98a8" />
         </view>
-      </button>
-      <view class="profile-edit-copy">
-        <view class="profile-edit-title">头像</view>
-        <view class="profile-edit-note">点击更换头像 · 图片会先审核</view>
+      </t-button>
+      <t-button
+        wx:if="{{avatarFailed}}"
+        theme="primary"
+        variant="text"
+        size="small"
+        bindtap="retryAvatar"
+        >头像暂未加载，点击重试</t-button
+      >
+    </view>
+
+    <view class="form-surface">
+      <view class="form-section-title">基本资料</view>
+      <view class="form-field">
+        <view class="field-label">昵称 <text class="required">*</text></view>
+        <t-input
+          t-class="text-input"
+          type="nickname"
+          value="{{nickname}}"
+          placeholder="希望大家怎么称呼你"
+          maxlength="64"
+          disabled="{{profileSaving || saving || avatarUploading || !profileReady}}"
+          borderless="{{true}}"
+          clearable
+          bindchange="onNicknameInput"
+          bindclear="onNicknameInput"
+        />
+        <view class="field-error" wx:if="{{nicknameError}}">{{nicknameError}}</view>
+      </view>
+      <view class="form-field profile-phone-field">
+        <view class="profile-field-heading"
+          ><view class="field-label">手机号</view
+          ><text class="profile-private-label">仅本人可见</text></view
+        >
+        <view class="form-caption" wx:if="{{contactLoading}}">正在读取手机号…</view>
+        <t-input
+          wx:elif="{{contactPolicyReady && contactReady}}"
+          t-class="text-input"
+          value="{{contactPhone}}"
+          type="text"
+          maxlength="24"
+          placeholder="请输入手机号"
+          disabled="{{profileSaving || avatarUploading}}"
+          borderless="{{true}}"
+          clearable
+          bindchange="updateContactPhone"
+          bindclear="updateContactPhone"
+        />
+        <view wx:else class="profile-contact-row"
+          ><text>{{contactPhone || '尚未填写'}}</text
+          ><t-button
+            theme="primary"
+            variant="text"
+            size="small"
+            disabled="{{profileSaving || avatarUploading}}"
+            bindtap="editRegistrationContact"
+            >{{contactPhone ? '修改' : '去完善'}}</t-button
+          ></view
+        >
+        <view class="form-caption">用于报名联系与活动通知，不会对外展示。</view>
+        <view class="field-error" wx:if="{{phoneError || contactError}}"
+          >{{phoneError || contactError}}</view
+        >
+        <view class="form-policy-row" wx:if="{{contactEdited}}">
+          <view class="form-agreement-controls" aria-role="group" aria-label="隐私与联系人政策确认">
+            <t-checkbox-group
+              value="{{contactAcknowledged ? ['acknowledged'] : []}}"
+              disabled="{{profileSaving}}"
+              bindchange="updateContactAcknowledgement"
+            >
+              <t-checkbox value="acknowledged" label="我已知悉手机号用途并阅读" borderless />
+            </t-checkbox-group>
+            <t-button id="profile-agreement-policy" theme="primary" variant="text" size="extra-small"
+              custom-style="margin: 0; padding: 0; width: auto; justify-content: flex-start;"
+              bindtap="openPoliciesPage">《隐私与联系人政策》</t-button>
+          </view>
+          <view class="field-error" wx:if="{{contactAcknowledgementError}}"
+            >{{contactAcknowledgementError}}</view
+          >
+        </view>
       </view>
     </view>
 
-    <t-button block wx:if="{{avatarFailed}}" theme="primary" variant="text" size="small" t-class="text-button" bindtap="retryAvatar">头像加载失败，重新读取</t-button>
+    <view class="form-surface">
+      <view class="form-section-title">个人介绍 <text class="form-optional">选填</text></view>
+      <view class="form-caption profile-intro-caption"
+        >标签和简介默认仅自己可见，提交后会经过审核。</view
+      >
+      <view class="form-field">
+        <view class="profile-field-heading"
+          ><view class="field-label">个人标签</view
+          ><text class="field-counter">{{extensionTags.length}}/8</text></view
+        >
+        <view class="profile-tags-grid" wx:if="{{extensionTags.length}}">
+          <t-tag
+            wx:for="{{extensionTags}}"
+            wx:key="*this"
+            id="profile-tag-{{index}}"
+            size="large"
+            shape="round"
+            max-width="calc(100vw - 120rpx)"
+            variant="light"
+            theme="primary"
+            closable
+            data-index="{{index}}"
+            disabled="{{profileSaving || extensionLoading || !extensionReady}}"
+            bindclose="removeTag"
+            >{{item}}</t-tag
+          >
+        </view>
+        <view class="profile-tag-entry" wx:if="{{extensionTags.length < 8}}"
+          ><view class="profile-tag-input">
+            <t-input
+              id="profile-tag-input"
+              t-class="text-input"
+              value="{{tagDraft}}"
+              maxlength="30"
+              placeholder="添加一个标签，如 AI 创作"
+              borderless="{{true}}"
+              disabled="{{profileSaving || extensionLoading || !extensionReady}}"
+              bindchange="updateTagDraft"
+              bindenter="addTag" /></view
+          ><view class="profile-tag-add">
+            <t-button
+              id="profile-add-tag"
+              block
+              theme="primary"
+              variant="light"
+              size="small"
+              disabled="{{!tagDraft || profileSaving || extensionLoading || !extensionReady}}"
+              bindtap="addTag"
+              custom-style="width: 100%; height: 76rpx; padding: 0; margin: 0;"
+              >添加</t-button
+            ></view
+          ></view
+        >
+        <view class="field-error" wx:if="{{tagError}}">{{tagError}}</view>
+      </view>
+      <view class="form-field">
+        <view class="field-label">个人简介</view>
+        <t-textarea
+          t-class="text-area"
+          value="{{extensionIntroduction}}"
+          maxlength="500"
+          indicator
+          placeholder="介绍一下自己，让伙伴更好地认识你"
+          disabled="{{profileSaving || extensionSaving || extensionLoading || !extensionReady}}"
+          autosize="{{textareaSize}}"
+          bindchange="onExtensionIntroductionInput"
+        />
+      </view>
+      <view class="form-caption profile-extension-notice" wx:if="{{extensionNotice}}"
+        >{{extensionNotice}}</view
+      >
+      <view class="field-error" wx:if="{{extensionError}}">{{extensionError}}</view>
+      <t-button
+        wx:if="{{extensionModerationState && !extensionError}}"
+        theme="primary"
+        variant="text"
+        size="small"
+        loading="{{extensionLoading}}"
+        disabled="{{extensionLoading || profileSaving || extensionSaving}}"
+        bindtap="retryExtension"
+        >查看审核结果</t-button
+      >
+      <t-button
+        wx:if="{{extensionModerationState === 'manual_required'}}"
+        theme="primary"
+        variant="light"
+        size="small"
+        disabled="{{extensionLoading || profileSaving || extensionSaving}}"
+        bindtap="resubmitExtension"
+        >重新提交审核</t-button
+      >
+      <t-button
+        id="profile-extension-retry"
+        wx:if="{{extensionError}}"
+        theme="primary"
+        variant="text"
+        size="small"
+        disabled="{{extensionLoading || profileSaving || extensionSaving}}"
+        bindtap="retryExtension"
+        >重新读取标签与简介</t-button
+      >
 
-    <!-- 昵称：微信昵称键盘 + 本地 1–64 字符校验 -->
-    <view class="field-label">昵称</view>
-    <input
-      class="text-input"
-      type="nickname"
-      value="{{nickname}}"
-      placeholder="请输入昵称"
-      maxlength="64"
-      disabled="{{saving || avatarUploading || !profileReady}}"
-      bindinput="onNicknameInput"
-    />
-    <view class="field-hint">支持 1–64 个字符，建议使用方便现场称呼的名字</view>
-    <view class="field-error" wx:if="{{nicknameError}}">{{nicknameError}}</view>
-    <view class="state-panel state-error" wx:if="{{errorMessage}}">{{errorMessage}}</view>
-
-    <view class="profile-save-action">
+      <t-button
+        wx:if="{{extensionPendingOperation}}"
+        theme="primary"
+        variant="text"
+        size="small"
+        disabled="{{profileSaving}}"
+        bindtap="restoreExtensionOperation"
+        >恢复上次提交的内容</t-button
+      >
+    </view>
+    <view class="field-error" wx:if="{{errorMessage}}">{{errorMessage}}</view>
+    <view class="saved-message" wx:if="{{savedMessage && !saveFeedback}}">{{savedMessage}}</view>
+    <view class="form-footer-spacer {{saveFeedback ? 'form-footer-spacer-expanded' : ''}}"></view>
+    <view class="form-footer">
+      <view class="form-save-feedback" wx:if="{{saveFeedback}}">{{saveFeedback}}</view>
       <t-button
         theme="primary"
         block
-        shape="rectangle"
-        t-class="primary-button profile-save-button"
-        loading="{{saving}}"
-        disabled="{{saving || avatarUploading || !profileReady || !canSave}}"
-        bindtap="saveNickname"
-      >{{saving ? '正在保存…' : !profileReady ? '暂时无法保存' : canSave ? (avatarChanged ? '完成' : '保存资料') : '资料已是最新'}}</t-button>
-    </view>
-    <view class="saved-message" wx:if="{{savedMessage}}">{{savedMessage}}</view>
-
-    <view class="profile-extension">
-      <view class="section-heading">报名手机号</view>
-      <view class="field-hint">仅本人可见，报名时自动填写。手机号不做验证码校验，请确保手机号正确。</view>
-      <view wx:if="{{contactLoading}}">正在读取…</view>
-      <view wx:elif="{{contactPhone}}">{{contactPhone}}</view>
-      <view class="field-error" wx:if="{{contactError}}">{{contactError}}</view>
-      <t-button block theme="default" variant="outline" t-class="secondary-button" disabled="{{saving || avatarUploading}}" bindtap="editRegistrationContact">修改报名资料</t-button>
-    </view>
-    <view class="profile-extension">
-      <view class="section-heading">标签与简介</view>
-      <view class="profile-edit-intro">新提交的标签和简介默认仅自己可见。</view>
-      <view class="field-label">个人标签（选填）</view>
-      <t-input value="{{extensionTagsText}}" maxlength="280" placeholder="用逗号分隔，最多 8 个" disabled="{{extensionSaving || extensionLoading || !extensionReady}}" borderless="{{false}}" bindchange="onExtensionTagsInput" />
-      <view class="field-label">个人简介（选填）</view>
-      <t-textarea value="{{extensionIntroduction}}" maxlength="500" placeholder="介绍一下自己" disabled="{{extensionSaving || extensionLoading || !extensionReady}}" autosize="{{true}}" bindchange="onExtensionIntroductionInput" />
-      <view class="field-hint" wx:if="{{extensionNotice}}">{{extensionNotice}}</view>
-      <view class="field-error" wx:if="{{extensionError}}">{{extensionError}}</view>
-      <t-button block wx:if="{{extensionPendingOperation}}" theme="default" variant="text" t-class="text-button" bindtap="restoreExtensionOperation">恢复上次提交内容</t-button>
-      <t-button block theme="primary" shape="rectangle" t-class="primary-button profile-extension-save" loading="{{extensionSaving}}" disabled="{{extensionSaving || extensionLoading || !extensionReady || saving || avatarUploading}}" bindtap="saveExtension">保存标签与简介</t-button>
+        custom-style="width: 100%; height: 88rpx; margin: 0; border-radius: 16rpx;"
+        loading="{{profileSaving}}"
+        disabled="{{profileSaving || avatarUploading || !profileReady || (!canSave && !extensionEdited && !extensionPendingOperation && !contactEdited && !tagDraft)}}"
+        bindtap="saveProfile"
+        >保存修改</t-button
+      >
     </view>
   </block>
 </view>
+<t-toast id="page-toast" />

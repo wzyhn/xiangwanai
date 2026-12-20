@@ -27,6 +27,7 @@ var ErrCommandUsage = errors.New(
 		"xiangwan coupon-reconciliation-worker | " +
 		"xiangwan coupon-reconciliation-worker-health | " +
 		"xiangwan scheduled-publication-worker | " +
+		"xiangwan scheduled-publication-worker-health | " +
 		"xiangwan activate-generation " +
 		"--expected-epoch N --generation-id UUID --reason TEXT | " +
 		"xiangwan bootstrap-generation " +
@@ -81,6 +82,7 @@ type commandRunners struct {
 	couponReconciliationWorker       couponReconciliationWorkerCommand
 	couponReconciliationWorkerHealth couponReconciliationWorkerCommand
 	scheduledPublicationWorker       scheduledPublicationWorkerCommand
+	scheduledPublicationWorkerHealth scheduledPublicationWorkerCommand
 	activateGeneration               activateCommand
 	bootstrapGeneration              bootstrapCommand
 	adminSeed                        adminSeedCommand
@@ -98,7 +100,7 @@ func main() {
 	)
 	defer stop()
 	if err := execute(
-		ctx,
+		logx.WithContext(ctx, logger),
 		os.Args[1:],
 		lookupRuntimeEnvironment,
 		commandRunners{
@@ -112,6 +114,7 @@ func main() {
 			couponReconciliationWorker:       runCouponReconciliationWorker,
 			couponReconciliationWorkerHealth: checkCouponReconciliationWorker,
 			scheduledPublicationWorker:       runScheduledPublicationWorker,
+			scheduledPublicationWorkerHealth: checkScheduledPublicationWorker,
 			activateGeneration:               activateGeneration,
 			bootstrapGeneration:              bootstrapGeneration,
 			adminSeed:                        bootstrapAdminIdentity,
@@ -225,15 +228,22 @@ func execute(
 			return err
 		}
 		return runner(ctx, config)
-	case "scheduled-publication-worker":
-		if len(args) != 1 || runners.scheduledPublicationWorker == nil {
+	case "scheduled-publication-worker", "scheduled-publication-worker-health":
+		if len(args) != 1 {
+			return ErrCommandUsage
+		}
+		runner := runners.scheduledPublicationWorker
+		if args[0] == "scheduled-publication-worker-health" {
+			runner = runners.scheduledPublicationWorkerHealth
+		}
+		if runner == nil {
 			return ErrCommandUsage
 		}
 		config, err := xiangwanruntime.LoadScheduledPublicationWorkerConfig(lookup)
 		if err != nil {
 			return err
 		}
-		return runners.scheduledPublicationWorker(ctx, config)
+		return runner(ctx, config)
 	case "activate-generation":
 		if runners.activateGeneration == nil {
 			return ErrCommandUsage
@@ -455,6 +465,10 @@ func runScheduledPublicationWorker(
 	}
 	defer func() { _ = worker.Close() }()
 	return worker.Run(ctx)
+}
+
+func checkScheduledPublicationWorker(ctx context.Context, config xiangwanruntime.ScheduledPublicationWorkerConfig) error {
+	return xiangwanruntime.CheckScheduledPublicationWorkerReady(ctx, config)
 }
 
 func activateGeneration(

@@ -13,12 +13,17 @@
   font-size: 36rpx;
   font-weight: 800;
   line-height: 1.15;
-  word-break: break-all;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 
 .coupon-title {
   margin-top: 0;
   font-size: 26rpx;
+}
+
+.coupon-value-long {
+  font-size: 24rpx;
 }
 
 .coupon-notice {
@@ -41,4 +46,36 @@
 .compact-button {
   margin-top: 0;
   padding: 0;
+}
+
+.coupons-page {
+  background: #fff;
+}
+.coupon-panel-value {
+  width: 180rpx;
+  flex: none;
+}
+.coupon-panel-body {
+  flex: 1;
+  min-width: 0;
+}
+.coupon-scope {
+  margin-top: 16rpx;
+  color: #526174;
+  font-size: 24rpx;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.coupon-validity {
+  display: flex;
+  flex-direction: column;
+  gap: 6rpx;
+  margin-top: 18rpx;
+  color: #7c8796;
+  font-size: 22rpx;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.coupon-title {
+  line-height: 1.5;
 }

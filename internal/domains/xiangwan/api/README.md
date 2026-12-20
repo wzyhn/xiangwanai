@@ -14,6 +14,31 @@ same_layer_dependencies:
   - xiangwan-people
   - xiangwan-resource
 routes:
+  - "GET /api/v1/xiangwan/work-activities"
+  - "GET /api/v1/xiangwan/works"
+  - "GET /api/v1/xiangwan/works/:work_id"
+  - "GET|POST /api/v1/xiangwan/admin/presentation-roles"
+  - "PATCH|DELETE /api/v1/xiangwan/admin/presentation-roles/:role_code"
+  - "POST /api/v1/xiangwan/admin/instances/:instance_id/deletions"
+  - "GET /api/v1/xiangwan/admin/policies"
+  - "PUT /api/v1/xiangwan/admin/policies/:policy_kind/draft"
+  - "POST /api/v1/xiangwan/admin/policies/:policy_kind/publications"
+  - "POST /api/v1/xiangwan/admin/policies/:policy_kind/restorations"
+  - "GET|POST /api/v1/xiangwan/admin/works"
+  - "GET /api/v1/xiangwan/admin/works/:work_id"
+  - "PUT /api/v1/xiangwan/admin/works/:work_id/draft"
+  - "POST /api/v1/xiangwan/admin/works/:work_id/publications"
+  - "POST /api/v1/xiangwan/admin/works/:work_id/unpublications"
+  - "POST /api/v1/xiangwan/admin/works/:work_id/sort-order"
+  - "POST /api/v1/xiangwan/admin/works/:work_id/deletions"
+  - "GET /api/v1/xiangwan/admin/media-upload-intents/:file_id"
+  - "POST /api/v1/xiangwan/admin/media-upload-intents/:file_id/confirmation"
+  - "POST /api/v1/xiangwan/admin/media-upload-intents/:file_id/reviews"
+  - "GET /api/v1/xiangwan/admin/instances/:instance_id/review-media/:file_id/preview"
+  - "GET /api/v1/xiangwan/admin/refund-cases/:case_id/automatic-execution"
+  - "POST /api/v1/xiangwan/admin/refund-cases/:case_id/automatic-approvals"
+  - "POST /api/v1/xiangwan/integrations/wechat-pay/refund-notifications"
+  - "GET /api/v1/xiangwan/admin/users/:user_id/coupons"
   - "POST /api/v1/auth/wechat/login"
   - "GET /api/v1/xiangwan/home-sessions"
   - "GET /api/v1/xiangwan/series/:series_id/sessions"
@@ -641,6 +666,14 @@ that complete publication chain on every request before opening the confirmed
 object through Storage's Redis-free provider seam. It streams bytes with range
 support, serves generic files as attachments, and returns opaque public errors.
 
+All six media-byte readers use the product-local `serveMediaContent` boundary.
+Range/seek error responses retain no-store even when Go's ServeContent removes
+its original cache headers; private previews retain `private, no-store`.
+Successful immutable covers, brand images and avatars retain their existing
+cache policy. `TestMediaRangeResponsesPreserveCacheBoundaries` exercises real
+public-media, private-preview and immutable-cover handlers with full, partial,
+malformed and unsatisfiable range requests.
+
 `POST /api/v1/xiangwan/admin/coupon-corrections/{entry_id}/actions` records
 manual start/resolution with a UUIDv4 Idempotency-Key and exact handling version.
 It derives actor and identity from the session and parses adjustment cents from
@@ -660,3 +693,50 @@ requests for participation/all data disable reuse. The no-store response has no
 contacts or source registration IDs and accepts no client owner or tenant.
 Current consent and a new independently validated Registration snapshot remain
 required.
+
+The activity editor's display identity routes are `POST /admin/users/search`,
+`GET /admin/users/:user_id/activities`, and `GET|PUT /admin/instances/:instance_id/leaders`.
+Search accepts a body-only query and pagination; it returns masked contact and
+never places phone/name queries into URLs or audit details. The writes require
+an operation key and exact leader version. Current public Session leaders now
+include per-Instance `description` and `tags`, never global private profile or
+contact fields. These display identities do not grant benefit roles.
+
+### Managed review and manual previous-review routes
+
+The admin catalog also exposes GET/PUT `instances/:instance_id/review-materials`, POST `review-materials/publish` and `review-materials/unpublish`, GET `series/:series_id/review-candidates`, and GET/PUT `instances/:instance_id/previous-review`. JSON bodies reject unknown fields. Writes carry the existing operation key and live identity/CSRF fences; private reads use no-store plus authorization/audit. Create/copy accepts optional nullable `previous_review_instance_id`, persisted in the creation transaction. See the admin [resource writer contract](../../../../apps/xiangwan-admin-web/docs/resource-writer-contract.md) for body/version semantics.
+
+## Registration confirmation preview
+
+Authenticated `POST /me/registration-preview/:session_id` accepts only the
+expected publication version, original cents, nullable questionnaire version,
+optional Coupon ID and current contact/privacy policy versions. Principal and
+tenant come from trusted runtime context; contact and answers never enter this
+request. The no-store response contains server-confirmed CNY monetary facts,
+identities, quote time and display expiry. Stale or ineligible preparation is 409;
+unexpected persistence failures are 500 without private diagnostics. This read
+reserves nothing and does not replace the existing registration/payment writers.
+
+## Consumer profile empty fields
+
+Profile reads, pending updates and mutation candidates always serialize `tags`
+as a JSON array, including `[]` for an empty profile. Empty extension fields do
+not imply an unavailable profile. Moderation, visibility, ownership and write
+idempotency remain governed by the existing consumer-profile flow.
+
+## Unambiguous JSON writes
+
+The bounded JSON readers for administrator catalog writes, registration,
+consumer profile/contact/nickname, host applications, data-rights requests,
+onsite check-in, WeChat login and prepay reject duplicate object keys before
+decoding commands. Escaped spellings of the same key and duplicates inside
+arrays or nested objects are also rejected. Separate objects may reuse a key.
+The existing per-handler body limits, unknown-field checks and error envelopes
+remain in force; token inspection permits at most 64 nested containers and
+preserves exact integer bytes. Provider notification bodies keep their existing
+signature-first decoder and are not rewritten by this reader.
+
+
+昵称安全检查区分真实 review、缺少微信身份和服务故障。前两者给出明确中文提示并保留原昵称，故障保持 503，不回显 provider 原始错误。主理人规则在调用审核前检查 super_admin，写事务仍核对实时授权；未关联账号、需复核和风险内容分别提示，均不发布新规则。
+
+Managed policies are request-scoped published snapshots; stale writes return explicit conflict/reconfirmation responses, while exact operation replays retain their original basis. Policy body publication remains separate from the native WeChat privacy guide and the server external-domain allowlist. Excellent works have separate public routes and do not enter activity-review selection. Production media uploads require byte confirmation, original private inspection, exact-file human approval and a separate saved/published content chain. Refund callbacks use the authenticated provider decoder and commit before acknowledgement; automatic approval is unavailable without the configured trusted funding integration.

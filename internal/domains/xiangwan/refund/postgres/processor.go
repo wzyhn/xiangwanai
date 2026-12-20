@@ -233,29 +233,6 @@ func (processor *Processor) process(
 	if !refundOperationContextMatches(located, current, currentOrder) {
 		return RefundOperationResult{}, ErrRefundOperationTransaction
 	}
-	var couponLedger *couponpostgres.Ledger
-	var existingCouponAdjustment *coupon.Entry
-	needsCouponAdjustment := false
-	if currentOrder.DiscountCents > 0 {
-		ledger, ledgerErr := tx.lockCouponByOrder(
-			ctx,
-			currentOrder.TenantID,
-			currentOrder.ID,
-		)
-		if ledgerErr != nil {
-			return RefundOperationResult{}, ledgerErr
-		}
-		couponLedger = &ledger
-		needsCouponAdjustment, existingCouponAdjustment, ledgerErr =
-			couponRefundAdjustmentState(
-				ledger,
-				currentOrder.ID,
-				current.RequestedRefundCents == *currentOrder.ActualPaidCents,
-			)
-		if ledgerErr != nil {
-			return RefundOperationResult{}, ledgerErr
-		}
-	}
 
 	existingEvent, err := tx.getEventByIdempotencyKey(
 		ctx,
@@ -271,9 +248,14 @@ func (processor *Processor) process(
 			existingEvent.ResultingRefundVersion != command.expectedVersion+1 {
 			return RefundOperationResult{}, ErrRefundOperationConflict
 		}
-		if command.action == refundOperationComplete &&
-			needsCouponAdjustment && existingCouponAdjustment == nil {
-			return RefundOperationResult{}, ErrRefundOperationTransaction
+		var adjustment *coupon.Entry
+		if command.action == refundOperationComplete && currentOrder.DiscountCents > 0 {
+			adjustment, err = tx.runCouponAdjustment(ctx, current, processor.now().UTC(), func() (*coupon.Entry, error) {
+				return adjustRefundCoupon(ctx, tx, currentOrder, current, command.actorID, existingEvent.OccurredAt, processor.now().UTC(), processor.couponPolicy)
+			})
+			if err != nil {
+				return RefundOperationResult{}, err
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return RefundOperationResult{}, classifyRefundOperationCommitError(err)
@@ -282,7 +264,7 @@ func (processor *Processor) process(
 		return RefundOperationResult{
 			Case:             current,
 			Event:            existingEvent,
-			CouponAdjustment: cloneCouponEntry(existingCouponAdjustment),
+			CouponAdjustment: cloneCouponEntry(adjustment),
 		}, nil
 	}
 	if !errors.Is(err, errRefundOperationEventNotFound) {
@@ -332,62 +314,13 @@ func (processor *Processor) process(
 		return RefundOperationResult{}, classifyRefundOperationWriteError(err)
 	}
 	var couponAdjustment *coupon.Entry
-	if command.action == refundOperationComplete && needsCouponAdjustment {
-		if existingCouponAdjustment != nil || couponLedger == nil ||
-			processor.couponPolicy == nil {
-			return RefundOperationResult{}, ErrCouponRefundPolicyUnavailable
+	if command.action == refundOperationComplete && currentOrder.DiscountCents > 0 {
+		couponAdjustment, err = tx.runCouponAdjustment(ctx, updated, recordedAt, func() (*coupon.Entry, error) {
+			return adjustRefundCoupon(ctx, tx, currentOrder, updated, command.actorID, command.occurredAt, recordedAt, processor.couponPolicy)
+		})
+		if err != nil {
+			return RefundOperationResult{}, err
 		}
-		input := coupon.RefundPolicyInput{
-			TenantID:       currentOrder.TenantID,
-			CouponID:       couponLedger.Instrument.ID,
-			OrderID:        currentOrder.ID,
-			RegistrationID: currentOrder.RegistrationID,
-			RefundCaseID:   &current.ID,
-			Trigger:        coupon.RefundTriggerFullCashRefund,
-			Reason:         "full cash refund completed",
-			EvaluatedAt:    command.occurredAt,
-		}
-		decision, policyErr := processor.couponPolicy.EvaluateCouponRefund(
-			ctx,
-			input,
-		)
-		if policyErr != nil {
-			return RefundOperationResult{}, fmt.Errorf(
-				"%w: %v",
-				ErrCouponRefundPolicyUnavailable,
-				policyErr,
-			)
-		}
-		if decisionErr := coupon.ValidateRefundPolicyDecision(decision); decisionErr != nil {
-			return RefundOperationResult{}, fmt.Errorf(
-				"%w: %v",
-				ErrCouponRefundPolicyUnavailable,
-				decisionErr,
-			)
-		}
-		adjustment, adjustmentErr := coupon.ApplyRefundPolicy(
-			coupon.ApplyRefundPolicyCommand{
-				Instrument: couponLedger.Instrument,
-				History:    couponLedger.Entries,
-				Input:      input,
-				Decision:   decision,
-				ActorID:    command.actorID,
-				RecordedAt: recordedAt,
-			},
-		)
-		if adjustmentErr != nil {
-			return RefundOperationResult{}, fmt.Errorf(
-				"%w: construct Coupon adjustment: %v",
-				ErrRefundOperationTransaction,
-				adjustmentErr,
-			)
-		}
-		adjustment, adjustmentErr = tx.appendCouponEntry(ctx, adjustment)
-		if adjustmentErr != nil {
-			return RefundOperationResult{},
-				classifyRefundOperationWriteError(adjustmentErr)
-		}
-		couponAdjustment = &adjustment
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -573,6 +506,7 @@ type refundOperationTransaction interface {
 	updateRefund(context.Context, refund.Case, int64) (refund.Case, error)
 	createEvent(context.Context, refund.Event) (refund.Event, error)
 	appendCouponEntry(context.Context, coupon.Entry) (coupon.Entry, error)
+	runCouponAdjustment(context.Context, refund.Case, time.Time, func() (*coupon.Entry, error)) (*coupon.Entry, error)
 	Commit() error
 	Rollback() error
 }
@@ -723,6 +657,10 @@ func classifyRefundOperationWriteError(err error) error {
 		return ErrRefundOperationConflict
 	}
 	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) && postgresError.Code == "23514" &&
+		strings.Contains(postgresError.Message, "automatic refund cannot be overridden") {
+		return ErrRefundOperationConflict
+	}
 	if errors.As(err, &postgresError) && postgresError.Code == "23505" {
 		return ErrRefundOperationConflict
 	}

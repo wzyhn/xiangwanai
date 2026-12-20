@@ -83,7 +83,7 @@ func TestListAdminOrdersProjectsAmountAndIndependentStates(t *testing.T) {
 		!strings.Contains(body, `"next_cursor":"next-page"`) ||
 		strings.Contains(body, "principal_id") || strings.Contains(body, "merchant_order_no") ||
 		strings.Contains(body, "wechat_transaction_id") ||
-		strings.Contains(body, "contact_phone") {
+		strings.Contains(body, "+8613800138000") {
 		t.Fatalf("admin Orders leaked sensitive fields or omitted payment/refund facts: %s", body)
 	}
 }
@@ -138,7 +138,18 @@ func TestGetAdminOrderRequiresExactIDAndProjectsSafeFacts(t *testing.T) {
 		!strings.Contains(body, `"actual_paid_cents":null`) ||
 		strings.Contains(body, "merchant_order_no") ||
 		strings.Contains(body, "wechat_transaction_id") ||
-		strings.Contains(body, "contact_phone") {
+		strings.Contains(body, "+8613800138000") {
 		t.Fatalf("Order detail leaked sensitive fields or claimed payment success: %s", body)
+	}
+}
+
+func TestListOrdersReportsChangedSnapshotAsRefreshableConflict(t *testing.T) {
+	principal := xiangwanAdminPrincipalForTest()
+	catalog := orderListCatalog{read: func(context.Context, xiangwanadmin.Principal, xiangwanadmin.OrderListFilter) (xiangwanadmin.OrderListPage, error) {
+		return xiangwanadmin.OrderListPage{}, xiangwanadmin.ErrOrderListChanged
+	}}
+	result := serveAdminCatalog(catalog, &principal, httptest.NewRequest(http.MethodGet, "/api/v1/xiangwan/admin/orders?status=closed_unpaid&cursor=old", nil))
+	if result.Code != http.StatusConflict || result.Header().Get("Cache-Control") != "private, no-store" || !strings.Contains(result.Body.String(), `"code":10005`) {
+		t.Fatalf("changed snapshot response: %d %s", result.Code, result.Body.String())
 	}
 }

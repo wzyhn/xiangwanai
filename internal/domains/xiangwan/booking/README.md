@@ -51,3 +51,21 @@ Refund-fenced ledger fact rather than from a transient command response.
 
 PostgreSQL is the only persistence and coordination dependency; Redis is not
 used.
+
+`postgres.RegistrationPreviewReader` composes authenticated pre-registration
+facts under one read-only repeatable-read snapshot: runtime generation, active
+owner and current saved contact policies, eligible published Session and current
+questionnaire answers, optional owned Coupon ledger. It returns authoritative
+original/discount/payable cents and a one-minute display expiry, without locks,
+holds, orders or registrations. The preview is advisory; the existing registration
+writer rechecks facts under its aggregate locks and remains the sole write path.
+Free registrations continue to have no payment Order.
+## Registration-success joining poster
+
+The owned registration detail reads the exact tenant/Instance's current group
+poster in the same SQL statement as the owner's registration facts. Its domain
+projection discloses the URL only when current registration access is allowed;
+pending payment, cancellation, refunds and ended Sessions do not disclose it.
+Lists and anonymous activity projections do not include the field. The image
+uses the existing public cover store; this gate protects reference disclosure,
+not access to already-known or shared image bytes.

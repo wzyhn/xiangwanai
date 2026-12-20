@@ -48,7 +48,9 @@ func customerErrorMessage(code errx.Code, original string) string {
 		// that must reach the client verbatim; everything else keeps the
 		// generic guard so internal terminology never crosses the boundary.
 		switch original {
-		case avatarRejectedCustomerMessage, avatarModerationUnavailableCustomerMessage:
+		case avatarRejectedCustomerMessage, avatarModerationUnavailableCustomerMessage,
+			NicknameReviewCustomerMessage, NicknameIdentityCustomerMessage,
+			HostRulesIdentityCustomerMessage, HostRulesReviewCustomerMessage, HostRulesRejectedCustomerMessage:
 			return original
 		}
 		return "提交内容有误，请检查后重试"

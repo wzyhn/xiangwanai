@@ -78,15 +78,32 @@ function createJSONRequest(options = {}) {
       header.Authorization = `Bearer ${authToken}`;
     }
 
+    if (requestOptions.filePath) delete header["Content-Type"];
+
     return new Promise((resolve, reject) => {
-      wxApi.request({
+      const send = requestOptions.filePath ? wxApi.uploadFile : wxApi.request;
+      if (typeof send !== "function") {
+        reject(createWeconqAuthClientError("file upload unavailable"));
+        return;
+      }
+      send.call(wxApi, {
         url: `${targetBaseUrl}${path}`,
         method: requestOptions.method || "GET",
         data: requestOptions.data,
+        ...(requestOptions.filePath
+          ? { filePath: requestOptions.filePath, name: "file", formData: requestOptions.data }
+          : {}),
         timeout: requestOptions.timeout || 15000,
         header,
         success(response) {
-          const body = response.data;
+          let body = response.data;
+          if (requestOptions.filePath && typeof body === "string") {
+            try {
+              body = JSON.parse(body);
+            } catch (_error) {
+              body = null;
+            }
+          }
           const validEnvelope = Boolean(
             body &&
               typeof body === "object" &&
@@ -131,20 +148,34 @@ function createJSONRequest(options = {}) {
   };
 }
 
-function requestFirstAvailable(request, paths, requestOptions = {}, routeResolutionCache = null) {
+function requestFirstAvailable(
+  request,
+  paths,
+  requestOptions = {},
+  routeResolutionCache = null,
+  { cacheScope = "", assertCurrent = () => {} } = {},
+) {
   const candidates = Array.isArray(paths) ? paths.filter(Boolean) : [];
   if (!candidates.length) {
     return Promise.reject(createWeconqAuthClientError("missing auth endpoint candidates"));
   }
 
   const method = normalizeText(requestOptions.method, "GET").toUpperCase();
-  const cacheKey = routeResolutionCache ? `${method} ${normalizeText(candidates[0])}` : "";
+  const cacheKey = routeResolutionCache
+    ? JSON.stringify([cacheScope, method, normalizeText(candidates[0])])
+    : "";
 
-  const dispatch = (path, options = {}) =>
-    request({
-      ...options,
-      url: path,
-    });
+  const dispatch = async (path, options = {}) => {
+    assertCurrent();
+    try {
+      const payload = await request({ ...options, url: path });
+      assertCurrent();
+      return payload;
+    } catch (error) {
+      assertCurrent();
+      throw error;
+    }
+  };
 
   const probeCandidates = (options = {}, startIndex = 0, lastError = null) => {
     if (startIndex >= candidates.length) {
@@ -154,12 +185,14 @@ function requestFirstAvailable(request, paths, requestOptions = {}, routeResolut
     const path = candidates[startIndex];
     return dispatch(path, options)
       .then((payload) => {
+        assertCurrent();
         if (cacheKey) {
           routeResolutionCache.set(cacheKey, path);
         }
         return payload;
       })
       .catch((error) => {
+        assertCurrent();
         if (Number((error && error.statusCode) || 0) === 404) {
           return probeCandidates(options, startIndex + 1, error);
         }
@@ -174,6 +207,7 @@ function requestFirstAvailable(request, paths, requestOptions = {}, routeResolut
     const preferredPath = routeResolutionCache.get(cacheKey);
     if (preferredPath) {
       return dispatch(preferredPath, requestOptions).catch((error) => {
+        assertCurrent();
         if (Number((error && error.statusCode) || 0) === 404) {
           routeResolutionCache.delete(cacheKey);
           return probeCandidates(requestOptions);
@@ -309,11 +343,73 @@ function createWeconqAuthClient(options = {}) {
   const request =
     typeof options.request === "function" ? options.request : createJSONRequest(options);
   const routeResolutionCache = new Map();
+  const baseUrl = resolveGetter(options.baseUrl);
+  const token = resolveGetter(options.token);
+
+  async function requestWithinContext(paths, requestOptions, normalize) {
+    const usesAmbientToken =
+      requestOptions.authMode !== "none" && !normalizeText(requestOptions.token);
+    const changed = () =>
+      createWeconqAuthClientError("authentication request session changed", {
+        code: "session_changed",
+        sessionChanged: true,
+        cancelled: true,
+        silentOnError: true,
+      });
+    const capture = () => {
+      const context =
+        typeof options.sessionContext === "function" ? options.sessionContext() : null;
+      return {
+        baseUrl: trimTrailingSlash(baseUrl()),
+        token: usesAmbientToken ? token() : "",
+        context: context ? { ...context } : null,
+      };
+    };
+    let initial;
+    try {
+      initial = capture();
+    } catch (_error) {
+      throw changed();
+    }
+    const assertCurrent = () => {
+      try {
+        const current = capture();
+        const keys = new Set([
+          ...Object.keys(initial.context || {}),
+          ...Object.keys(current.context || {}),
+        ]);
+        if (
+          initial.baseUrl !== current.baseUrl ||
+          initial.token !== current.token ||
+          [...keys].some((key) => initial.context?.[key] !== current.context?.[key])
+        )
+          throw changed();
+      } catch (_error) {
+        throw changed();
+      }
+    };
+    try {
+      const payload = await requestFirstAvailable(
+        request,
+        paths,
+        requestOptions,
+        routeResolutionCache,
+        { cacheScope: initial.baseUrl, assertCurrent },
+      );
+      assertCurrent();
+      return normalize(payload);
+    } catch (error) {
+      assertCurrent();
+      throw error;
+    }
+  }
 
   const loginPaths =
     Array.isArray(options.loginPaths) && options.loginPaths.length
       ? options.loginPaths
-      : ["/api/v1/auth/wechat/login", "/api/auth/wechat/login", "/auth/wechat/login"];
+      : options.unifiedAccount
+        ? ["/api/v1/auth/wechat/login"]
+        : ["/api/v1/auth/wechat/login", "/api/auth/wechat/login", "/auth/wechat/login"];
   const devLoginPaths =
     Array.isArray(options.devLoginPaths) && options.devLoginPaths.length
       ? options.devLoginPaths
@@ -321,33 +417,38 @@ function createWeconqAuthClient(options = {}) {
   const mePaths =
     Array.isArray(options.mePaths) && options.mePaths.length
       ? options.mePaths
-      : ["/api/v1/auth/me", "/api/auth/me", "/auth/me"];
+      : options.unifiedAccount
+        ? ["/api/v1/auth/me"]
+        : ["/api/v1/auth/me", "/api/auth/me", "/auth/me"];
   const verifyPaths =
     Array.isArray(options.verifyPaths) && options.verifyPaths.length
       ? options.verifyPaths
-      : ["/api/v1/auth/verify", "/api/auth/verify", "/auth/verify"];
+      : options.unifiedAccount
+        ? ["/api/v1/auth/verify"]
+        : ["/api/v1/auth/verify", "/api/auth/verify", "/auth/verify"];
 
   return {
     loginWithWeChat(payload = {}) {
-      return requestFirstAvailable(
-        request,
+      return requestWithinContext(
         loginPaths,
         {
           method: "POST",
           data: {
             app_id: normalizeText(payload.appId || payload.app_id),
             code: normalizeText(payload.code),
+            ...(normalizeText(payload.productCode || options.productCode)
+              ? { product_code: normalizeText(payload.productCode || options.productCode) }
+              : {}),
           },
           authMode: "none",
           skipAuthRetry: true,
         },
-        routeResolutionCache,
-      ).then(normalizeSessionStatePayload);
+        normalizeSessionStatePayload,
+      );
     },
 
     devLogin(payload = {}) {
-      return requestFirstAvailable(
-        request,
+      return requestWithinContext(
         devLoginPaths,
         {
           method: "POST",
@@ -361,13 +462,12 @@ function createWeconqAuthClient(options = {}) {
           authMode: "none",
           skipAuthRetry: true,
         },
-        routeResolutionCache,
-      ).then(normalizeSessionStatePayload);
+        normalizeSessionStatePayload,
+      );
     },
 
     getCurrentProfile(payload = {}) {
-      return requestFirstAvailable(
-        request,
+      return requestWithinContext(
         mePaths,
         {
           method: "GET",
@@ -375,13 +475,78 @@ function createWeconqAuthClient(options = {}) {
           authMode: "optional",
           skipAuthRetry: true,
         },
-        routeResolutionCache,
-      ).then(normalizeProfile);
+        normalizeProfile,
+      );
+    },
+
+    getAccount(payload = {}) {
+      return requestWithinContext(
+        ["/api/v1/account"],
+        {
+          method: "GET",
+          token: normalizeText(payload.token),
+          authMode: "optional",
+          skipAuthRetry: true,
+        },
+        (value) => value,
+      );
+    },
+    setAccountNickname(payload = {}) {
+      return requestWithinContext(
+        ["/api/v1/account/nickname"],
+        {
+          method: "PATCH",
+          data: payload.data,
+          token: normalizeText(payload.token),
+          authMode: "optional",
+          skipAuthRetry: true,
+        },
+        (value) => value,
+      );
+    },
+    setProductNickname(payload = {}) {
+      return requestWithinContext(
+        ["/api/v1/account/product-nickname"],
+        {
+          method: "PUT",
+          data: payload.data,
+          token: normalizeText(payload.token),
+          authMode: "optional",
+          skipAuthRetry: true,
+        },
+        (value) => value,
+      );
+    },
+    uploadAccountAvatar(payload = {}) {
+      return requestWithinContext(
+        ["/api/v1/account/avatar"],
+        {
+          method: "POST",
+          filePath: payload.filePath,
+          data: payload.data,
+          token: normalizeText(payload.token),
+          authMode: "optional",
+          skipAuthRetry: true,
+        },
+        (value) => value,
+      );
+    },
+    logoutAccount(payload = {}) {
+      return requestWithinContext(
+        ["/api/v1/account/logout"],
+        {
+          method: "POST",
+          data: payload.data,
+          token: normalizeText(payload.token),
+          authMode: "optional",
+          skipAuthRetry: true,
+        },
+        (value) => value,
+      );
     },
 
     verifySession(payload = {}) {
-      return requestFirstAvailable(
-        request,
+      return requestWithinContext(
         verifyPaths,
         {
           method: "POST",
@@ -393,8 +558,8 @@ function createWeconqAuthClient(options = {}) {
           authMode: "optional",
           skipAuthRetry: true,
         },
-        routeResolutionCache,
-      ).then(normalizeSessionStatePayload);
+        normalizeSessionStatePayload,
+      );
     },
   };
 }

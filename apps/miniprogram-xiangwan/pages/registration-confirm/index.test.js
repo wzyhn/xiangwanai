@@ -1,508 +1,715 @@
 "use strict";
-
-const test = require("node:test");
-const assert = require("node:assert/strict");
-const { createRegistrationConfirmPageDefinition, registrationConflictReason } = require("./index");
-
-const SESSION_ID = "11111111-1111-4111-8111-111111111111";
-const REGISTRATION_ID = "22222222-2222-4222-8222-222222222222";
-const OPERATION_ID = "33333333-3333-4333-8333-333333333333";
-const ORDER_ID = "77777777-7777-4777-8777-777777777777";
-
-test("final confirmation can reopen both acknowledged policies", (t) => {
-  let privacyCalls = 0;
-  const draft = {
-    sessionId: SESSION_ID,
-    idempotencyKey: OPERATION_ID,
-    payload: { instance_publication_version: 1, price_cents: 0 },
-    presentation: {
-      title: "AI 共创夜",
-      sessionTitle: "周末场",
-      startAt: "2026-09-20T11:00:00Z",
-      endAt: "2026-09-20T13:00:00Z",
-      contactPolicyText: "联系人仅用于本次活动联络。",
-      questionnaireAnswers: [],
+const test = require("node:test"),
+  assert = require("node:assert/strict");
+const {
+  createRegistrationConfirmPageDefinition,
+  optionalSessionId,
+  registrationConflictReason,
+} = require("./index");
+const { buildRegistrationDraft } = require("../../features/registration/model");
+const S = "11111111-1111-4111-8111-111111111111",
+  R = "22222222-2222-4222-8222-222222222222",
+  O = "77777777-7777-4777-8777-777777777777",
+  P = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const flush = () => new Promise((r) => setImmediate(r));
+function fixture(t, { price = 0, ...overrides } = {}) {
+  const calls = [],
+    navigations = [];
+  let seq = 1,
+    memory;
+  const owner = { principalId: P, generation: 1 };
+  const contact = {
+    configured: true,
+    nickname: "小林",
+    phone_e164: "+8613812345678",
+    privacy_policy_version: "privacy-v1",
+    contact_policy_version: "contact-v1",
+  };
+  const detail = {
+    session_id: S,
+    instance_id: R,
+    series_id: O,
+    instance_title: "第13期天津AI圆桌派",
+    session_title: "内部第一场",
+    activity_type: "roundtable",
+    publication_version: 1,
+    price_cents: price,
+    session_start_at: "2999-10-08T01:00:00Z",
+    session_end_at: "2999-10-08T03:00:00Z",
+    registration_start_at: "2026-01-01T00:00:00Z",
+    registration_end_at: "2999-10-07T23:59:00Z",
+    delivery: { mode: "offline", venue_name: "和平区·咖啡馆", address: "测试地址" },
+    display: { state: "open", registration_allowed: true, sellable_capacity: 10 },
+    cta: { action: "start_registration", label: "register_now", enabled: true },
+  };
+  const policies = {
+    published_versions: [
+      { kind: "privacy", version: "privacy-v1" },
+      { kind: "manual_contact", version: "contact-v1" },
+    ],
+    capabilities: {
+      privacy_notice_available: true,
+      manual_registration_contact_available: true,
+      wechat_payment_available: true,
     },
+    manual_registration_contact_policy: { version: "contact-v1", content: "活动通知" },
   };
-  global.getApp = () => ({ getRegistrationDraft: () => draft });
-  global.wx = {
-    openPrivacyContract(options) {
-      privacyCalls += 1;
-      options.success();
+  const app = {
+    globalData: { apiBaseUrl: "https://api.xiangwanai.cn" },
+    ensureAuthenticated: async () => {},
+    getXiangwanAuthBinding: () => ({ ...owner }),
+    getRegistrationDraft: () => (memory ? structuredClone(memory) : null),
+    setRegistrationDraft: (v) => {
+      memory = structuredClone(v);
     },
-  };
-  t.after(() => {
-    delete global.getApp;
-    delete global.wx;
-  });
-  const page = createRegistrationConfirmPageDefinition({});
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
-  };
-  page.onLoad();
-
-  page.openPrivacyContract();
-  page.toggleContactPolicy();
-
-  assert.equal(privacyCalls, 1);
-  assert.equal(page.data.contactPolicyExpanded, true);
-  assert.equal(page.data.draft.contactPolicyText, "联系人仅用于本次活动联络。");
-});
-
-test("unknown submit result retries with the original operation key", async (t) => {
-  const calls = [];
-  let attempt = 0;
-  const draft = {
-    sessionId: SESSION_ID,
-    idempotencyKey: OPERATION_ID,
-    payload: { instance_publication_version: 1, price_cents: 0 },
-    presentation: {
-      title: "AI 共创夜",
-      sessionTitle: "周末场",
-      startAt: "2026-09-20T11:00:00Z",
-      questionnaireAnswers: [],
+    clearRegistrationDraft: () => {
+      memory = null;
     },
+    setRegistrationReceipt: (v) => {
+      app.receipt = v;
+    },
+    markRegistrationConflict: () => calls.push("conflict"),
+    getXiangwanProfile: () => ({}),
   };
-  global.getApp = () => ({
-    getRegistrationDraft: () => draft,
-    setRegistrationReceipt() {},
-    clearRegistrationDraft() {},
-  });
-  t.after(() => {
-    delete global.getApp;
-  });
   const api = {
-    async createRegistration(sessionId, payload, operationKey) {
-      calls.push({ sessionId, payload, operationKey });
-      attempt += 1;
-      if (attempt === 1) throw new Error("request:fail timeout");
-      return { registration_id: REGISTRATION_ID };
-    },
-  };
-  const page = createRegistrationConfirmPageDefinition(api);
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
-  };
-  page.onLoad();
-
-  await page.submitRegistration();
-  assert.match(page.data.submitMessage, /同一操作安全重试/);
-  await page.submitRegistration();
-
-  assert.equal(calls.length, 2);
-  assert.equal(calls[0].operationKey, OPERATION_ID);
-  assert.equal(calls[1].operationKey, OPERATION_ID);
-  assert.equal(page.data.submitted, true);
-  assert.equal(page.data.draft, null);
-});
-
-test("a successful submission relaunches the success page and clears the completed form stack", async (t) => {
-  const navigations = [];
-  let cleared = 0;
-  const draft = {
-    sessionId: SESSION_ID,
-    idempotencyKey: OPERATION_ID,
-    payload: { instance_publication_version: 1, price_cents: 0 },
-    presentation: {
-      title: "AI 共创夜",
-      sessionTitle: "周末场",
-      startAt: "2026-09-20T11:00:00Z",
-      endAt: "2026-09-20T13:00:00Z",
-      venue: "和平区某共创空间",
-      questionnaireAnswers: [],
-    },
-  };
-  global.getApp = () => ({
-    getRegistrationDraft: () => draft,
-    setRegistrationReceipt() {},
-    clearRegistrationDraft() {
-      cleared += 1;
-    },
-  });
-  global.wx = {
-    reLaunch(options) {
-      navigations.push({ method: "reLaunch", url: options.url });
-    },
-    redirectTo(options) {
-      navigations.push({ method: "redirectTo", url: options.url });
-    },
-  };
-  t.after(() => {
-    delete global.getApp;
-    delete global.wx;
-  });
-  const page = createRegistrationConfirmPageDefinition({
-    async createRegistration() {
-      return { registration_id: REGISTRATION_ID };
-    },
-  });
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
-  };
-  page.onLoad();
-
-  await page.submitRegistration();
-
-  assert.equal(cleared, 1);
-  assert.equal(page._draft, null);
-  assert.equal(page.data.draft, null);
-  assert.deepEqual(navigations, [
-    {
-      method: "reLaunch",
-      url:
-        `/pages/registration-success/index?registration_id=${REGISTRATION_ID}` +
-        `&title=${encodeURIComponent("AI 共创夜")}` +
-        `&session_title=${encodeURIComponent("周末场")}` +
-        `&start_at=${encodeURIComponent("2026-09-20T11:00:00Z")}` +
-        `&end_at=${encodeURIComponent("2026-09-20T13:00:00Z")}` +
-        `&venue=${encodeURIComponent("和平区某共创空间")}`,
-    },
-  ]);
-});
-
-test("paid registration routes to its exact Order instead of a success claim", async (t) => {
-  const draft = {
-    sessionId: SESSION_ID,
-    idempotencyKey: OPERATION_ID,
-    payload: { instance_publication_version: 1, price_cents: 8800 },
-    presentation: { title: "AI 共创夜", questionnaireAnswers: [] },
-  };
-  const routes = [];
-  global.getApp = () => ({
-    getRegistrationDraft: () => draft,
-    setRegistrationReceipt() {},
-    clearRegistrationDraft() {},
-  });
-  global.wx = {
-    reLaunch(options) {
-      routes.push(options.url);
-    },
-  };
-  t.after(() => {
-    delete global.getApp;
-    delete global.wx;
-  });
-  const page = createRegistrationConfirmPageDefinition({
-    async createRegistration() {
+    newIdempotencyKey: () => `33333333-3333-4333-8333-${String(seq++).padStart(12, "0")}`,
+    getSessionDetail: async () => structuredClone(detail),
+    getPublicPolicies: async () => policies,
+    getRegistrationContact: async () => ({ ...contact }),
+    getSessionQuestionnaire: async () => null,
+    getMyCoupons: async () => ({ items: [] }),
+    previewRegistration: async (_id, payload) => {
+      calls.push("preview");
       return {
-        registration_id: REGISTRATION_ID,
-        next_action: "wechat_payment_required",
-        order: { order_id: ORDER_ID, payable_cents: 8800, payment_status: "pending" },
+        session_id: S,
+        instance_publication_version: payload.instance_publication_version,
+        questionnaire_version_id: payload.questionnaire_version_id,
+        coupon_id: payload.coupon_id || null,
+        original_price_cents: price,
+        discount_cents: payload.coupon_id ? price : 0,
+        payable_cents: payload.coupon_id ? 0 : price,
+        currency: "CNY",
+        quoted_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 60000).toISOString(),
       };
     },
-  });
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
-  };
-  page.onLoad();
-  await page.submitRegistration();
-  assert.deepEqual(routes, [`/pages/order-detail/index?order_id=${ORDER_ID}`]);
-});
-
-test("confirmation offers only applicable coupons and submits the selected id", async (t) => {
-  const draft = {
-    sessionId: SESSION_ID,
-    idempotencyKey: OPERATION_ID,
-    payload: { instance_publication_version: 1, price_cents: 8800 },
-    presentation: {
-      title: "AI 共创夜",
-      seriesId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      activityTypeCode: "ai_roundtable",
-      priceCents: 8800,
-      questionnaireAnswers: [],
-    },
-  };
-  const calls = [];
-  global.getApp = () => ({
-    getRegistrationDraft: () => draft,
-    setRegistrationReceipt() {},
-    clearRegistrationDraft() {},
-  });
-  t.after(() => {
-    delete global.getApp;
-  });
-  const page = createRegistrationConfirmPageDefinition({
-    async getMyCoupons() {
+    createRegistration: async (...args) => {
+      calls.push(args);
       return {
-        active_state: "available",
-        as_of: "2026-09-20T00:00:00Z",
-        items: [
-          {
-            coupon_id: "44444444-4444-4444-8444-444444444444",
-            face_value_cents: 1000,
-            minimum_order_cents: 0,
-            valid_from: "2026-09-01T00:00:00Z",
-            expires_at: "2026-12-01T00:00:00Z",
-            grant_kind: "initial_guest",
-            applicability: { scope_type: "activity_type", activity_type: "ai_roundtable" },
-            state: "available",
-            usable: true,
-            correction_required: false,
-          },
-          {
-            coupon_id: "55555555-5555-4555-8555-555555555555",
-            face_value_cents: 1000,
-            minimum_order_cents: 0,
-            valid_from: "2026-09-01T00:00:00Z",
-            expires_at: "2026-12-01T00:00:00Z",
-            grant_kind: "initial_guest",
-            applicability: {
-              scope_type: "series",
-              series_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-            },
-            state: "available",
-            usable: true,
-            correction_required: false,
-          },
-        ],
+        session_id: S,
+        registration_id: R,
+        participation_status: "confirmed",
+        ...(price ? { order: { order_id: O, payable_cents: price } } : {}),
       };
     },
-    async createRegistration(sessionId, payload, operationKey) {
-      calls.push({ sessionId, payload, operationKey });
-      return { registration_id: REGISTRATION_ID };
-    },
-  });
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
+    ...overrides,
   };
-  page.onLoad();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(page.data.coupons.length, 1);
-  page.selectCoupon({ currentTarget: { dataset: { couponId: page.data.coupons[0].couponId } } });
-  await page.submitRegistration();
-  assert.equal(calls[0].payload.coupon_id, "44444444-4444-4444-8444-444444444444");
-});
-
-test("business conflict preserves the draft and requests a server refresh", async (t) => {
-  const draft = {
-    sessionId: SESSION_ID,
-    idempotencyKey: OPERATION_ID,
-    payload: { instance_publication_version: 1, price_cents: 0 },
-    presentation: {
-      title: "AI 共创夜",
-      startAt: "2026-09-20T11:00:00Z",
-      endAt: "2026-09-20T13:00:00Z",
-      questionnaireAnswers: [],
-    },
-  };
-  let conflictSessionId = "";
-  global.getApp = () => ({
-    getRegistrationDraft: () => draft,
-    markRegistrationConflict(value) {
-      conflictSessionId = value;
-    },
-  });
-  t.after(() => {
-    delete global.getApp;
-  });
-  const api = {
-    async createRegistration() {
-      const error = new Error("conflict");
-      error.statusCode = 409;
-      error.body = { data: { reason: "registration_facts_changed" } };
-      throw error;
-    },
-  };
-  const page = createRegistrationConfirmPageDefinition(api);
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
-  };
-  page.onLoad();
-
-  await page.submitRegistration();
-
-  assert.equal(conflictSessionId, SESSION_ID);
-  assert.equal(page._draft, draft);
-  assert.equal(page.data.conflicted, true);
-  assert.match(page.data.submitMessage, /已保留填写内容/);
-});
-
-test("terminal registration conflicts cannot re-enter the stale refresh loop", async (t) => {
-  const draft = {
-    sessionId: SESSION_ID,
-    idempotencyKey: OPERATION_ID,
-    payload: { instance_publication_version: 1, price_cents: 0 },
-    presentation: { title: "AI 共创夜", questionnaireAnswers: [] },
-  };
-  let cleared = 0;
-  let marked = 0;
-  const navigations = [];
-  global.getApp = () => ({
-    getRegistrationDraft: () => draft,
-    clearRegistrationDraft() {
-      cleared += 1;
-    },
-    markRegistrationConflict() {
-      marked += 1;
-    },
-  });
+  memory = buildRegistrationDraft({
+    detail,
+    policies,
+    contactName: contact.nickname,
+    contactPhone: contact.phone_e164,
+    contactAcknowledged: true,
+    questionnaire: null,
+    answers: {},
+    idempotencyKey: api.newIdempotencyKey(),
+  }).value;
+  global.getApp = () => app;
   global.wx = {
-    reLaunch(options) {
-      navigations.push(options.url);
-    },
+    openPrivacyContract() {},
+    navigateTo: (v) => navigations.push(v.url),
+    redirectTo: (v) => navigations.push(v.url),
+    reLaunch: (v) => navigations.push(v.url),
   };
   t.after(() => {
     delete global.getApp;
     delete global.wx;
+    delete global.getCurrentPages;
   });
-  const api = {
-    async createRegistration() {
-      const error = new Error("already open");
-      error.statusCode = 409;
-      error.body = { data: { reason: "registration_already_open" } };
-      throw error;
+  const page = createRegistrationConfirmPageDefinition(api);
+  page.data = { ...page.data };
+  page.setData = (v) => {
+    page.data = { ...page.data, ...v };
+  };
+  page.onLoad({ session_id: S });
+  page.onShow();
+  return {
+    page,
+    api,
+    app,
+    detail,
+    contact,
+    owner,
+    calls,
+    navigations,
+    get memory() {
+      return memory;
     },
   };
-  const page = createRegistrationConfirmPageDefinition(api);
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
+}
+test("confirmation shows a server quote and refuses unchecked activity notice", async (t) => {
+  const f = fixture(t, { price: 990 });
+  await flush();
+  assert.equal(f.page.data.quote.payableText, "¥9.90");
+  assert.equal(f.page.data.draft.contactPhoneMasked.includes("****"), true);
+  f.page.submitRegistration();
+  assert.match(f.page.data.submitMessage, /活动须知/);
+  assert.equal(f.calls.some(Array.isArray), false);
+});
+for (const price of [0, 990])
+  test(`confirmed registration routes through exact result page, price=${price}`, async (t) => {
+    const f = fixture(t, { price });
+    await flush();
+    f.page.updateNotice({ detail: { value: ["notice"] } });
+    await f.page.submitRegistration();
+    assert.equal(f.app.receipt.registration_id, R);
+    assert.equal(f.memory, null);
+    assert.equal(
+      f.navigations[0],
+      price
+        ? `/pages/order-detail/index?order_id=${O}&registration_flow=1`
+        : `/pages/order-detail/index?registration_id=${R}&registration_flow=1`,
+    );
+  });
+test("double click sends one write and every submit rechecks the server quote", async (t) => {
+  let release;
+  const f = fixture(t, {
+    createRegistration: () =>
+      new Promise((r) => {
+        release = r;
+      }),
+  });
+  await flush();
+  f.page.data.noticeAcknowledged = true;
+  const a = f.page.submitRegistration(),
+    b = f.page.submitRegistration();
+  assert.equal(a, b);
+  await flush();
+  release({ registration_id: R, session_id: S });
+  await a;
+  assert.equal(f.calls.filter((v) => v === "preview").length, 2);
+});
+test("unknown write freezes contact, coupon and operation across page reload; replay bypasses stale preview", async (t) => {
+  let n = 0;
+  const writes = [];
+  const f = fixture(t, {
+    createRegistration: async (...args) => {
+      writes.push(structuredClone(args));
+      if (n++ === 0) throw new Error("request:fail timeout");
+      return { registration_id: R, session_id: S };
+    },
+  });
+  await flush();
+  f.page.data.noticeAcknowledged = true;
+  await f.page.submitRegistration();
+  assert.equal(f.page.data.writeUnknown, true);
+  const count = f.calls.length;
+  f.page.editContact();
+  assert.equal(f.navigations.length, 0);
+  f.detail.price_cents = 100;
+  const second = createRegistrationConfirmPageDefinition(f.api);
+  second.data = { ...second.data };
+  second.setData = (v) => {
+    second.data = { ...second.data, ...v };
   };
-  page.onLoad();
-
-  await page.submitRegistration();
-  page.openMyRegistrations();
-
-  assert.equal(cleared, 1);
-  assert.equal(marked, 0);
-  assert.equal(page._draft, null);
-  assert.equal(page.data.conflictAction, "open_registrations");
-  assert.deepEqual(navigations, ["/pages/my-registrations/index"]);
+  second.onLoad({ session_id: S });
+  await flush();
+  await second.submitRegistration();
+  assert.deepEqual(writes[1], writes[0]);
+  assert.equal(f.calls.length, count);
+});
+test("changed price or questionnaire cannot silently replace the displayed snapshot", async (t) => {
+  const f = fixture(t);
+  await flush();
+  f.detail.price_cents = 10;
+  await f.page.refreshPreparation();
+  assert.equal(f.page.data.conflicted, true);
+  f.page.data.noticeAcknowledged = true;
+  f.page.submitRegistration();
+  assert.equal(f.calls.some(Array.isArray), false);
+});
+test("quote read failure blocks creating an order", async (t) => {
+  const f = fixture(t, {
+    previewRegistration: async () => {
+      throw new Error("network");
+    },
+  });
+  await flush();
+  assert.ok(f.page.data.quoteError);
+  f.page.data.noticeAcknowledged = true;
+  f.page.submitRegistration();
+  assert.equal(f.calls.some(Array.isArray), false);
+});
+test("changed quote during submit requires another review without writing", async (t) => {
+  const f = fixture(t, { price: 990 });
+  await flush();
+  f.api.previewRegistration = async () => ({
+    ...f.page._draft.confirmedQuote,
+    discount_cents: 990,
+    payable_cents: 0,
+  });
+  f.page.data.noticeAcknowledged = true;
+  await f.page.submitRegistration();
+  assert.equal(f.calls.some(Array.isArray), false);
+  assert.match(f.page.data.submitMessage, /费用已变化/);
+});
+test("nickname edits return to confirmation and refresh masked contact with a new operation", async (t) => {
+  const f = fixture(t);
+  await flush();
+  const key = f.page._draft.idempotencyKey;
+  f.page.editContact();
+  assert.match(f.navigations[0], /edit_contact=1&return_confirmation=1/);
+  f.contact.nickname = "新的昵称";
+  await f.page.refreshPreparation();
+  assert.equal(f.page.data.draft.contactName, "新的昵称");
+  assert.notEqual(f.page._draft.idempotencyKey, key);
+});
+test("coupon selection changes the operation and reads the discount from the server", async (t) => {
+  const f = fixture(t, { price: 990 });
+  await flush();
+  const key = f.page._draft.idempotencyKey;
+  f.page.data.coupons = [{ couponId: R }];
+  f.page.selectCoupon({ detail: { value: R } });
+  await flush();
+  assert.notEqual(f.page._draft.idempotencyKey, key);
+  assert.equal(f.page.data.quote.payable_cents, 0);
+  assert.equal(f.page._draft.payload.coupon_id, R);
+  const selectedKey = f.page._draft.idempotencyKey;
+  f.page.selectCoupon({ detail: { value: "" } });
+  await flush();
+  assert.equal(f.page._draft.payload.coupon_id, undefined);
+  assert.equal(f.page.data.quote.payable_cents, 990);
+  assert.notEqual(f.page._draft.idempotencyKey, selectedKey);
+});
+test("auth switch clears old private confirmation presentation", async (t) => {
+  const f = fixture(t);
+  await flush();
+  f.owner.principalId = R;
+  await f.page.refreshPreparation();
+  assert.equal(f.page.data.draft, null);
+  assert.match(f.page.data.invalidMessage, /登录状态/);
+});
+test("a completed background write is retained and resumes its exact result page", async (t) => {
+  let release;
+  const f = fixture(t, {
+    createRegistration: () =>
+      new Promise((r) => {
+        release = r;
+      }),
+  });
+  await flush();
+  f.page.data.noticeAcknowledged = true;
+  const pending = f.page.submitRegistration();
+  await flush();
+  f.page.onHide();
+  release({ registration_id: R, session_id: S });
+  await pending;
+  assert.equal(f.memory, null);
+  assert.equal(f.navigations.length, 0);
+  f.page.onShow();
+  assert.match(f.navigations[0], /registration_id=/);
+});
+test("return to detail finds the real stack distance and creates no registration", async (t) => {
+  const f = fixture(t);
+  await flush();
+  let delta;
+  global.getCurrentPages = () => [
+    { route: "pages/session-detail/index", _sessionId: S },
+    { route: "pages/registration-confirm/index" },
+  ];
+  global.wx.navigateBack = (v) => {
+    delta = v.delta;
+  };
+  f.page.backToDetail();
+  assert.equal(delta, 1);
+  assert.equal(f.calls.some(Array.isArray), false);
+});
+test("invalid route is rejected before private reads", (t) => {
+  global.getApp = () => ({ getRegistrationDraft: () => null });
+  t.after(() => delete global.getApp);
+  const p = createRegistrationConfirmPageDefinition({});
+  p.setData = (v) => {
+    p.data = { ...p.data, ...v };
+  };
+  p.onLoad({ session_id: "bad" });
+  assert.ok(p.data.invalidMessage);
+  assert.equal(optionalSessionId("bad"), "");
+  assert.equal(registrationConflictReason({ statusCode: 409 }), "unknown_conflict");
 });
 
-test("idempotency conflicts discard the occupied operation key", async (t) => {
-  assert.equal(
-    registrationConflictReason({
-      statusCode: 409,
-      body: { data: { reason: "idempotency_key_conflict" } },
-    }),
-    "idempotency_key_conflict",
+test("a definitive conflict after unknown replay unlocks the refresh action", async (t) => {
+  let count = 0;
+  const f = fixture(t, {
+    createRegistration: async () => {
+      if (count++ === 0) throw new Error("request:fail timeout");
+      throw { statusCode: 409, body: { data: { reason: "registration_facts_changed" } } };
+    },
+  });
+  await flush();
+  f.page.data.noticeAcknowledged = true;
+  await f.page.submitRegistration();
+  assert.equal(f.page.data.writeUnknown, true);
+  await f.page.submitRegistration();
+  assert.equal(f.page.data.writeUnknown, false);
+  assert.equal(f.page.data.conflictAction, "refresh_form");
+  f.page.backToForm();
+  assert.match(f.navigations[0], /pages\/registration\/index/);
+});
+
+test("notice changed before submission requires fresh agreement and sends no write", async (t) => {
+  const f = fixture(t);
+  await flush();
+  f.page.updateNotice({ detail: { value: ["notice"] } });
+  f.detail.content_blocks = [
+    { type: "title", title: "活动须知" },
+    { type: "text", body: "请携带电脑\n提前到场" },
+  ];
+  await f.page.submitRegistration();
+  assert.equal(f.page.data.noticeAcknowledged, false);
+  assert.equal(f.page.data.noticeExpanded, true);
+  assert.match(f.page.data.draft.activityNotice, /携带电脑/);
+  assert.equal(f.calls.some(Array.isArray), false);
+  assert.match(f.page.data.submitMessage, /须知已更新/);
+  f.page.updateNotice({ detail: { value: ["notice"] } });
+  await f.page.submitRegistration();
+  assert.equal(f.calls.filter(Array.isArray).length, 1);
+});
+
+test("returning to confirmation resets agreement only when the published notice changed", async (t) => {
+  const f = fixture(t);
+  await flush();
+  f.page.data.noticeAcknowledged = true;
+  await f.page.refreshPreparation();
+  assert.equal(f.page.data.noticeAcknowledged, true);
+  f.detail.content_blocks = [{ type: "text", title: "活动须知", body: "新须知" }];
+  await f.page.refreshPreparation();
+  assert.equal(f.page.data.noticeAcknowledged, false);
+  assert.equal(f.page.data.draft.activityNotice, "新须知");
+});
+
+test("notice lookup failure does not register or discard the confirmation draft", async (t) => {
+  const f = fixture(t);
+  await flush();
+  f.page.data.noticeAcknowledged = true;
+  f.api.getSessionDetail = async () => {
+    throw new Error("network failure");
+  };
+  await f.page.submitRegistration();
+  assert.equal(f.calls.some(Array.isArray), false);
+  assert.ok(f.memory);
+  assert.equal(f.memory.submissionStarted, false);
+});
+
+test("zero-price confirmation presents numeric monetary facts and a compressed same-day schedule", async (t) => {
+  const f = fixture(t);
+  await flush();
+  assert.equal(f.page.data.quote.priceText, "¥0.00");
+  assert.equal(f.page.data.quote.discountText, "¥0.00");
+  assert.equal(f.page.data.quote.payableText, "¥0.00");
+  assert.ok(f.page.data.draft.scheduleText.includes("年"));
+});
+
+test("coupon selection cannot open without usable choices or while the write is frozen", async (t) => {
+  const f = fixture(t);
+  await flush();
+  f.page.toggleCoupons();
+  assert.equal(f.page.data.couponExpanded, false);
+  f.page.data.coupons = [{ couponId: P }];
+  for (const lock of [
+    "submitting",
+    "writeUnknown",
+    "conflicted",
+    "loading",
+    "quoteLoading",
+    "couponLoading",
+  ]) {
+    f.page.data[lock] = true;
+    f.page.toggleCoupons();
+    assert.equal(f.page.data.couponExpanded, false, lock);
+    f.page.data[lock] = false;
+  }
+  f.page.toggleCoupons();
+  assert.equal(f.page.data.couponExpanded, true);
+  const key = f.memory.idempotencyKey;
+  f.page.selectCoupon({ detail: { value: "" } });
+  assert.equal(f.page.data.couponExpanded, false);
+  assert.equal(f.memory.idempotencyKey, key);
+  f.page.toggleCoupons();
+  f.page.onHide();
+  assert.equal(f.page.data.couponExpanded, false);
+  f.page.toggleCoupons();
+  assert.equal(f.page.data.couponExpanded, false);
+});
+
+test("older coupon reads cannot replace a newer selection catalogue", async () => {
+  const reads = [];
+  const page = createRegistrationConfirmPageDefinition({
+    getMyCoupons: () => new Promise((resolve) => reads.push(resolve)),
+  });
+  page._active = true;
+  page._draft = { presentation: { priceCents: 1000, activityTypeCode: "ai_roundtable" } };
+  page.assertOwner = () => {};
+  page.setData = (patch) => Object.assign(page.data, patch);
+  const first = page.loadCoupons(),
+    second = page.loadCoupons();
+  const coupon = (id) => ({
+    coupon_id: id,
+    state: "available",
+    usable: true,
+    face_value_cents: 100,
+    minimum_order_cents: 0,
+    applicability: { scope_type: "activity_type", activity_type: "ai_roundtable" },
+  });
+  reads[1]({ items: [coupon(P)] });
+  await second;
+  reads[0]({ items: [coupon(O)] });
+  await first;
+  assert.deepEqual(
+    page.data.coupons.map((c) => c.couponId),
+    [P],
   );
-  assert.equal(registrationConflictReason({ statusCode: 409, body: {} }), "unknown_conflict");
-
-  const draft = {
-    sessionId: SESSION_ID,
-    idempotencyKey: OPERATION_ID,
-    payload: { instance_publication_version: 1, price_cents: 0 },
-    presentation: { title: "AI 共创夜", questionnaireAnswers: [] },
-  };
-  let cleared = 0;
-  global.getApp = () => ({
-    getRegistrationDraft: () => draft,
-    clearRegistrationDraft() {
-      cleared += 1;
-    },
-  });
-  t.after(() => {
-    delete global.getApp;
-  });
-  const page = createRegistrationConfirmPageDefinition({
-    async createRegistration() {
-      const error = new Error("occupied operation key");
-      error.statusCode = 409;
-      error.body = { data: { reason: "idempotency_key_conflict" } };
-      throw error;
-    },
-  });
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
-  };
-  page.onLoad();
-
-  await page.submitRegistration();
-
-  assert.equal(cleared, 1);
-  assert.equal(page._draft, null);
-  assert.equal(page.data.conflictAction, "new_submission");
+  assert.equal(page.data.couponLoading, false);
 });
 
-test("a failed submit settles quietly after the confirmation page is unloaded", async (t) => {
-  let rejectSubmit;
-  const draft = {
-    sessionId: SESSION_ID,
-    idempotencyKey: OPERATION_ID,
-    payload: { instance_publication_version: 1, price_cents: 0 },
-    presentation: { title: "AI 共创夜", questionnaireAnswers: [] },
+const { createPoliciesPageDefinition } = require("../policies/index");
+function readerFixture(api) {
+  const page = createPoliciesPageDefinition(api);
+  page._active = true;
+  page.setData = (patch, complete) => {
+    Object.assign(page.data, patch);
+    if (complete) complete();
   };
-  global.getApp = () => ({ getRegistrationDraft: () => draft });
-  t.after(() => {
-    delete global.getApp;
-  });
-  const page = createRegistrationConfirmPageDefinition({
-    createRegistration() {
-      return new Promise((_resolve, reject) => {
-        rejectSubmit = reject;
-      });
-    },
-  });
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
+  return page;
+}
+function publishedContact(version, content) {
+  return {
+    published_versions: [{ kind: "manual_contact", version }],
+    manual_registration_contact_policy: { version, content },
   };
-  page.onLoad();
+}
 
-  const pending = page.submitRegistration();
+test("policy reader keeps the newest published text when requests finish out of order", async () => {
+  const reads = [];
+  const page = readerFixture({
+    getPublicPolicies: () => new Promise((resolve) => reads.push(resolve)),
+  });
+  const first = page.loadPolicies(),
+    second = page.loadPolicies();
+  reads[1](publishedContact("v2", "新规则"));
+  await second;
+  reads[0](publishedContact("v1", "旧规则"));
+  await first;
+  assert.equal(page.data.contactVersion, "v2");
+  assert.equal(page.data.contactText, "新规则");
+  assert.equal(page.data.loading, false);
+});
+
+test("policy section links scroll after rendering and ignore arbitrary selectors", async (t) => {
+  const scrolls = [],
+    ticks = [];
+  global.wx = {
+    nextTick: (fn) => ticks.push(fn),
+    pageScrollTo: (options) => scrolls.push(options.selector),
+  };
+  t.after(() => delete global.wx);
+  const page = readerFixture({ getPublicPolicies: async () => publishedContact("v1", "规则") });
+  page.onLoad({ section: "contact" });
+  await flush();
+  assert.deepEqual(scrolls, []);
+  ticks.shift()();
+  assert.deepEqual(scrolls, ["#policy-contact"]);
+  page.jumpToSection({ currentTarget: { dataset: { section: "body,.private" } } });
+  assert.equal(scrolls.length, 1);
+});
+
+test("leaving the policy reader cancels a deferred section jump and late response", async (t) => {
+  const ticks = [];
+  global.wx = { nextTick: (fn) => ticks.push(fn), pageScrollTo: () => assert.fail("late jump") };
+  t.after(() => delete global.wx);
+  const page = readerFixture({ getPublicPolicies: async () => publishedContact("v1", "规则") });
+  page.onLoad({ section: "contact" });
+  await flush();
   page.onUnload();
-  rejectSubmit(new Error("request:fail timeout"));
-
-  assert.equal(await pending, null);
-  assert.equal(page._draft, draft);
+  ticks.shift()();
+  let resolve;
+  const late = readerFixture({
+    getPublicPolicies: () =>
+      new Promise((r) => {
+        resolve = r;
+      }),
+  });
+  const read = late.loadPolicies();
+  late.onUnload();
+  resolve(publishedContact("v2", "迟到规则"));
+  await read;
+  assert.equal(late.data.contactText, "");
 });
 
-test("an expired memory-only draft falls back to its exact session when the stack is gone", (t) => {
-  const calls = [];
-  global.getApp = () => ({ getRegistrationDraft: () => null });
-  global.wx = {
-    navigateBack(options) {
-      calls.push({ method: "navigateBack", delta: options.delta });
-      options.fail();
+test("versioned notice requires re-consent and sends the exact version only after agreement", async (t) => {
+  const sent = [];
+  const f = fixture(t, {
+    createRegistration: async (session, payload) => {
+      sent.push(JSON.parse(JSON.stringify(payload)));
+      return { registration_id: R, session_id: S };
     },
-    redirectTo(options) {
-      calls.push({ method: "redirectTo", url: options.url });
-    },
-  };
-  t.after(() => {
-    delete global.getApp;
-    delete global.wx;
   });
-  const page = createRegistrationConfirmPageDefinition({});
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
-  };
-
-  page.onLoad({ session_id: SESSION_ID });
-  page.backToDetail();
-
-  assert.match(page.data.invalidMessage, /草稿已失效/);
-  assert.deepEqual(calls, [
-    { method: "navigateBack", delta: 2 },
-    {
-      method: "redirectTo",
-      url: `/pages/session-detail/index?session_id=${SESSION_ID}`,
-    },
-  ]);
+  await flush();
+  f.detail.registration_notice = { version: 1, text: "携带电脑" };
+  f.page.updateNotice({ detail: { value: ["notice"] } });
+  await f.page.submitRegistration();
+  assert.equal(sent.length, 0);
+  assert.equal(f.page.data.noticeAcknowledged, false);
+  f.page.updateNotice({ detail: { value: ["notice"] } });
+  f.detail.registration_notice = { version: 2, text: "携带电脑" };
+  await f.page.submitRegistration();
+  assert.equal(
+    sent.length,
+    0,
+    "a changed version requires new consent even when text is identical",
+  );
+  f.page.updateNotice({ detail: { value: ["notice"] } });
+  await f.page.submitRegistration();
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].notice_consent, { version: 2, agreed: true });
 });
 
-test("an invalid confirmation link relaunches home when navigation back fails", (t) => {
-  const calls = [];
-  global.getApp = () => ({ getRegistrationDraft: () => null });
-  global.wx = {
-    navigateBack(options) {
-      options.fail();
-    },
-    reLaunch(options) {
-      calls.push(options.url);
-    },
-  };
-  t.after(() => {
-    delete global.getApp;
-    delete global.wx;
+test("showing a refreshed same-text notice version clears earlier acknowledgement", async (t) => {
+  const f = fixture(t);
+  await flush();
+  f.page.updateNotice({ detail: { value: ["notice"] } });
+  assert.equal(f.page.data.noticeAcknowledged, true);
+  f.detail.registration_notice = { version: 2, text: f.page.data.draft.activityNotice };
+  await f.page.refreshPreparation();
+  assert.equal(f.page.data.noticeAcknowledged, false);
+  assert.equal(f.page.data.noticeExpanded, true);
+});
+
+test("checkout finds an applicable coupon on a later page and deduplicates it", async () => {
+  const requests = [];
+  const coupon = (id, activity_type) => ({
+    coupon_id: id,
+    state: "available",
+    usable: true,
+    face_value_cents: 100,
+    minimum_order_cents: 0,
+    applicability: { scope_type: "activity_type", activity_type },
   });
-  const page = createRegistrationConfirmPageDefinition({});
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
+  const page = createRegistrationConfirmPageDefinition({
+    getMyCoupons: async ({ cursor }) => {
+      requests.push(cursor);
+      return cursor
+        ? { items: [coupon(P, "ai_roundtable"), coupon(P, "ai_roundtable")] }
+        : { items: [coupon(O, "course")], next_cursor: "page-two" };
+    },
+  });
+  page._active = true;
+  page._draft = { presentation: { priceCents: 1000, activityTypeCode: "ai_roundtable" } };
+  page.assertOwner = () => {};
+  page.setData = (patch) => Object.assign(page.data, patch);
+  await page.loadCoupons();
+  assert.deepEqual(requests, ["", "page-two"]);
+  assert.deepEqual(
+    page.data.coupons.map((item) => item.couponId),
+    [P],
+  );
+});
+
+test("expired coupon falls back to a new quote without sending registration", async (t) => {
+  const f = fixture(t, { price: 990 });
+  await flush();
+  f.page.data.coupons = [{ couponId: R }];
+  f.page.selectCoupon({ detail: { value: R } });
+  await flush();
+  assert.equal(f.page.data.quote.payable_cents, 0);
+  const discountedKey = f.page._draft.idempotencyKey;
+  const validPreview = f.api.previewRegistration;
+  f.api.previewRegistration = (id, payload) => {
+    if (payload.coupon_id === R)
+      throw Object.assign(new Error("expired coupon"), {
+        statusCode: 409,
+        body: { data: { reason: "registration_coupon_unavailable" } },
+      });
+    return validPreview(id, payload);
   };
+  f.page.updateNotice({ detail: { value: ["notice"] } });
+  await f.page.submitRegistration();
+  assert.equal(f.page.data.conflicted, false);
+  assert.equal(f.page.data.selectedCouponId, "");
+  assert.equal(f.page.data.quote.payable_cents, 990);
+  assert.match(f.page.data.couponNotice, /不可用/);
+  assert.notEqual(f.page._draft.idempotencyKey, discountedKey);
+  assert.equal(f.calls.filter(Array.isArray).length, 0);
+  await f.page.submitRegistration();
+  assert.equal(f.calls.filter(Array.isArray).length, 1);
+});
 
-  page.onLoad({ session_id: "invalid" });
-  page.backToDetail();
+test("a general quote conflict cannot silently drop the selected coupon", async (t) => {
+  const f = fixture(t, { price: 990 });
+  await flush();
+  f.page.data.coupons = [{ couponId: R }];
+  f.page.selectCoupon({ detail: { value: R } });
+  await flush();
+  const attempts = [];
+  f.api.previewRegistration = (_id, payload) => {
+    attempts.push(payload.coupon_id);
+    throw { statusCode: 409, body: { data: { reason: "registration_facts_changed" } } };
+  };
+  f.page.updateNotice({ detail: { value: ["notice"] } });
+  await f.page.submitRegistration();
+  assert.deepEqual(attempts, [R]);
+  assert.equal(f.page.data.conflicted, true);
+  assert.equal(f.calls.filter(Array.isArray).length, 0);
+});
 
-  assert.deepEqual(calls, ["/pages/index/index"]);
+test("coupon conflict during the write requires reconfirming the original price", async (t) => {
+  const f = fixture(t, { price: 990 });
+  await flush();
+  f.page.data.coupons = [{ couponId: R }];
+  f.page.selectCoupon({ detail: { value: R } });
+  await flush();
+  const write = f.api.createRegistration;
+  let rejected = 0;
+  f.api.createRegistration = async (...args) => {
+    if (args[1].coupon_id === R) {
+      rejected++;
+      throw Object.assign(new Error("expired coupon"), {
+        statusCode: 409,
+        body: { data: { reason: "registration_coupon_unavailable" } },
+      });
+    }
+    return write(...args);
+  };
+  f.page.updateNotice({ detail: { value: ["notice"] } });
+  await f.page.submitRegistration();
+  assert.equal(rejected, 1);
+  assert.equal(f.page.data.writeUnknown, false);
+  assert.equal(f.page.data.conflicted, false);
+  assert.equal(f.page.data.quote.payable_cents, 990);
+  assert.equal(f.calls.filter(Array.isArray).length, 0);
+  await f.page.submitRegistration();
+  assert.equal(f.calls.filter(Array.isArray).length, 1);
+});
+
+test("returning after a hidden pre-submit read restores the submit control", async (t) => {
+  const f = fixture(t, { price: 990 });
+  await flush();
+  f.page.updateNotice({ detail: { value: ["notice"] } });
+  const getDetail = f.api.getSessionDetail;
+  let finish;
+  f.api.getSessionDetail = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  const pending = f.page.submitRegistration();
+  f.page.onHide();
+  finish(f.detail);
+  await pending;
+  assert.equal(f.calls.filter(Array.isArray).length, 0);
+  f.api.getSessionDetail = getDetail;
+  f.page.onShow();
+  await flush();
+  assert.equal(f.page.data.loading, false);
+  assert.equal(f.page.data.submitting, false);
+  await f.page.submitRegistration();
+  assert.equal(f.calls.filter(Array.isArray).length, 1);
 });

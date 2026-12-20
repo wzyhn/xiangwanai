@@ -318,7 +318,7 @@ func decodeOnsiteCheckinJSON(c *gin.Context, target any) error {
 		c.Request.Body,
 		maxOnsiteCheckinBodyBytes,
 	)
-	decoder := json.NewDecoder(c.Request.Body)
+	decoder := json.NewDecoder(uniqueJSONBody(c.Request.Body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		var maxBytesError *http.MaxBytesError

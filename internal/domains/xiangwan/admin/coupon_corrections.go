@@ -2,10 +2,15 @@ package xiangwanadmin
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// ErrCouponCorrectionRequiresIndependentReviewer is a definitive refusal after
+// looking up the exact operation receipt for an authorized administrator.
+var ErrCouponCorrectionRequiresIndependentReviewer = fmt.Errorf("coupon correction requires an independent reviewer: %w", ErrScopeForbidden)
 
 // CouponCorrectionItem is an immutable exception marker, not a conclusion
 // that an external financial or entitlement adjustment has been completed.
@@ -20,6 +25,7 @@ type CouponCorrectionItem struct {
 	RecordedAt           time.Time
 	HandlingStatus       string
 	HandlingVersion      int64
+	CanRegisterResult    bool
 	EvidenceKind         string
 	AdjustmentCents      int64
 }

@@ -50,27 +50,35 @@ func NewExternalDomainPolicy(domains []string) (ExternalDomainPolicy, error) {
 }
 
 func (policy ExternalDomainPolicy) AllowURL(raw string) (string, bool) {
+	canonical, host, ok := canonicalExternalURL(raw)
+	if !ok || !policy.allowsHost(host) {
+		return "", false
+	}
+	return canonical, true
+}
+
+func canonicalExternalURL(raw string) (canonical, host string, ok bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed != raw || strings.ContainsAny(trimmed, "\\\r\n\t") {
-		return "", false
+		return "", "", false
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil || !parsed.IsAbs() ||
 		!strings.EqualFold(parsed.Scheme, "https") || parsed.Opaque != "" ||
 		parsed.User != nil || parsed.Hostname() == "" {
-		return "", false
+		return "", "", false
 	}
 	port := parsed.Port()
 	if port != "" && port != "443" {
-		return "", false
+		return "", "", false
 	}
-	host := strings.ToLower(parsed.Hostname())
-	if !validExternalDomain(host) || !policy.allowsHost(host) {
-		return "", false
+	host = strings.ToLower(parsed.Hostname())
+	if !validExternalDomain(host) {
+		return "", "", false
 	}
 	parsed.Scheme = "https"
 	parsed.Host = host
-	return parsed.String(), true
+	return parsed.String(), host, true
 }
 
 func (policy ExternalDomainPolicy) allowsHost(host string) bool {

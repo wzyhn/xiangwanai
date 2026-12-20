@@ -1,3 +1,8 @@
 {
-  "navigationBarTitleText": "签到凭证"
+  "navigationBarTitleText": "签到凭证",
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-notice-bar": "/miniprogram_npm/tdesign-miniprogram/notice-bar/notice-bar"
+  }
 }

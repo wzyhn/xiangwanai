@@ -1,3 +1,17 @@
 {
-  "navigationBarTitleText": "确认报名"
+  "navigationBarTitleText": "确认报名",
+  "usingComponents": {
+    "t-avatar": "/miniprogram_npm/tdesign-miniprogram/avatar/avatar",
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-cell": "/miniprogram_npm/tdesign-miniprogram/cell/cell",
+    "t-checkbox": "/miniprogram_npm/tdesign-miniprogram/checkbox/checkbox",
+    "t-checkbox-group": "/miniprogram_npm/tdesign-miniprogram/checkbox-group/checkbox-group",
+    "t-image": "/miniprogram_npm/tdesign-miniprogram/image/image",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading",
+    "t-radio": "/miniprogram_npm/tdesign-miniprogram/radio/radio",
+    "t-radio-group": "/miniprogram_npm/tdesign-miniprogram/radio-group/radio-group",
+    "t-icon": "/miniprogram_npm/tdesign-miniprogram/icon/icon",
+    "t-popup": "/miniprogram_npm/tdesign-miniprogram/popup/popup",
+    "t-tag": "/miniprogram_npm/tdesign-miniprogram/tag/tag"
+  }
 }

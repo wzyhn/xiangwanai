@@ -56,8 +56,9 @@ func (handler *AdminCatalogHandler) GetRegistrationAnswers(c *gin.Context) {
 }
 
 type AdminRegistrationAnswerOptionResponse struct {
-	Code  string `json:"code"`
-	Label string `json:"label"`
+	Code       string `json:"code"`
+	Label      string `json:"label"`
+	AllowInput bool   `json:"allow_input,omitempty"`
 }
 
 type AdminRegistrationAnswerDetailItemResponse struct {
@@ -87,7 +88,9 @@ func projectAdminRegistrationAnswerDetailSet(
 	for _, item := range value.Items {
 		options := make([]AdminRegistrationAnswerOptionResponse, 0, len(item.Options))
 		for _, option := range item.Options {
-			options = append(options, AdminRegistrationAnswerOptionResponse{Code: option.Code, Label: option.Label})
+			options = append(options, AdminRegistrationAnswerOptionResponse{
+				Code: option.Code, Label: option.Label, AllowInput: option.AllowInput,
+			})
 		}
 		items = append(items, AdminRegistrationAnswerDetailItemResponse{
 			QuestionnaireVersionID: item.QuestionnaireVersionID.String(),
@@ -116,6 +119,7 @@ func projectAdminRegistrationAnswerDetailSet(
 // @Param page query int false "Page number" minimum(1)
 // @Param page_size query int false "Page size" minimum(1) maximum(100)
 // @Param format query string false "Response format" Enums(json,csv)
+// @Param participation_status query string false "Participation status" Enums(pending_payment,confirmed,cancelled)
 // @Success 200 {object} AdminRegistrationAnswerSummaryPageResponse
 // @Success 200 {string} string "CSV when format=csv"
 // @Failure 400 {object} response.Body
@@ -125,7 +129,7 @@ func projectAdminRegistrationAnswerDetailSet(
 func (handler *AdminCatalogHandler) ListRegistrationAnswerSummaries(c *gin.Context) {
 	principal, ok := handler.principal(c)
 	if !ok || !validAdminQuery(c,
-		"instance_id", "session_id", "registration_id", "page", "page_size", "format",
+		"instance_id", "session_id", "registration_id", "page", "page_size", "format", "participation_status",
 	) {
 		return
 	}
@@ -162,11 +166,17 @@ func (handler *AdminCatalogHandler) ListRegistrationAnswerSummaries(c *gin.Conte
 		writeError(c, errx.NewBadRequest("invalid questionnaire answer summary format"))
 		return
 	}
+	participationState := c.Query("participation_status")
+	if participationState != "" && participationState != "pending_payment" && participationState != "confirmed" && participationState != "cancelled" {
+		writeError(c, errx.NewBadRequest("invalid participation status"))
+		return
+	}
 	result, err := catalog.ListRegistrationAnswerSummaries(
 		c.Request.Context(), principal,
 		xiangwanadmin.RegistrationAnswerSummaryFilter{
 			InstanceID: instanceID, SessionID: sessionID, RegistrationID: registrationID,
 			Page: page, PageSize: pageSize, Format: format,
+			ParticipationState: participationState,
 		},
 	)
 	if err != nil {
@@ -253,7 +263,7 @@ func writeRegistrationAnswerSummaryCSV(
 		_ = writer.Write([]string{
 			item.RegistrationID.String(), item.InstanceID.String(), item.SessionID.String(),
 			item.QuestionnaireVersionID.String(), item.FieldID.String(), item.FieldCode,
-			string(item.FieldType), item.FieldLabel, strconv.FormatBool(item.Required),
+			string(item.FieldType), safeAdminCSVCell(item.FieldLabel), strconv.FormatBool(item.Required),
 			strconv.Itoa(item.SortOrder), strconv.FormatBool(item.Answered),
 			strconv.Itoa(item.ValueCount), item.CreatedAt.UTC().Format(time.RFC3339Nano),
 		})

@@ -102,6 +102,28 @@ type PendingUpdate struct {
 	Fields           Fields
 	CandidateVersion int64
 	SubmittedAt      time.Time
+	ModerationState  ModerationProgress
+}
+
+// ModerationProgress describes processing, without exposing provider identity,
+// failures or evidence. Empty is accepted for older in-process projections.
+type ModerationProgress string
+
+const (
+	ProgressQueued         ModerationProgress = "queued"
+	ProgressChecking       ModerationProgress = "checking"
+	ProgressRetrying       ModerationProgress = "retrying"
+	ProgressReview         ModerationProgress = "review"
+	ProgressManualRequired ModerationProgress = "manual_required"
+)
+
+func (state ModerationProgress) Valid() bool {
+	switch state {
+	case "", ProgressQueued, ProgressChecking, ProgressRetrying, ProgressReview, ProgressManualRequired:
+		return true
+	default:
+		return false
+	}
 }
 
 type Snapshot struct {
@@ -270,6 +292,7 @@ func ValidateSnapshot(value Snapshot) error {
 	}
 	if value.Pending != nil &&
 		(value.Pending.CandidateVersion < 1 || value.Pending.SubmittedAt.IsZero() ||
+			!value.Pending.ModerationState.Valid() ||
 			ValidateNormalizedFields(value.Pending.Fields) != nil) {
 		return ErrInvalidSnapshot
 	}

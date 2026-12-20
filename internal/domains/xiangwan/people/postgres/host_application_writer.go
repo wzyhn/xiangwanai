@@ -1,6 +1,7 @@
 package peoplepostgres
 
 import (
+	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	"context"
 	"database/sql"
 	"errors"
@@ -182,7 +183,18 @@ func (writer *HostApplicationWriter) Apply(
 	ctx context.Context,
 	command ApplyHostApplicationCommand,
 ) (HostApplicationResult, error) {
-	if err := validateApplyHostApplicationCommand(writer, command); err != nil {
+	if writer != nil {
+		current := *writer
+		current.privacyPolicyVersion = activity.CurrentPolicyVersion(ctx, "privacy", writer.privacyPolicyVersion)
+		writer = &current
+	}
+	validationWriter := writer
+	if writer != nil && writer.generationID != uuid.Nil && activity.ValidManagedPolicyVersion(command.ExpectedPrivacyPolicyVersion) {
+		copy := *writer
+		copy.privacyPolicyVersion = command.ExpectedPrivacyPolicyVersion
+		validationWriter = &copy
+	}
+	if err := validateApplyHostApplicationCommand(validationWriter, command); err != nil {
 		return HostApplicationResult{}, err
 	}
 	tx, err := writer.begin(ctx)
@@ -225,6 +237,9 @@ func (writer *HostApplicationWriter) Apply(
 		}
 		if !errors.Is(err, ErrHostApplicationNotFound) {
 			return HostApplicationResult{}, err
+		}
+		if command.ExpectedPrivacyPolicyVersion != writer.privacyPolicyVersion {
+			return HostApplicationResult{}, ErrHostApplicationVersionConflict
 		}
 		var retainedID uuid.UUID
 		native := tx.(*sqlHostApplicationTransaction)

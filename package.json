@@ -4,8 +4,9 @@
   "packageManager": "pnpm@10.8.0",
   "engines": { "node": ">=24" },
   "scripts": {
-    "postinstall": "node scripts/sync-miniprogram-workspace-packages.mjs",
-    "test": "pnpm --filter miniprogram-xiangwan test && node --test scripts/distribution.test.mjs",
+    "postinstall": "node scripts/sync-miniprogram-workspace-packages.mjs && node scripts/enforce-miniprogram-offline-icons.mjs --app xiangwan",
+    "sync:miniprogram-packages": "node scripts/sync-miniprogram-workspace-packages.mjs && node scripts/enforce-miniprogram-offline-icons.mjs --app xiangwan",
+    "test": "pnpm --filter miniprogram-xiangwan test && node --test scripts/enforce-miniprogram-offline-icons.test.mjs scripts/distribution.test.mjs",
     "build:admin": "pnpm --filter xiangwan-admin-web build"
   },
   "devDependencies": { "js-yaml": "5.4.1" }

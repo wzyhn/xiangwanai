@@ -3,6 +3,7 @@ package xiangwanapi
 import (
 	"context"
 	"errors"
+	"net/http"
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity"
 	activitypostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/activity/postgres"
@@ -117,6 +118,8 @@ func validSeriesFavoriteContentType(value string) bool {
 
 func writeSeriesFavoriteError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, activitypostgres.ErrSeriesFavoriteGenerationInactive):
+		c.PureJSON(http.StatusServiceUnavailable, response.Body{Code: int(errx.CodeInternal), Message: "service unavailable"})
 	case errors.Is(err, ErrInvalidSeriesFavoriteRequest),
 		errors.Is(err, activitypostgres.ErrInvalidSeriesFavoriteCommand),
 		errors.Is(err, activity.ErrInvalidSeriesFavoriteState):

@@ -208,6 +208,9 @@ func (starter *fakeSeriesFavoriteTransactionStarter) beginSeriesFavoriteTx(
 }
 
 type fakeSeriesFavoriteTransaction struct {
+	generationErr         error
+	generationTenant      uuid.UUID
+	generationID          uuid.UUID
 	series                seriesFavoriteFacts
 	principalErr          error
 	seriesErr             error
@@ -233,6 +236,33 @@ type fakeSeriesFavoriteTransaction struct {
 	adjustCalls       int
 	commitCalls       int
 	rollbackCalls     int
+}
+
+func (tx *fakeSeriesFavoriteTransaction) lockActiveGeneration(_ context.Context, tenantID, generationID uuid.UUID) error {
+	tx.generationTenant, tx.generationID = tenantID, generationID
+	return tx.generationErr
+}
+
+func TestSeriesFavoriteWriterFencesGenerationBeforePrincipalAndCounter(t *testing.T) {
+	t.Parallel()
+	generationID := uuid.New()
+	tenantID := uuid.New()
+	tx := &fakeSeriesFavoriteTransaction{generationErr: ErrSeriesFavoriteGenerationInactive}
+	writer := &SeriesFavoriteWriter{transactions: &fakeSeriesFavoriteTransactionStarter{tx: tx}, now: time.Now, generationID: &generationID}
+	_, err := writer.Set(context.Background(), SetSeriesFavoriteCommand{TenantID: tenantID, PrincipalID: uuid.New(), SeriesID: uuid.New(), Favorited: true})
+	if !errors.Is(err, ErrSeriesFavoriteGenerationInactive) || tx.principalID != uuid.Nil || tx.seriesID != uuid.Nil || tx.insertCalls != 0 || tx.adjustCalls != 0 || tx.commitCalls != 0 || tx.rollbackCalls != 1 || tx.generationTenant != tenantID || tx.generationID != generationID {
+		t.Fatalf("Set() error=%v tx=%+v", err, tx)
+	}
+}
+
+func TestSeriesFavoriteWriterForGenerationRejectsMissingConfiguration(t *testing.T) {
+	t.Parallel()
+	if _, err := NewSeriesFavoriteWriterForGeneration(nil, uuid.New()); !errors.Is(err, ErrInvalidSeriesFavoriteCommand) {
+		t.Fatalf("nil database: %v", err)
+	}
+	if _, err := NewSeriesFavoriteWriterForGeneration(&sql.DB{}, uuid.Nil); !errors.Is(err, ErrInvalidSeriesFavoriteCommand) {
+		t.Fatalf("nil generation: %v", err)
+	}
 }
 
 func (tx *fakeSeriesFavoriteTransaction) lockActivePrincipal(

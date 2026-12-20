@@ -3,6 +3,7 @@ package xiangwanapi
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/coupon"
@@ -98,6 +99,8 @@ func (handler *RegistrationCancellationHandler) CancelRegistration(
 
 func writeRegistrationCancellationError(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, registrationpostgres.ErrRegistrationGenerationInactive):
+		c.PureJSON(http.StatusServiceUnavailable, response.Body{Code: int(errx.CodeInternal), Message: "service unavailable"})
 	case errors.Is(err, ErrInvalidRegistrationCancellationRequest),
 		errors.Is(err, registrationpostgres.ErrInvalidRegistrationCancellationCommand):
 		writeError(c, errx.NewBadRequest("invalid Registration cancellation request"))

@@ -5,6 +5,55 @@ const assert = require("node:assert/strict");
 
 const runtimeEnv = require("./runtime-env");
 
+test("deployment runtime pins a normalized HTTPS origin for release, trial and unknown", () => {
+  const bound = runtimeEnv.createRuntimeEnv("https://UNIT.example.test:443/");
+  assert.equal(bound.PRODUCTION_API_BASE_URL, "https://unit.example.test");
+  assert.equal(runtimeEnv.PRODUCTION_API_BASE_URL, "https://api.wequer.com");
+  for (const version of ["release", "trial", "unknown", "invalid", undefined]) {
+    withWx(
+      storageWx(version, { [runtimeEnv.DEV_API_BASE_STORAGE_KEY]: "http://old.local:8080" }),
+      () => {
+        assert.equal(bound.resolveDefaultApiBaseUrl(), "https://unit.example.test");
+        assert.equal(bound.getDevApiBaseOverride(), "");
+        assert.equal(bound.isDevelopmentToolsEnabled(), false);
+      },
+    );
+  }
+  withWx(undefined, () => {
+    assert.equal(bound.readMiniProgramEnvVersion(), "unknown");
+    assert.equal(bound.resolveDefaultApiBaseUrl(), "https://unit.example.test");
+  });
+  withWx(
+    storageWx("develop", { [runtimeEnv.DEV_API_BASE_STORAGE_KEY]: "http://127.0.0.1:8080" }),
+    () => {
+      assert.equal(bound.resolveDefaultApiBaseUrl(), "http://127.0.0.1:8080");
+    },
+  );
+});
+
+test("deployment runtime rejects paths, credentials and malformed origins", () => {
+  for (const origin of [
+    "http://unit.test",
+    "https://user:pass@unit.test",
+    "https://unit.test/api",
+    "https://unit.test?key=x",
+    "https://unit.test#part",
+    "https://unit.test\\other",
+    "https://unit.test:0",
+    "https://unit.test:65536",
+    "https://-invalid.test",
+    "https://invalid..test",
+    "",
+    null,
+  ]) {
+    assert.throws(() => runtimeEnv.createRuntimeEnv(origin), /Invalid HTTPS API origin/);
+  }
+  assert.equal(
+    runtimeEnv.createRuntimeEnv("https://unit.example.test:8443").DEFAULT_API_BASE_URL,
+    "https://unit.example.test:8443",
+  );
+});
+
 test("resolveDefaultApiBaseUrl returns production base url", () => {
   assert.equal(runtimeEnv.resolveDefaultApiBaseUrl(), "https://api.wequer.com");
   assert.equal(runtimeEnv.PRODUCTION_API_BASE_URL, "https://api.wequer.com");

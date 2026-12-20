@@ -22,8 +22,24 @@ function parseTags(input) {
   return tags;
 }
 
+function appendProfileTag(value, draft) {
+  const tags = parseTags(value);
+  const tag = String(draft || "").trim();
+  if (!tags) return { ok: false, message: "请先核对已有标签" };
+  if (!tag) return { ok: false, message: "请输入标签名称" };
+  if (!validText(tag, 30) || /[,，、]/.test(tag))
+    return { ok: false, message: "每次添加一个标签，最多 30 字" };
+  if (tags.includes(tag)) return { ok: false, message: "已添加这个标签" };
+  if (tags.length >= 8) return { ok: false, message: "最多添加 8 个标签" };
+  const next = [...tags, tag];
+  return { ok: true, tags: next, value: next.join("，") };
+}
+
 function readProfileExtension(raw) {
-  const profile = raw && raw.profile;
+  const source = raw && raw.profile;
+  // Older runtimes serialize a normal empty Go slice as null. Normalize that
+  // known representation only; a missing field or malformed array is invalid.
+  const profile = source && { ...source, tags: source.tags === null ? [] : source.tags };
   if (
     !profile ||
     !Number.isSafeInteger(profile.version) ||
@@ -38,10 +54,19 @@ function readProfileExtension(raw) {
     typeof profile.visibility.tags !== "boolean"
   )
     return null;
-  const pending = raw.pending_update;
+  const pendingSource = raw.pending_update;
+  const pending = pendingSource && {
+    ...pendingSource,
+    tags: pendingSource.tags === null ? [] : pendingSource.tags,
+    moderation_state:
+      pendingSource.moderation_state === undefined ? "queued" : pendingSource.moderation_state,
+  };
   if (
     pending &&
     (!Number.isSafeInteger(pending.candidate_version) ||
+      !["queued", "checking", "retrying", "review", "manual_required"].includes(
+        pending.moderation_state,
+      ) ||
       typeof pending.introduction !== "string" ||
       !Array.isArray(pending.tags) ||
       pending.tags.some((tag) => typeof tag !== "string"))
@@ -61,7 +86,8 @@ function buildPrivateProfileExtension(raw, introductionInput, tagsInput) {
     return { ok: false, message: "简介不能超过 500 字，且不能包含控制字符" };
   }
   if (!tags) return { ok: false, message: "标签最多 8 个，每个不超过 30 字且不能重复" };
-  if (current.pending) {
+  const canResubmit = current.pending && current.pending.moderation_state === "manual_required";
+  if (current.pending && !canResubmit) {
     const samePending =
       introduction === current.pending.introduction &&
       JSON.stringify(tags) === JSON.stringify(current.pending.tags);
@@ -72,7 +98,7 @@ function buildPrivateProfileExtension(raw, introductionInput, tagsInput) {
   const profile = current.profile;
   const samePublished =
     introduction === profile.introduction && JSON.stringify(tags) === JSON.stringify(profile.tags);
-  if (samePublished) return { ok: true, unchanged: true };
+  if (samePublished && !canResubmit) return { ok: true, unchanged: true };
   return {
     ok: true,
     unchanged: false,
@@ -87,4 +113,21 @@ function buildPrivateProfileExtension(raw, introductionInput, tagsInput) {
   };
 }
 
-module.exports = { buildPrivateProfileExtension, parseTags, readProfileExtension };
+function profileModerationNotice(pending) {
+  if (!pending) return "标签和简介仅自己可见；新提交内容会经过审核。";
+  return {
+    queued: "资料已提交，正在等待安全检查。",
+    checking: "正在检查标签和简介，结果会自动更新。",
+    retrying: "安全检查暂未完成，系统会自动重试。你也可以查看最新结果。",
+    review: "微信建议进一步复核，系统会继续检查；通过后更新资料。",
+    manual_required: "本次安全检查未完成。可修改后保存，或重新提交审核；之前已通过的资料仍保留。",
+  }[pending.moderation_state || "queued"];
+}
+
+module.exports = {
+  appendProfileTag,
+  buildPrivateProfileExtension,
+  parseTags,
+  readProfileExtension,
+  profileModerationNotice,
+};

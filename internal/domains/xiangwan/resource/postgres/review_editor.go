@@ -30,6 +30,7 @@ SELECT relation.id FROM xiangwan_resource_relations AS relation
 JOIN xiangwan_resource_publications AS publication
   ON publication.tenant_id = relation.tenant_id AND publication.relation_id = relation.id
 WHERE relation.tenant_id = $1 AND relation.instance_id = $2
+  AND relation.relation_kind IN ('instance_review','session_resources')
   AND NOT EXISTS (SELECT 1 FROM xiangwan_review_resource_replacements AS replacement
                   WHERE replacement.tenant_id = relation.tenant_id AND replacement.previous_relation_id = relation.id)
 ORDER BY relation.sort_order, relation.id LIMIT 51
@@ -57,7 +58,7 @@ ORDER BY relation.sort_order, relation.id LIMIT 51
 	views := []resource.ReviewResourceEditView{}
 	curator := &PhotoCurationService{tenantID: writer.tenantID}
 	for _, id := range ids {
-		photoView, err := curator.readCurrent(ctx, tx, id)
+		photoView, err := curator.readCurrent(ctx, tx, id, false)
 		if errors.Is(err, resource.ErrPhotoCurationNotFound) {
 			continue
 		}
@@ -123,7 +124,7 @@ func reviewEditView(relation resource.Relation, document contentstandalonepg.Rev
 	return view
 }
 
-// Lock the previous relation before the activity target, matching photo curation.
+// The caller holds the activity target lock before locking the previous relation.
 // The command must retain every original photo; visibility and order are copied
 // by Block identity, so editing links cannot silently restore hidden images.
 func (writer *ReviewResourceWriter) lockReviewReplacement(ctx context.Context, tx *sql.Tx, command resource.CreateReviewResourceCommand, photos []string) (*resource.PhotoCurationView, error) {
@@ -131,14 +132,16 @@ func (writer *ReviewResourceWriter) lockReviewReplacement(ctx context.Context, t
 		return nil, nil
 	}
 	var id uuid.UUID
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM xiangwan_resource_relations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, writer.tenantID, *command.ReplacesRelationID).Scan(&id); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM xiangwan_resource_relations
+WHERE tenant_id = $1 AND id = $2 AND instance_id = $3 AND session_id IS NOT DISTINCT FROM $4::uuid
+FOR UPDATE`, writer.tenantID, *command.ReplacesRelationID, command.InstanceID, command.SessionID).Scan(&id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, resource.ErrReviewResourceConflict
 		}
 		return nil, err
 	}
 	curator := &PhotoCurationService{tenantID: writer.tenantID}
-	view, err := curator.readCurrent(ctx, tx, id)
+	view, err := curator.readCurrent(ctx, tx, id, true)
 	if errors.Is(err, resource.ErrPhotoCurationNotFound) {
 		return nil, resource.ErrReviewResourceConflict
 	}

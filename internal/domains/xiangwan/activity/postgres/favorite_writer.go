@@ -25,6 +25,9 @@ var (
 	ErrSeriesFavoriteTransactionConflict = errors.New(
 		"xiangwan Series favorite transaction conflict",
 	)
+	ErrSeriesFavoriteGenerationInactive = errors.New(
+		"xiangwan Series favorite generation is inactive",
+	)
 )
 
 type SetSeriesFavoriteCommand struct {
@@ -37,6 +40,7 @@ type SetSeriesFavoriteCommand struct {
 type SeriesFavoriteWriter struct {
 	transactions seriesFavoriteTransactionStarter
 	now          func() time.Time
+	generationID *uuid.UUID
 }
 
 func NewSeriesFavoriteWriter(db *sql.DB) *SeriesFavoriteWriter {
@@ -44,6 +48,17 @@ func NewSeriesFavoriteWriter(db *sql.DB) *SeriesFavoriteWriter {
 		transactions: sqlSeriesFavoriteTransactionStarter{db: db},
 		now:          time.Now,
 	}
+}
+
+// NewSeriesFavoriteWriterForGeneration keeps the deployment cutover fence in
+// the same transaction as the relation and its aggregate counter.
+func NewSeriesFavoriteWriterForGeneration(db *sql.DB, generationID uuid.UUID) (*SeriesFavoriteWriter, error) {
+	if db == nil || generationID == uuid.Nil {
+		return nil, ErrInvalidSeriesFavoriteCommand
+	}
+	writer := NewSeriesFavoriteWriter(db)
+	writer.generationID = &generationID
+	return writer, nil
 }
 
 // Set applies a target state under a serializable transaction. Every mutation
@@ -57,6 +72,9 @@ func (writer *SeriesFavoriteWriter) Set(
 		ctx == nil || command.TenantID == uuid.Nil ||
 		command.PrincipalID == uuid.Nil || command.SeriesID == uuid.Nil {
 		return activity.SeriesFavoriteState{}, ErrInvalidSeriesFavoriteCommand
+	}
+	if writer.generationID != nil && *writer.generationID == uuid.Nil {
+		return activity.SeriesFavoriteState{}, ErrSeriesFavoriteGenerationInactive
 	}
 	tx, err := writer.transactions.beginSeriesFavoriteTx(
 		ctx,
@@ -75,6 +93,11 @@ func (writer *SeriesFavoriteWriter) Set(
 		}
 	}()
 
+	if writer.generationID != nil {
+		if err := tx.lockActiveGeneration(ctx, command.TenantID, *writer.generationID); err != nil {
+			return activity.SeriesFavoriteState{}, classifySeriesFavoriteWriteError(err)
+		}
+	}
 	if err := tx.lockActivePrincipal(ctx, command.PrincipalID); err != nil {
 		return activity.SeriesFavoriteState{}, err
 	}
@@ -173,6 +196,7 @@ type seriesFavoriteTransactionStarter interface {
 }
 
 type seriesFavoriteTransaction interface {
+	lockActiveGeneration(context.Context, uuid.UUID, uuid.UUID) error
 	lockActivePrincipal(context.Context, uuid.UUID) error
 	lockSeries(
 		context.Context,
@@ -225,6 +249,24 @@ func (starter sqlSeriesFavoriteTransactionStarter) beginSeriesFavoriteTx(
 
 type sqlSeriesFavoriteTransaction struct {
 	tx *sql.Tx
+}
+
+func (tx *sqlSeriesFavoriteTransaction) lockActiveGeneration(ctx context.Context, tenantID, generationID uuid.UUID) error {
+	var epoch int64
+	err := tx.tx.QueryRowContext(ctx, `
+SELECT write_epoch FROM xiangwan_runtime_generations
+WHERE singleton_id = 1 AND scope_key = 'wq-xiangwan'
+  AND tenant_id = $1 AND active_generation_id = $2
+  AND write_epoch > 0 AND bootstrap_completed_at IS NOT NULL
+FOR SHARE
+`, tenantID, generationID).Scan(&epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrSeriesFavoriteGenerationInactive
+	}
+	if err != nil {
+		return fmt.Errorf("lock xiangwan Series favorite generation: %w", err)
+	}
+	return nil
 }
 
 func (tx *sqlSeriesFavoriteTransaction) lockActivePrincipal(

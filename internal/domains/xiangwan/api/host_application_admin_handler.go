@@ -7,6 +7,7 @@ import (
 	"github.com/wzyhn/xiangwanai/internal/pkg/response"
 	"context"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"strconv"
 	"strings"
 )
@@ -26,7 +27,7 @@ type AdminHostApplicationReviewRequest struct {
 	Comment         string                       `json:"comment"`
 }
 
-func (h *AdminCatalogHandler) SetHostRulesModerator(check func(context.Context, string) error) {
+func (h *AdminCatalogHandler) SetHostRulesModerator(check func(context.Context, uuid.UUID, string) error) {
 	h.hostRulesModerator = check
 }
 
@@ -69,7 +70,13 @@ func (h *AdminCatalogHandler) PublishHostRules(c *gin.Context) {
 	if !ok || !validAdminWriteRequest(c) {
 		return
 	}
-	if h.hostApplications == nil || h.hostRulesModerator == nil {
+	// Avoid spending provider quota before the session's capability check;
+	// the catalog still revalidates live Grants in its write transaction.
+	if !p.HasCapability(xiangwanadmin.CapabilitySuperAdmin, nil) {
+		writeAdminCatalogError(c, xiangwanadmin.ErrScopeForbidden)
+		return
+	}
+	if h.hostApplications == nil {
 		writeError(c, errx.NewInternal("Host rules unavailable"))
 		return
 	}
@@ -87,14 +94,36 @@ func (h *AdminCatalogHandler) PublishHostRules(c *gin.Context) {
 		writeError(c, errx.NewBadRequest("invalid host rules"))
 		return
 	}
-	if err = h.hostRulesModerator(c.Request.Context(), payload.Requirements+"\n"+payload.Benefits); err != nil {
-		writeError(c, err)
-		return
+	ctx := c.Request.Context()
+	command := xiangwanadmin.PublishHostRulesCommand{
+		ActorID: p.PrincipalID, IdentityLinkID: p.IdentityLinkID,
+		OperationID: op, RequestID: adminRequestID(c), ExpectedVersion: payload.ExpectedVersion,
+		Reason: payload.Reason,
+		Rules: xiangwanadmin.HostRuleVersion{
+			ApplicationCycle: payload.ApplicationCycle, PolicyVersion: payload.PolicyVersion,
+			Requirements: strings.TrimSpace(payload.Requirements), Benefits: strings.TrimSpace(payload.Benefits),
+			Enabled: payload.Enabled,
+		},
 	}
-	v, err := h.hostApplications.PublishHostRules(c.Request.Context(), xiangwanadmin.PublishHostRulesCommand{ActorID: p.PrincipalID, IdentityLinkID: p.IdentityLinkID, OperationID: op, RequestID: adminRequestID(c), ExpectedVersion: payload.ExpectedVersion, Reason: payload.Reason, Rules: xiangwanadmin.HostRuleVersion{ApplicationCycle: payload.ApplicationCycle, PolicyVersion: payload.PolicyVersion, Requirements: payload.Requirements, Benefits: payload.Benefits, Enabled: payload.Enabled}})
+	v, found, err := h.hostApplications.LookupHostRulesReceipt(ctx, command)
 	if err != nil {
 		writeAdminCatalogError(c, err)
 		return
+	}
+	if !found {
+		if h.hostRulesModerator == nil {
+			writeError(c, errx.NewInternal("Host rules unavailable"))
+			return
+		}
+		if err := h.hostRulesModerator(ctx, command.ActorID, command.Rules.Requirements+"\n"+command.Rules.Benefits); err != nil {
+			writeError(c, err)
+			return
+		}
+		v, err = h.hostApplications.PublishHostRules(ctx, command)
+		if err != nil {
+			writeAdminCatalogError(c, err)
+			return
+		}
 	}
 	c.Header("Cache-Control", "no-store")
 	response.OK(c, v)

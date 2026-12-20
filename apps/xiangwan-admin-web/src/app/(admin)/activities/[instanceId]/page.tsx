@@ -1,67 +1,59 @@
 "use client";
+import { OwnedRecoveryStatus } from "@/components/owned-recovery-status";
+import { ActivityHomeVisibility } from "@/components/activity-home-visibility";
+import { activityHomeVisibility } from "@/lib/activity-home-visibility";
 
-import { reviewLinkRequest } from "@/lib/review-link";
-import { requestRequiredReason } from "@/lib/required-reason-dialog";
+import { useOwnedRecovery } from "@/components/use-owned-recovery";
+import { bindRecoveryOwner, clearOwnedRecoveryString, readOwnedRecoveryString, RecoveryOwnershipError, writeOwnedRecoveryString } from "@/lib/owned-recovery";
+import { AdminDialog } from "@/components/admin-dialog";
+import { useEditorLeaveGuard } from "@/components/use-editor-leave-guard";
+import { ActivityListBackLink } from "@/components/activity-list-back-link";
+import { requestConfirmation, requestRequiredReason } from "@/lib/required-reason-dialog";
 import { SessionCancellation } from "@/components/session-cancellation";
+import { ActivityLeadersEditor } from "@/components/activity-leaders-editor";
+import type { InstanceLeader } from "@/lib/types";
+import { ActivityDetailsEditor } from "@/components/activity-details-editor";
+import { ActivityEditorNav } from "@/components/activity-editor-nav";
+import { ActivityGroupJoinEditor } from "@/components/activity-group-join-editor";
+import { ActivityBasicPresentationEditor } from "@/components/activity-basic-presentation-editor";
+import { ActivitySessionFields } from "@/components/activity-session-fields";
+import { ActivityDateTimeField } from "@/components/activity-date-time-field";
+import { ActivityEditorInput } from "@/components/activity-editor-input";
+import { PreviousReviewSelector } from "@/components/previous-review-selector";
+import { ActivityReviewMaterials } from "@/components/activity-review-materials";
+import type { ReviewCandidate } from "@/lib/managed-review";
+import { ActivityPreview, type ActivityPreviewData } from "@/components/activity-preview";
+import { sessionBasicDraft, sessionBasicPayload, sessionLocalTime, type SessionBasicDraft } from "@/lib/session-basic";
 
 import {
-  AlertTriangle,
-  ArrowLeft,
-  Calendar,
-  CheckCircle2,
-  ImagePlus,
-  Info,
-  MapPin,
-  Pencil,
-  Plus,
-  Send,
-  Trash2,
-  Users,
-  X,
-} from "lucide-react";
+  ArrowLeftIcon,
+  CalendarIcon,
+  CheckCircleIcon,
+  InfoCircleIcon,
+  LocationIcon,
+  AddIcon,
+  SendIcon,
+  DeleteIcon,
+  UsergroupIcon,
+} from "tdesign-icons-react";
+import { Alert, Button, Descriptions, Loading, Tag, Textarea } from "tdesign-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useParams, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
-  api,
-  apiBinaryUpload,
-  definitiveFailure,
   displayError,
   operationHeaders,
   operationKey,
+  ownedDefinitiveFailure,
 } from "@/lib/api";
-import {
-  DetailBlocksEditor,
-  serializeDetailBlocks,
-  validateDetailBlocks,
-} from "@/components/detail-blocks-editor";
-import {
-  activityImageAccept,
-  activityImageMaxBytes,
-  isActivityImageRef,
-  resolveActivityImageUrl,
-  uploadActivityImage,
-} from "@/lib/images";
+import { resolveActivityImageUrl } from "@/lib/images";
 import { formatShanghaiDateTime, shanghaiLocalToISOString } from "@/lib/time";
 import {
   completionRecoveryPrompt,
   parseCompletionRecovery,
-  type CompletionRecovery,
 } from "@/lib/completion-recovery";
-import { questionnaireFieldTypeLabel } from "@/lib/questionnaire-labels";
-import {
-  moveReviewPhoto,
-  removeReviewPhoto,
-  selectedReviewPhotoURLs,
-  type ReviewPhotoDraft,
-} from "@/lib/review-photo-draft";
-import {
-  reviewMediaChoice,
-  reviewMediaSHA256,
-  type ReviewMediaChoice,
-  type ReviewMediaKind,
-} from "@/lib/review-media";
+import {QuestionnaireSettingsEditor} from "@/components/questionnaire-settings-editor";
 import {
   parseReviewResourceRecovery,
   type ReviewResourceRecovery,
@@ -88,40 +80,27 @@ const statusLabel: Record<string, string> = {
   archived: "已归档",
 };
 
+type StatusTheme = "default" | "primary" | "success" | "warning" | "danger";
+
+const statusTheme: Partial<Record<string, StatusTheme>> = {
+  pending_publish: "warning",
+  published: "success",
+  completed: "primary",
+  ended: "primary",
+  cancelled: "danger",
+};
+
+function ActivityStatusTag({ status, instance = false }: { status: string; instance?: boolean }) {
+  return (
+    <Tag size="small" variant="light" theme={statusTheme[status] || "default"}>
+      {instance && status === "cancelled" ? "已下架" : statusLabel[status] || status}
+    </Tag>
+  );
+}
+
 const publishableStatuses = new Set(["draft", "pending_publish", "published"]);
 const publishOperationPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const privateReviewMediaEnabled =
-  process.env.NEXT_PUBLIC_XIANGWAN_PRIVATE_MEDIA_UPLOAD === "enabled";
-
-type ReviewMediaUploadReceipt = {
-  file_id: string;
-  instance_id: string;
-  kind: ReviewMediaKind;
-  mime: string;
-  size: number;
-  sha256: string;
-  upload_url: string;
-  preview_url?: string;
-  confirmed_at?: string;
-};
-
-type ReviewMediaSelection = {
-  fileID: string;
-  kind: ReviewMediaKind;
-  sha256: string;
-  localName: string;
-  size: number;
-  previewOpened: boolean;
-  reviewed: boolean;
-};
-
-type PendingReviewMediaUpload = {
-  file: File;
-  choice: ReviewMediaChoice;
-  sha256: string;
-  operation: string;
-};
 
 function publicationViolationLabel(value: {
   Field?: string;
@@ -154,6 +133,43 @@ type PublicationRecovery = {
   expectedInstanceVersion: number;
 };
 
+type PublicationCheckpoint = PublicationRecovery & { raw: string };
+type PublicationReceipt = {
+  id: string;
+  instance_id: string;
+  publication_version: number;
+  session_count: number;
+  published_at: string;
+};
+
+function isReceiptID(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value) &&
+    value !== "00000000-0000-0000-0000-000000000000";
+}
+
+function isReceiptTime(value: unknown): boolean {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(value) &&
+    Number.isFinite(Date.parse(value));
+}
+
+function verifyActivityCheckpoint(owner: string, key: string, raw: string, retry: boolean): void {
+  const stored = readOwnedRecoveryString(owner, key);
+  if (retry ? stored !== raw : stored !== null) {
+    throw new Error("恢复记录已变化，请刷新后核对。本次尚未提交。");
+  }
+  if (!retry) writeOwnedRecoveryString(owner, key, raw);
+}
+
+function clearActivityCheckpoint(owner: string, key: string, raw: string): boolean {
+  try {
+    if (readOwnedRecoveryString(owner, key) !== raw) return false;
+    clearOwnedRecoveryString(owner, key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 type ScheduleRecovery = {
   version: 1;
   operation: string;
@@ -174,124 +190,92 @@ type ScheduledPublicationRecord = {
   version: number;
 };
 
+const scheduleStatus: Record<ScheduledPublicationRecord["status"], { label: string; theme: StatusTheme }> = {
+  pending: { label: "等待执行", theme: "warning" },
+  processing: { label: "执行中", theme: "primary" },
+  completed: { label: "已完成", theme: "success" },
+  failed: { label: "执行失败", theme: "danger" },
+  cancelled: { label: "已取消", theme: "default" },
+};
+
 type ScheduleCancellationRecovery = {
   version: 1;
   operation: string;
   scheduleID: string;
 };
 
-type ArchiveRecovery = {
-  version: 1;
-  operation: string;
-  expectedVersion: number;
+type ScheduleConfirmation = {
+  instanceId: string;
+  owner: string;
+} & (
+  | { kind: "schedule"; request: Omit<ScheduleRecovery, "version" | "operation">; recovery: ScheduleRecovery | null }
+  | { kind: "cancel"; scheduleID: string; recovery: ScheduleCancellationRecovery | null }
+);
+
+type LifecycleTarget = {
+  kind: "complete" | "archive-instance" | "archive-session";
+  id: string;
+  title: string;
 };
 
-function archiveRecoveryKey(target: string, id: string): string {
+type LifecycleCheckpoint = { operation: string; expectedVersion: number; raw: string };
+type PendingLifecycle = { target: LifecycleTarget; checkpoint: LifecycleCheckpoint };
+type LifecycleConfirmation = {
+  target: LifecycleTarget;
+  instanceId: string;
+  owner: string;
+  expectedVersion: number;
+  checkpoint: LifecycleCheckpoint | null;
+};
+
+const lifecycleLabels = {
+  complete: {
+    title: "确认结束活动",
+    confirm: "确认标记为已结束",
+    retry: "核对结束结果",
+    success: "已标记为已结束，请在往期资料页保存草稿并发布后公开。",
+  },
+  "archive-instance": {
+    title: "确认归档本期",
+    confirm: "确认归档本期",
+    retry: "核对期次归档结果",
+    success: "本期已归档，历史发布和报名事实保持不变。",
+  },
+  "archive-session": {
+    title: "确认归档场次",
+    confirm: "确认归档场次",
+    retry: "核对场次归档结果",
+    success: "场次已归档，历史报名和回顾事实保持不变。",
+  },
+};
+
+function lifecycleRecoveryKey({ kind, id }: LifecycleTarget): string {
+  if (kind === "complete") return `xiangwan-admin:activity-completion:${id}:v1`;
+  const target = kind === "archive-session" ? `session:${id}` : "instance";
   return `xiangwan-admin:archive:${target}:${id}:v1`;
 }
 
-function readArchiveRecovery(target: string, id: string): ArchiveRecovery | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(archiveRecoveryKey(target, id));
-    if (!raw) return null;
-    const value: unknown = JSON.parse(raw);
-    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
-    const candidate = value as Record<string, unknown>;
-    if (
-      candidate.version !== 1 ||
-      typeof candidate.operation !== "string" ||
-      !publishOperationPattern.test(candidate.operation) ||
-      typeof candidate.expectedVersion !== "number" ||
-      !Number.isSafeInteger(candidate.expectedVersion) ||
-      candidate.expectedVersion < 1
-    )
-      throw new Error();
-    return candidate as ArchiveRecovery;
-  } catch {
-    try {
-      window.sessionStorage.removeItem(archiveRecoveryKey(target, id));
-    } catch {
-      /* storage may be unavailable */
-    }
-    return null;
-  }
+function readLifecycleRecovery(owner: string, target: LifecycleTarget): LifecycleCheckpoint | null {
+  const raw = readOwnedRecoveryString(owner, lifecycleRecoveryKey(target));
+  if (raw === null) return null;
+  const saved = JSON.parse(raw);
+  const parsed = parseCompletionRecovery(target.kind === "complete" ? saved : {
+    version: saved?.version,
+    operation: saved?.operation,
+    expectedInstanceVersion: saved?.expectedVersion,
+  });
+  if (!parsed) throw new RecoveryOwnershipError();
+  return { operation: parsed.operation, expectedVersion: parsed.expectedInstanceVersion, raw };
 }
 
-function writeArchiveRecovery(
-  target: string,
-  id: string,
-  value: Omit<ArchiveRecovery, "version">,
-): void {
-  if (typeof window === "undefined") return;
+function clearLifecycleRecovery(owner: string, target: LifecycleTarget, checkpoint: LifecycleCheckpoint): boolean {
+  const key = lifecycleRecoveryKey(target);
   try {
-    window.sessionStorage.setItem(
-      archiveRecoveryKey(target, id),
-      JSON.stringify({ version: 1, ...value } satisfies ArchiveRecovery),
-    );
+    if (readOwnedRecoveryString(owner, key) !== checkpoint.raw) return false;
+    clearOwnedRecoveryString(owner, key);
+    return true;
   } catch {
-    /* the mounted page still retains the in-memory operation */
-  }
-}
-
-function clearArchiveRecovery(target: string, id: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(archiveRecoveryKey(target, id));
-  } catch {
-    /* storage may be unavailable */
-  }
-}
-
-// Completion is a state-changing admin command just like publication. Keep
-// its operation key and version fence across a transport timeout so a retry
-// can replay the same server receipt instead of sending a fresh key against
-// an already-completed Instance.
-function completionRecoveryKey(instanceId: string): string {
-  return `xiangwan-admin:activity-completion:${instanceId}:v1`;
-}
-
-function readCompletionRecovery(instanceId: string): CompletionRecovery | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(completionRecoveryKey(instanceId));
-    if (!raw) return null;
-    const value: unknown = JSON.parse(raw);
-    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
-    const parsed = parseCompletionRecovery(value);
-    if (!parsed) throw new Error();
-    return parsed;
-  } catch {
-    try {
-      window.sessionStorage.removeItem(completionRecoveryKey(instanceId));
-    } catch {
-      // Storage may be unavailable in hardened browser modes.
-    }
-    return null;
-  }
-}
-
-function writeCompletionRecovery(
-  instanceId: string,
-  value: Omit<CompletionRecovery, "version">,
-): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(
-      completionRecoveryKey(instanceId),
-      JSON.stringify({ version: 1, ...value } satisfies CompletionRecovery),
-    );
-  } catch {
-    // The mounted page still retains the operation key when storage is unavailable.
-  }
-}
-
-function clearCompletionRecovery(instanceId: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(completionRecoveryKey(instanceId));
-  } catch {
-    // Storage may be unavailable in hardened browser modes.
+    return false;
   }
 }
 
@@ -299,67 +283,24 @@ function publicationRecoveryKey(instanceId: string): string {
   return `xiangwan-admin:activity-publication:${instanceId}:v1`;
 }
 
-function readPublicationRecovery(instanceId: string): PublicationRecovery | null {
-  if (typeof window === "undefined") return null;
+function ownedReadPublicationRecovery(owner: string, instanceId: string): PublicationCheckpoint | null {
   try {
-    const raw = window.sessionStorage.getItem(publicationRecoveryKey(instanceId));
-    if (!raw) return null;
-    const value: unknown = JSON.parse(raw);
-    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
-    const candidate = value as Record<string, unknown>;
-    if (
-      candidate.version !== 1 ||
-      typeof candidate.operation !== "string" ||
-      !publishOperationPattern.test(candidate.operation) ||
-      typeof candidate.expectedInstanceVersion !== "number" ||
-      !Number.isSafeInteger(candidate.expectedInstanceVersion) ||
-      candidate.expectedInstanceVersion < 1
-    ) {
-      throw new Error();
-    }
-    return candidate as PublicationRecovery;
-  } catch {
-    try {
-      window.sessionStorage.removeItem(publicationRecoveryKey(instanceId));
-    } catch {
-      // Storage may be unavailable in hardened browser modes.
-    }
-    return null;
-  }
-}
-
-function writePublicationRecovery(
-  instanceId: string,
-  value: Omit<PublicationRecovery, "version">,
-): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(
-      publicationRecoveryKey(instanceId),
-      JSON.stringify({ version: 1, ...value } satisfies PublicationRecovery),
-    );
-  } catch {
-    // The mounted page still retains the operation evidence when storage is unavailable.
-  }
-}
-
-function clearPublicationRecovery(instanceId: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(publicationRecoveryKey(instanceId));
-  } catch {
-    // Storage may be unavailable in hardened browser modes.
-  }
+    const raw = readOwnedRecoveryString(owner, publicationRecoveryKey(instanceId));
+    if (raw === null) return null;
+    const candidate = parseCompletionRecovery(JSON.parse(raw));
+    if (!candidate) throw new RecoveryOwnershipError();
+    return { ...candidate, raw };
+  } catch (reason) { throw reason instanceof RecoveryOwnershipError ? reason : new RecoveryOwnershipError(); }
 }
 
 function scheduleRecoveryKey(instanceId: string): string {
   return `xiangwan-admin:activity-publication-schedule:${instanceId}:v1`;
 }
 
-function readScheduleRecovery(instanceId: string): ScheduleRecovery | null {
+function ownedReadScheduleRecovery(owner: string, instanceId: string): ScheduleRecovery | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.sessionStorage.getItem(scheduleRecoveryKey(instanceId));
+    const raw = readOwnedRecoveryString(owner, scheduleRecoveryKey(instanceId));
     if (!raw) return null;
     const value: unknown = JSON.parse(raw);
     if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
@@ -376,34 +317,20 @@ function readScheduleRecovery(instanceId: string): ScheduleRecovery | null {
     )
       throw new Error();
     return candidate as ScheduleRecovery;
-  } catch {
-    try {
-      window.sessionStorage.removeItem(scheduleRecoveryKey(instanceId));
-    } catch {
-      /* unavailable */
-    }
-    return null;
-  }
+  } catch (reason) { throw reason instanceof RecoveryOwnershipError ? reason : new RecoveryOwnershipError(); }
 }
 
-function writeScheduleRecovery(instanceId: string, value: Omit<ScheduleRecovery, "version">): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(
-      scheduleRecoveryKey(instanceId),
-      JSON.stringify({ version: 1, ...value } satisfies ScheduleRecovery),
-    );
-  } catch {
-    /* mounted page retains the in-memory operation */
-  }
+function ownedWriteScheduleRecovery(owner: string, instanceId: string, value: Omit<ScheduleRecovery, "version">): void {
+  writeOwnedRecoveryString(owner, scheduleRecoveryKey(instanceId),
+    JSON.stringify({ version: 1, ...value } satisfies ScheduleRecovery));
 }
 
-function clearScheduleRecovery(instanceId: string): void {
-  if (typeof window === "undefined") return;
+function ownedClearScheduleRecovery(owner: string, instanceId: string): boolean {
   try {
-    window.sessionStorage.removeItem(scheduleRecoveryKey(instanceId));
+    clearOwnedRecoveryString(owner, scheduleRecoveryKey(instanceId));
+    return true;
   } catch {
-    /* unavailable */
+    return false;
   }
 }
 
@@ -411,10 +338,10 @@ function scheduleCancellationRecoveryKey(instanceId: string): string {
   return `xiangwan-admin:activity-publication-schedule-cancellation:${instanceId}:v1`;
 }
 
-function readScheduleCancellationRecovery(instanceId: string): ScheduleCancellationRecovery | null {
+function ownedReadScheduleCancellationRecovery(owner: string, instanceId: string): ScheduleCancellationRecovery | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.sessionStorage.getItem(scheduleCancellationRecoveryKey(instanceId));
+    const raw = readOwnedRecoveryString(owner, scheduleCancellationRecoveryKey(instanceId));
     if (!raw) return null;
     const value: unknown = JSON.parse(raw);
     if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
@@ -428,37 +355,23 @@ function readScheduleCancellationRecovery(instanceId: string): ScheduleCancellat
     )
       throw new Error();
     return candidate as ScheduleCancellationRecovery;
-  } catch {
-    try {
-      window.sessionStorage.removeItem(scheduleCancellationRecoveryKey(instanceId));
-    } catch {
-      /* unavailable */
-    }
-    return null;
-  }
+  } catch (reason) { throw reason instanceof RecoveryOwnershipError ? reason : new RecoveryOwnershipError(); }
 }
 
-function writeScheduleCancellationRecovery(
+function ownedWriteScheduleCancellationRecovery(owner: string,
   instanceId: string,
   value: Omit<ScheduleCancellationRecovery, "version">,
 ): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(
-      scheduleCancellationRecoveryKey(instanceId),
-      JSON.stringify({ version: 1, ...value } satisfies ScheduleCancellationRecovery),
-    );
-  } catch {
-    /* mounted page retains the operation */
-  }
+  writeOwnedRecoveryString(owner, scheduleCancellationRecoveryKey(instanceId),
+    JSON.stringify({ version: 1, ...value } satisfies ScheduleCancellationRecovery));
 }
 
-function clearScheduleCancellationRecovery(instanceId: string): void {
-  if (typeof window === "undefined") return;
+function ownedClearScheduleCancellationRecovery(owner: string, instanceId: string): boolean {
   try {
-    window.sessionStorage.removeItem(scheduleCancellationRecoveryKey(instanceId));
+    clearOwnedRecoveryString(owner, scheduleCancellationRecoveryKey(instanceId));
+    return true;
   } catch {
-    /* unavailable */
+    return false;
   }
 }
 
@@ -470,6 +383,7 @@ type CancellationImpact = {
 
 type CancellationRecovery = {
   version: 1;
+  submitted?: boolean;
   stage: "preview" | "final";
   previewOperation: string;
   operation: string;
@@ -479,68 +393,9 @@ type CancellationRecovery = {
   impact?: CancellationImpact;
 };
 
-type SessionEditDraft = {
-  title: string;
-  registrationStartAt: string;
-  registrationEndAt: string;
-  sessionStartAt: string;
-  sessionEndAt: string;
-  capacity: string;
-  groupMinimum: string;
-  lowStockThreshold: string;
-  priceCents: string;
-  deliveryMode: "offline" | "online";
-  area: string;
-  venueName: string;
-  address: string;
-  longitude: string;
-  latitude: string;
-  onlineMode: string;
-  onlineCompliant: boolean;
-  sortOrder: string;
-};
+type SessionEditDraft = SessionBasicDraft;
 
-function sessionDateTimeInput(value?: string): string {
-  if (!value) return "";
-  const instant = new Date(value);
-  if (!Number.isFinite(instant.getTime())) return "";
-  const shanghai = new Date(instant.getTime() + 8 * 60 * 60 * 1000);
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${shanghai.getUTCFullYear()}-${pad(shanghai.getUTCMonth() + 1)}-${pad(shanghai.getUTCDate())}T${pad(shanghai.getUTCHours())}:${pad(shanghai.getUTCMinutes())}`;
-}
-
-function shanghaiDateTimeInput(value?: string): string {
-  if (!value) return "";
-  const instant = new Date(value);
-  if (!Number.isFinite(instant.getTime())) return "";
-  const shanghai = new Date(instant.getTime() + 8 * 60 * 60 * 1000);
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${shanghai.getUTCFullYear()}-${pad(shanghai.getUTCMonth() + 1)}-${pad(shanghai.getUTCDate())}T${pad(shanghai.getUTCHours())}:${pad(shanghai.getUTCMinutes())}`;
-}
-
-function sessionEditDraftFromSession(session: Session): SessionEditDraft {
-  return {
-    title: session.title,
-    registrationStartAt: sessionDateTimeInput(session.registration_start_at),
-    registrationEndAt: sessionDateTimeInput(session.registration_end_at),
-    sessionStartAt: sessionDateTimeInput(session.session_start_at),
-    sessionEndAt: sessionDateTimeInput(session.session_end_at),
-    capacity: session.capacity === undefined ? "" : String(session.capacity),
-    groupMinimum: session.group_minimum === undefined ? "" : String(session.group_minimum),
-    lowStockThreshold:
-      session.low_stock_threshold === undefined ? "" : String(session.low_stock_threshold),
-    priceCents: session.price_cents === undefined ? "" : String(session.price_cents),
-    deliveryMode: session.delivery_mode || "offline",
-    area: session.area || (session.delivery_mode === "online" ? "online" : "heping"),
-    venueName: session.venue_name || "",
-    address: session.address || "",
-    longitude: session.longitude === undefined ? "" : String(session.longitude),
-    latitude: session.latitude === undefined ? "" : String(session.latitude),
-    onlineMode: session.online_participation_mode || "",
-    onlineCompliant: session.online_participation_compliant === true,
-    sortOrder: String(session.sort_order),
-  };
-}
+const sessionEditDraftFromSession = sessionBasicDraft;
 
 function newSessionDraftFromSessions(sessions: Session[]): SessionEditDraft {
   const previous =
@@ -555,7 +410,7 @@ function newSessionDraftFromSessions(sessions: Session[]): SessionEditDraft {
           capacity: "",
           groupMinimum: "",
           lowStockThreshold: "",
-          priceCents: "0",
+          priceYuan: "0.00",
           deliveryMode: "offline" as const,
           area: "heping",
           venueName: "",
@@ -575,451 +430,59 @@ function newSessionDraftFromSessions(sessions: Session[]): SessionEditDraft {
 
 type SessionEditorProps = {
   draft: SessionEditDraft;
+  seriesId: string;
+  sessions: Session[];
   disabled: boolean;
+  locked?: boolean;
   saveLabel: string;
   onChange: (patch: Partial<SessionEditDraft>) => void;
   onCancel: () => void;
   onSave: () => void;
 };
 
-function SessionEditor({
-  draft,
-  disabled,
-  saveLabel,
-  onChange,
-  onCancel,
-  onSave,
-}: SessionEditorProps) {
-  return (
-    <div
-      style={{
-        marginTop: 14,
-        padding: 14,
-        border: "1px solid var(--line)",
-        borderRadius: 8,
-        background: "#fbfcfe",
-      }}
-    >
-      <div className="field-grid">
-        <label className="full">
-          场次名称 <span className="required-mark">*</span>
-          <input
-            value={draft.title}
-            disabled={disabled}
-            maxLength={200}
-            onChange={(event) => onChange({ title: event.target.value })}
-            required={true}
-            aria-required={true}
-          />
-        </label>
-        <label>
-          报名开始 <span className="required-mark">*</span>
-          <input
-            type="datetime-local"
-            value={draft.registrationStartAt}
-            disabled={disabled}
-            onChange={(event) => onChange({ registrationStartAt: event.target.value })}
-            required={true}
-            aria-required={true}
-          />
-        </label>
-        <label>
-          报名截止 <span className="required-mark">*</span>
-          <input
-            type="datetime-local"
-            value={draft.registrationEndAt}
-            disabled={disabled}
-            onChange={(event) => onChange({ registrationEndAt: event.target.value })}
-            required={true}
-            aria-required={true}
-          />
-        </label>
-        <label>
-          活动开始 <span className="required-mark">*</span>
-          <input
-            type="datetime-local"
-            value={draft.sessionStartAt}
-            disabled={disabled}
-            onChange={(event) => onChange({ sessionStartAt: event.target.value })}
-            required={true}
-            aria-required={true}
-          />
-        </label>
-        <label>
-          活动结束 <span className="required-mark">*</span>
-          <input
-            type="datetime-local"
-            value={draft.sessionEndAt}
-            disabled={disabled}
-            onChange={(event) => onChange({ sessionEndAt: event.target.value })}
-            required={true}
-            aria-required={true}
-          />
-        </label>
-        <label>
-          容量 <span className="required-mark">*</span>
-          <input
-            type="number"
-            min={1}
-            value={draft.capacity}
-            disabled={disabled}
-            onChange={(event) => onChange({ capacity: event.target.value })}
-            required={true}
-            aria-required={true}
-          />
-        </label>
-        <label>
-          成团人数 <span className="required-mark">*</span>
-          <input
-            type="number"
-            min={1}
-            value={draft.groupMinimum}
-            disabled={disabled}
-            onChange={(event) => onChange({ groupMinimum: event.target.value })}
-            required={true}
-            aria-required={true}
-          />
-        </label>
-        <label>
-          余量提醒 <span className="required-mark">*</span>
-          <input
-            type="number"
-            min={1}
-            value={draft.lowStockThreshold}
-            disabled={disabled}
-            onChange={(event) => onChange({ lowStockThreshold: event.target.value })}
-            required={true}
-            aria-required={true}
-          />
-        </label>
-        <label>
-          价格（分） <span className="required-mark">*</span>
-          <input
-            type="number"
-            min={0}
-            value={draft.priceCents}
-            disabled={disabled}
-            onChange={(event) => onChange({ priceCents: event.target.value })}
-            required={true}
-            aria-required={true}
-          />
-        </label>
-        <label>
-          参与方式{" "}
-          <span className="required-mark" aria-hidden="true">
-            *
-          </span>{" "}
-          <select
-            value={draft.deliveryMode}
-            disabled={disabled}
-            onChange={(event) => {
-              const deliveryMode = event.target.value as SessionEditDraft["deliveryMode"];
-              onChange({ deliveryMode, area: deliveryMode === "online" ? "online" : draft.area });
-            }}
-            required={true}
-            aria-required={true}
-          >
-            <option value="offline">线下</option>
-            <option value="online">线上</option>
-          </select>
-        </label>
-        <label>
-          排序{" "}
-          <span className="required-mark" aria-hidden="true">
-            *
-          </span>{" "}
-          <input
-            type="number"
-            min={0}
-            value={draft.sortOrder}
-            disabled={disabled}
-            onChange={(event) => onChange({ sortOrder: event.target.value })}
-            required={true}
-            aria-required={true}
-          />
-        </label>
-        {draft.deliveryMode === "offline" ? (
-          <>
-            <label>
-              区域{" "}
-              <span className="required-mark" aria-hidden="true">
-                *
-              </span>{" "}
-              <select
-                value={draft.area}
-                disabled={disabled}
-                onChange={(event) => onChange({ area: event.target.value })}
-                required={true}
-                aria-required={true}
-              >
-                <option value="heping">和平区</option>
-                <option value="hexi">河西区</option>
-                <option value="hebei">河北区</option>
-                <option value="nankai">南开区</option>
-                <option value="hongqiao">红桥区</option>
-                <option value="hedong">河东区</option>
-                <option value="wuqing">武清区</option>
-                <option value="dongli">东丽区</option>
-                <option value="binhai">滨海新区</option>
-              </select>
-            </label>
-            <label>
-              场地名称 <span className="required-mark">*</span>
-              <input
-                value={draft.venueName}
-                disabled={disabled}
-                maxLength={200}
-                onChange={(event) => onChange({ venueName: event.target.value })}
-                required={true}
-                aria-required={true}
-              />
-            </label>
-            <label className="full">
-              完整地址 <span className="required-mark">*</span>
-              <input
-                value={draft.address}
-                disabled={disabled}
-                onChange={(event) => onChange({ address: event.target.value })}
-                required={true}
-                aria-required={true}
-              />
-            </label>
-            <label>
-              经度 <span className="required-mark">*</span>
-              <input
-                type="number"
-                step="any"
-                min={-180}
-                max={180}
-                value={draft.longitude}
-                disabled={disabled}
-                onChange={(event) => onChange({ longitude: event.target.value })}
-                required={true}
-                aria-required={true}
-              />
-            </label>
-            <label>
-              纬度 <span className="required-mark">*</span>
-              <input
-                type="number"
-                step="any"
-                min={-90}
-                max={90}
-                value={draft.latitude}
-                disabled={disabled}
-                onChange={(event) => onChange({ latitude: event.target.value })}
-                required={true}
-                aria-required={true}
-              />
-            </label>
-          </>
-        ) : (
-          <>
-            <label>
-              参与方式说明 <span className="required-mark">*</span>
-              <input
-                value={draft.onlineMode}
-                disabled={disabled}
-                maxLength={80}
-                onChange={(event) => onChange({ onlineMode: event.target.value })}
-                required={true}
-                aria-required={true}
-              />
-            </label>
-            <label className="checkbox-field">
-              <input
-                type="checkbox"
-                checked={draft.onlineCompliant}
-                disabled={disabled}
-                onChange={(event) => onChange({ onlineCompliant: event.target.checked })}
-                required={true}
-                aria-required={true}
-              />{" "}
-              已确认线上参与方式符合发布要求 <span className="required-mark">*</span>
-            </label>
-          </>
-        )}
-      </div>
-      <div className="panel-actions" style={{ marginTop: 12 }}>
-        <button type="button" className="secondary-button" onClick={onCancel} disabled={disabled}>
-          取消
-        </button>
-        <button type="button" className="primary-button" onClick={onSave} disabled={disabled}>
-          {disabled ? "正在保存…" : saveLabel}
-        </button>
-      </div>
+function SessionEditor({ draft, seriesId, sessions, disabled, locked = false, saveLabel, onChange, onCancel, onSave }: SessionEditorProps) {
+  return <div className="activity-session-editor">
+    <div className="field-grid">
+      <label className="full">
+        内部场次名称 <span className="required-mark" aria-hidden="true">*</span>
+        <ActivityEditorInput value={draft.title} disabled={disabled || locked} onChange={(title) => onChange({ title })} required />
+      </label>
     </div>
-  );
+    <ActivitySessionFields draft={draft} onChange={onChange} seriesId={seriesId} sessions={sessions} disabled={disabled || locked} />
+    {!locked && <div className="activity-basic-actions">
+      <Button tag="button" type="button" variant="outline" onClick={onCancel} disabled={disabled}>取消</Button>
+      <Button tag="button" type="button" theme="primary" onClick={onSave} disabled={disabled}>{disabled ? "正在保存…" : saveLabel}</Button>
+    </div>}
+  </div>;
 }
-
-type SessionWritePayload = {
-  title: string;
-  registration_start_at: string;
-  registration_end_at: string;
-  session_start_at: string;
-  session_end_at: string;
-  capacity: number;
-  group_minimum: number;
-  low_stock_threshold: number;
-  price_cents: number;
-  delivery_mode: SessionEditDraft["deliveryMode"];
-  area: string;
-  venue_name: string;
-  address: string;
-  longitude: number | null;
-  latitude: number | null;
-  online_participation_mode: string;
-  online_compliant: boolean;
-  sort_order: number;
-};
-
-function sessionWritePayloadFromDraft(draft: SessionEditDraft): {
-  payload?: SessionWritePayload;
-  error?: string;
-} {
-  const registrationStartAt = shanghaiLocalToISOString(draft.registrationStartAt);
-  const registrationEndAt = shanghaiLocalToISOString(draft.registrationEndAt);
-  const sessionStartAt = shanghaiLocalToISOString(draft.sessionStartAt);
-  const sessionEndAt = shanghaiLocalToISOString(draft.sessionEndAt);
-  const capacity = Number(draft.capacity);
-  const groupMinimum = Number(draft.groupMinimum);
-  const lowStockThreshold = Number(draft.lowStockThreshold);
-  const priceCents = Number(draft.priceCents);
-  const sortOrder = Number(draft.sortOrder);
-  if (
-    !registrationStartAt ||
-    !registrationEndAt ||
-    !sessionStartAt ||
-    !sessionEndAt ||
-    !draft.capacity.trim() ||
-    !draft.groupMinimum.trim() ||
-    !draft.lowStockThreshold.trim() ||
-    !draft.priceCents.trim() ||
-    !draft.sortOrder.trim() ||
-    !Number.isSafeInteger(capacity) ||
-    !Number.isSafeInteger(groupMinimum) ||
-    !Number.isSafeInteger(lowStockThreshold) ||
-    !Number.isSafeInteger(priceCents) ||
-    !Number.isSafeInteger(sortOrder) ||
-    !draft.title.trim()
-  ) {
-    return { error: "请完整填写场次标题、时间、人数、价格和排序。时间按北京时间填写。" };
-  }
-  if (
-    draft.deliveryMode === "offline" &&
-    (!draft.area ||
-      !draft.venueName.trim() ||
-      !draft.address.trim() ||
-      !draft.longitude.trim() ||
-      !draft.latitude.trim() ||
-      !Number.isFinite(Number(draft.longitude)) ||
-      !Number.isFinite(Number(draft.latitude)))
-  ) {
-    return { error: "线下场次需要填写区域、场地、地址和经纬度。" };
-  }
-  if (draft.deliveryMode === "online" && (!draft.onlineMode.trim() || !draft.onlineCompliant)) {
-    return { error: "线上场次需要填写参与方式，并确认符合发布要求。" };
-  }
-  return {
-    payload: {
-      title: draft.title.trim(),
-      registration_start_at: registrationStartAt,
-      registration_end_at: registrationEndAt,
-      session_start_at: sessionStartAt,
-      session_end_at: sessionEndAt,
-      capacity,
-      group_minimum: groupMinimum,
-      low_stock_threshold: lowStockThreshold,
-      price_cents: priceCents,
-      delivery_mode: draft.deliveryMode,
-      area: draft.deliveryMode === "online" ? "online" : draft.area,
-      venue_name: draft.deliveryMode === "offline" ? draft.venueName.trim() : "",
-      address: draft.deliveryMode === "offline" ? draft.address.trim() : "",
-      longitude: draft.deliveryMode === "offline" ? Number(draft.longitude) : null,
-      latitude: draft.deliveryMode === "offline" ? Number(draft.latitude) : null,
-      online_participation_mode: draft.deliveryMode === "online" ? draft.onlineMode.trim() : "",
-      online_compliant: draft.deliveryMode === "online" ? draft.onlineCompliant : false,
-      sort_order: sortOrder,
-    },
-  };
-}
-
-function sessionUpdateRecoveryKey(instanceId: string, sessionId: string): string {
-  return `xiangwan-admin:session-update:${instanceId}:${sessionId}:v1`;
-}
-
-function readSessionUpdateRecovery(instanceId: string, sessionId: string): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(sessionUpdateRecoveryKey(instanceId, sessionId));
-    if (!raw) return null;
-    const value: unknown = JSON.parse(raw);
-    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
-    const candidate = value as Record<string, unknown>;
-    if (
-      candidate.version !== 1 ||
-      typeof candidate.operation !== "string" ||
-      !publishOperationPattern.test(candidate.operation)
-    )
-      throw new Error();
-    return candidate.operation;
-  } catch {
-    try {
-      window.sessionStorage.removeItem(sessionUpdateRecoveryKey(instanceId, sessionId));
-    } catch {
-      /* storage may be unavailable */
-    }
-    return null;
-  }
-}
-
-function writeSessionUpdateRecovery(
-  instanceId: string,
-  sessionId: string,
-  operation: string,
-): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(
-      sessionUpdateRecoveryKey(instanceId, sessionId),
-      JSON.stringify({ version: 1, operation }),
-    );
-  } catch {
-    /* the in-memory key still fences the mounted page */
-  }
-}
-
-function clearSessionUpdateRecovery(instanceId: string, sessionId: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(sessionUpdateRecoveryKey(instanceId, sessionId));
-  } catch {
-    /* storage may be unavailable */
-  }
-}
+const sessionWritePayloadFromDraft = sessionBasicPayload;
 
 function sessionCreateRecoveryKey(instanceId: string): string {
-  return `xiangwan-admin:session-create:${instanceId}:v1`;
+  return `xiangwan-admin:session-create:${instanceId}:v2`;
 }
 
 type SessionCreateRecovery = {
-  version: 1;
   operation: string;
   draft: SessionEditDraft;
+  expectedInstanceVersion: number;
+  body: string;
+  raw: string;
 };
 
-function readSessionCreateRecovery(instanceId: string): SessionCreateRecovery | null {
+function ownedReadSessionCreateRecovery(owner: string, instanceId: string): SessionCreateRecovery | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.sessionStorage.getItem(sessionCreateRecoveryKey(instanceId));
+    const raw = readOwnedRecoveryString(owner, sessionCreateRecoveryKey(instanceId));
     if (!raw) return null;
     const value: unknown = JSON.parse(raw);
     if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
     const candidate = value as Record<string, unknown>;
     if (
-      candidate.version !== 1 ||
+      (candidate.version !== 1 && candidate.version !== 2) ||
       typeof candidate.operation !== "string" ||
       !publishOperationPattern.test(candidate.operation) ||
+      !Number.isSafeInteger(candidate.expectedInstanceVersion) ||
+      Number(candidate.expectedInstanceVersion) < 1 ||
       typeof candidate.draft !== "object" ||
       candidate.draft === null ||
       Array.isArray(candidate.draft)
@@ -1035,7 +498,7 @@ function readSessionCreateRecovery(instanceId: string): SessionCreateRecovery | 
       "capacity",
       "groupMinimum",
       "lowStockThreshold",
-      "priceCents",
+      "priceYuan",
       "area",
       "venueName",
       "address",
@@ -1050,138 +513,107 @@ function readSessionCreateRecovery(instanceId: string): SessionCreateRecovery | 
       typeof draft.onlineCompliant !== "boolean"
     )
       throw new Error();
+    const savedDraft = draft as unknown as SessionEditDraft;
+    const expected = candidate.expectedInstanceVersion as number;
+    let body: string;
+    if (candidate.version === 1) {
+      // Version 1 generated this request from the saved Shanghai-local draft.
+      const { payload } = sessionWritePayloadFromDraft(savedDraft);
+      if (!payload) throw new RecoveryOwnershipError();
+      body = JSON.stringify({ expected_instance_version: expected, ...payload });
+    } else {
+      if (typeof candidate.body !== "string") throw new RecoveryOwnershipError();
+      const request = JSON.parse(candidate.body);
+      if (request?.expected_instance_version !== expected || request?.title !== savedDraft.title.trim() ||
+        request?.sort_order !== Number(savedDraft.sortOrder)) {
+        throw new RecoveryOwnershipError();
+      }
+      body = candidate.body;
+    }
     return {
-      version: 1,
       operation: candidate.operation,
-      draft: draft as unknown as SessionEditDraft,
+      draft: savedDraft,
+      expectedInstanceVersion: expected,
+      body,
+      raw,
     };
-  } catch {
-    try {
-      window.sessionStorage.removeItem(sessionCreateRecoveryKey(instanceId));
-    } catch {
-      /* storage may be unavailable */
+  } catch (reason) { throw reason instanceof RecoveryOwnershipError ? reason : new RecoveryOwnershipError(); }
+}
+
+type ReviewTarget = { sessionId?: string; title: string };
+type ReviewCheckpoint = ReviewResourceRecovery & { raw: string };
+type PendingReview = ReviewTarget & { checkpoint: ReviewCheckpoint | null };
+type ReviewConfirmation = ReviewTarget & { checkpoint: ReviewCheckpoint };
+type ReviewReceipt = {
+  relation_id: string;
+  publication_id: string;
+  content_id: string;
+  tenant_id: string;
+  instance_id: string;
+  session_id?: string;
+  title: string;
+  published_at: string;
+};
+
+function reviewRecoveryKey(instanceId: string, sessionId?: string): string {
+  // Keep the existing Session slot so older key-only records remain discoverable.
+  return sessionId ? `xiangwan-admin:session-review:${instanceId}:${sessionId}:v1`
+    : `xiangwan-admin:activity-review:${instanceId}:v2`;
+}
+
+function ownedReadReviewRecovery(owner: string, instanceId: string, target: ReviewTarget): PendingReview | null {
+  try {
+    const raw = readOwnedRecoveryString(owner, reviewRecoveryKey(instanceId, target.sessionId));
+    if (raw === null) return null;
+    const value = JSON.parse(raw);
+    if (target.sessionId && value?.version === 1 &&
+      typeof value.operation === "string" && publishOperationPattern.test(value.operation)) {
+      return { ...target, checkpoint: null };
     }
-    return null;
-  }
+    const checkpoint = parseReviewResourceRecovery(value, target.sessionId);
+    if (!checkpoint) throw new RecoveryOwnershipError();
+    return { ...target, checkpoint: { ...checkpoint, raw } };
+  } catch (reason) { throw reason instanceof RecoveryOwnershipError ? reason : new RecoveryOwnershipError(); }
 }
 
-function writeSessionCreateRecovery(
-  instanceId: string,
-  value: Omit<SessionCreateRecovery, "version">,
-): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(
-      sessionCreateRecoveryKey(instanceId),
-      JSON.stringify({ version: 1, ...value } satisfies SessionCreateRecovery),
-    );
-  } catch {
-    /* the mounted page still retains the in-memory key */
-  }
-}
+function ReviewRequestSnapshot({ body }: { body: string }) {
+  // The recovery parser already validates the request. Only the display reads
+  // the parsed values; replay continues to use the original body string.
+  const request = JSON.parse(body) as Record<string, unknown>;
+  const text = (value: unknown) => typeof value === "string" ? value : "";
+  const object = (value: unknown) =>
+    value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const linkCard = (value: unknown) => {
+    const card = object(value);
+    return [text(card.title), text(card.subtitle), text(card.url),
+      typeof card.enabled === "boolean" ? (card.enabled ? "前台展示" : "隐藏") : "",
+    ].filter(Boolean).join(" · ");
+  };
+  const count = (value: unknown, unit: string) =>
+    Array.isArray(value) && value.length > 0 ? `${value.length} ${unit}` : "";
+  const channel = object(request.video_channel);
+  const items = [
+    { label: "原回顾标题", content: text(request.title) },
+    { label: "描述", content: text(request.description) },
+    { label: "视频号链接", content: text(request.video_url) },
+    { label: "视频号 ID", content: text(channel.finder_user_name) },
+    { label: "视频 ID", content: text(channel.feed_id) },
+    { label: "活动照片", content: count(request.photos, "张") },
+    { label: "原始文件", content: count(request.files, "份") },
+    { label: "录音梳理", content: linkCard(request.recording) },
+    { label: "活动资料", content: linkCard(request.materials) },
+  ].filter(({ content }) => content !== "");
 
-function clearSessionCreateRecovery(instanceId: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(sessionCreateRecoveryKey(instanceId));
-  } catch {
-    /* storage may be unavailable */
-  }
-}
-
-function reviewRecoveryKey(instanceId: string): string {
-  return `xiangwan-admin:activity-review:${instanceId}:v2`;
-}
-
-function readReviewRecovery(instanceId: string): ReviewResourceRecovery | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const raw = window.sessionStorage.getItem(reviewRecoveryKey(instanceId));
-    if (!raw) return null;
-    const recovery = parseReviewResourceRecovery(JSON.parse(raw));
-    if (!recovery) throw new Error();
-    return recovery;
-  } catch {
-    try {
-      window.sessionStorage.removeItem(reviewRecoveryKey(instanceId));
-    } catch {
-      /* hardened browser storage */
-    }
-    return null;
-  }
-}
-
-function writeReviewRecovery(instanceId: string, recovery: ReviewResourceRecovery): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(reviewRecoveryKey(instanceId), JSON.stringify(recovery));
-  } catch {
-    /* page keeps the in-memory request */
-  }
-}
-
-function clearReviewRecovery(instanceId: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(reviewRecoveryKey(instanceId));
-  } catch {
-    /* storage may be unavailable */
-  }
-}
-
-function sessionReviewRecoveryKey(instanceId: string, sessionId: string): string {
-  return "xiangwan-admin:session-review:" + instanceId + ":" + sessionId + ":v1";
-}
-
-function readSessionReviewRecovery(instanceId: string, sessionId: string): string | null {
-  if (typeof window === "undefined") return null;
-  const key = sessionReviewRecoveryKey(instanceId, sessionId);
-  try {
-    const raw = window.sessionStorage.getItem(key);
-    if (!raw) return null;
-    const value: unknown = JSON.parse(raw);
-    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
-    const candidate = value as Record<string, unknown>;
-    if (
-      candidate.version !== 1 ||
-      typeof candidate.operation !== "string" ||
-      !publishOperationPattern.test(candidate.operation)
-    )
-      throw new Error();
-    return candidate.operation;
-  } catch {
-    try {
-      window.sessionStorage.removeItem(key);
-    } catch {
-      /* hardened browser storage */
-    }
-    return null;
-  }
-}
-
-function writeSessionReviewRecovery(
-  instanceId: string,
-  sessionId: string,
-  operation: string,
-): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(
-      sessionReviewRecoveryKey(instanceId, sessionId),
-      JSON.stringify({ version: 1, operation }),
-    );
-  } catch {
-    /* page keeps the in-memory key */
-  }
-}
-
-function clearSessionReviewRecovery(instanceId: string, sessionId: string): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.removeItem(sessionReviewRecoveryKey(instanceId, sessionId));
-  } catch {
-    /* storage may be unavailable */
-  }
+  return (
+    <Descriptions
+      className="activity-review-request"
+      size="small"
+      column={1}
+      tableLayout="fixed"
+      contentStyle={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+      items={items}
+    />
+  );
 }
 
 const cancellationRecoveryUUIDPattern =
@@ -1191,16 +623,17 @@ function cancellationRecoveryKey(instanceId: string): string {
   return `xiangwan-admin:activity-cancellation:${instanceId}:v1`;
 }
 
-function readCancellationRecovery(instanceId: string): CancellationRecovery | null {
+function ownedReadCancellationRecovery(owner: string, instanceId: string): CancellationRecovery | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.sessionStorage.getItem(cancellationRecoveryKey(instanceId));
+    const raw = readOwnedRecoveryString(owner, cancellationRecoveryKey(instanceId));
     if (!raw) return null;
     const value: unknown = JSON.parse(raw);
     if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error();
     const candidate = value as Record<string, unknown>;
     if (
       candidate.version !== 1 ||
+      (candidate.submitted !== undefined && typeof candidate.submitted !== "boolean") ||
       (candidate.stage !== "preview" && candidate.stage !== "final") ||
       typeof candidate.previewOperation !== "string" ||
       !publishOperationPattern.test(candidate.previewOperation) ||
@@ -1263,6 +696,7 @@ function readCancellationRecovery(instanceId: string): CancellationRecovery | nu
     return {
       version: 1,
       stage: candidate.stage,
+      submitted: candidate.submitted === undefined ? candidate.stage === "final" : candidate.submitted,
       previewOperation: candidate.previewOperation,
       operation: candidate.operation,
       reason: candidate.reason,
@@ -1270,35 +704,28 @@ function readCancellationRecovery(instanceId: string): CancellationRecovery | nu
       expectedInstanceVersion: candidate.expectedInstanceVersion as number | undefined,
       impact,
     };
-  } catch {
-    try {
-      window.sessionStorage.removeItem(cancellationRecoveryKey(instanceId));
-    } catch {
-      // Storage may be unavailable in hardened browser modes.
-    }
-    return null;
-  }
+  } catch (reason) { throw reason instanceof RecoveryOwnershipError ? reason : new RecoveryOwnershipError(); }
 }
 
-function writeCancellationRecovery(
+function ownedWriteCancellationRecovery(owner: string,
   instanceId: string,
   value: Omit<CancellationRecovery, "version">,
 ): void {
   if (typeof window === "undefined") return;
   try {
-    window.sessionStorage.setItem(
+    writeOwnedRecoveryString(owner,
       cancellationRecoveryKey(instanceId),
       JSON.stringify({ version: 1, ...value } satisfies CancellationRecovery),
     );
   } catch {
-    // The mounted page still retains the operation evidence when storage is unavailable.
+    throw new Error("浏览器无法保存下架核对记录，请恢复会话存储后重试；本次未提交下架。");
   }
 }
 
-function clearCancellationRecovery(instanceId: string): void {
+function ownedClearCancellationRecovery(owner: string, instanceId: string): void {
   if (typeof window === "undefined") return;
   try {
-    window.sessionStorage.removeItem(cancellationRecoveryKey(instanceId));
+    clearOwnedRecoveryString(owner, cancellationRecoveryKey(instanceId));
   } catch {
     // Storage may be unavailable in hardened browser modes.
   }
@@ -1306,36 +733,34 @@ function clearCancellationRecovery(instanceId: string): void {
 
 export default function ActivityDetailPage() {
   const params = useParams<{ instanceId: string }>();
+  const operationGuard = useOwnedRecovery(`xiangwan-admin:activity-operation-scope:v1:${params.instanceId}`);
+  const api = operationGuard.request;
+  const operationRecovery = useMemo(() => ({
+    readPublicationRecovery: bindRecoveryOwner(operationGuard.owner, ownedReadPublicationRecovery),
+    readScheduleRecovery: bindRecoveryOwner(operationGuard.owner, ownedReadScheduleRecovery),
+    writeScheduleRecovery: bindRecoveryOwner(operationGuard.owner, ownedWriteScheduleRecovery),
+    clearScheduleRecovery: bindRecoveryOwner(operationGuard.owner, ownedClearScheduleRecovery),
+    readScheduleCancellationRecovery: bindRecoveryOwner(operationGuard.owner, ownedReadScheduleCancellationRecovery),
+    writeScheduleCancellationRecovery: bindRecoveryOwner(operationGuard.owner, ownedWriteScheduleCancellationRecovery),
+    clearScheduleCancellationRecovery: bindRecoveryOwner(operationGuard.owner, ownedClearScheduleCancellationRecovery),
+    readSessionCreateRecovery: bindRecoveryOwner(operationGuard.owner, ownedReadSessionCreateRecovery),
+    readReviewRecovery: bindRecoveryOwner(operationGuard.owner, ownedReadReviewRecovery),
+    readCancellationRecovery: bindRecoveryOwner(operationGuard.owner, ownedReadCancellationRecovery),
+    writeCancellationRecovery: bindRecoveryOwner(operationGuard.owner, ownedWriteCancellationRecovery),
+    clearCancellationRecovery: bindRecoveryOwner(operationGuard.owner, ownedClearCancellationRecovery),
+  }), [operationGuard.owner]);
   const [detail, setDetail] = useState<InstanceDetail | null>(null);
+  const [previousPreview,setPreviousPreview]=useState<ReviewCandidate|null>(null);
+  const [basicPreview, setBasicPreview] = useState<ActivityPreviewData | null>(null);
   const [reviewStatus, setReviewStatus] = useState<InstanceReviewStatus | null>(null);
   const [reviewStatusLoading, setReviewStatusLoading] = useState(true);
   const [reviewStatusError, setReviewStatusError] = useState("");
   const [copiedReviewPath, setCopiedReviewPath] = useState("");
-  const [reviewTitle, setReviewTitle] = useState("本期视频回顾");
-  const [reviewDescription, setReviewDescription] = useState("");
-  const [reviewVideoURL, setReviewVideoURL] = useState("");
-  const [reviewFinderUserName, setReviewFinderUserName] = useState("");
-  const [reviewFeedID, setReviewFeedID] = useState("");
-  const [reviewPhotoRows, setReviewPhotoRows] = useState<ReviewPhotoDraft[]>([]);
-  const [reviewFiles, setReviewFiles] = useState<ReviewMediaSelection[]>([]);
-  const [uploadingReviewFile, setUploadingReviewFile] = useState(false);
-  const [hashingReviewFile, setHashingReviewFile] = useState(false);
-  const [pendingReviewFileReady, setPendingReviewFileReady] = useState(false);
-  const [reviewSubmitPending, setReviewSubmitPending] = useState(false);
-  const [reviewRecording, setReviewRecording] = useState({
-    added: false,
-    enabled: false,
-    title: "录音梳理",
-    subtitle: "",
-    url: "",
-  });
-  const [reviewMaterials, setReviewMaterials] = useState({
-    added: false,
-    enabled: false,
-    title: "活动资料",
-    subtitle: "",
-    url: "",
-  });
+  const [pendingReviews, setPendingReviews] = useState<PendingReview[]>([]);
+  const pendingInstanceReview = pendingReviews.find(({ sessionId }) => !sessionId);
+  const [reviewConfirmation, setReviewConfirmation] = useState<ReviewConfirmation | null>(null);
+  const [reviewRecoveryError, setReviewRecoveryError] = useState("");
+  const reviewInFlight = useRef(false);
   const [savingReview, setSavingReview] = useState(false);
   const [sessionReviewDrafts, setSessionReviewDrafts] = useState<
     Record<
@@ -1352,51 +777,69 @@ export default function ActivityDetailPage() {
   const [creatingSession, setCreatingSession] = useState(false);
   const [sessionEditDraft, setSessionEditDraft] = useState<SessionEditDraft | null>(null);
   const [savingSession, setSavingSession] = useState(false);
+  const [sessionCreateRecovery, setSessionCreateRecovery] = useState<SessionCreateRecovery | null>(null);
+  const [sessionCreateConfirm, setSessionCreateConfirm] = useState<SessionCreateRecovery | null>(null);
+  const [sessionCreateError, setSessionCreateError] = useState("");
+  const sessionCreateInFlight = useRef(false);
   const [loading, setLoading] = useState(true);
   const [publishing, setPublishing] = useState(false);
+  const [publicationRecovery, setPublicationRecovery] = useState<PublicationCheckpoint | null>(null);
+  const publicationPending = Boolean(publicationRecovery);
+  const publicationInFlight = useRef(false);
+  useEditorLeaveGuard({ dirty: false, pending: publicationPending, busy: publishing });
+  const urlMode = useSearchParams().get("mode");
+  const view = urlMode === "manage" || urlMode === "preview" ? urlMode : "edit";
+  const [publishConfirm, setPublishConfirm] = useState(false);
+  const [publishFeedback, setPublishFeedback] = useState("");
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    if (query.get("intent") === "publish") {
+      setPublishConfirm(true);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("intent");
+      window.history.replaceState(null, "", url.pathname + url.search);
+    }
+  }, [params.instanceId]);
   const [scheduledAtLocal, setScheduledAtLocal] = useState("");
-  const [scheduling, setScheduling] = useState(false);
-  const [scheduleRetryPending, setScheduleRetryPending] = useState(false);
+  const [scheduleBusy, setScheduleBusy] = useState(false);
+  const [scheduleRecovery, setScheduleRecovery] = useState<ScheduleRecovery | null>(null);
+  const [scheduleCancellationRecovery, setScheduleCancellationRecovery] = useState<ScheduleCancellationRecovery | null>(null);
+  const [scheduleConfirmation, setScheduleConfirmation] = useState<ScheduleConfirmation | null>(null);
+  const scheduleInFlight = useRef(false);
+  useEditorLeaveGuard({ dirty: false, pending: Boolean(scheduleRecovery || scheduleCancellationRecovery), busy: scheduleBusy });
   const [scheduledPublications, setScheduledPublications] = useState<ScheduledPublicationRecord[]>(
     [],
   );
-  const [cancellingSchedule, setCancellingSchedule] = useState(false);
-  const [completing, setCompleting] = useState(false);
+  const [lifecycleBusy, setLifecycleBusy] = useState<LifecycleTarget | null>(null);
+  const [pendingLifecycles, setPendingLifecycles] = useState<PendingLifecycle[]>([]);
+  const [lifecycleConfirmation, setLifecycleConfirmation] = useState<LifecycleConfirmation | null>(null);
+  const [lifecycleError, setLifecycleError] = useState("");
+  const lifecycleInFlight = useRef(false);
+  const completing = lifecycleBusy?.kind === "complete";
+  const archivingTarget = lifecycleBusy?.kind === "archive-session" ? lifecycleBusy.id
+    : lifecycleBusy?.kind === "archive-instance" ? "instance" : "";
+  useEditorLeaveGuard({ dirty: false, pending: pendingLifecycles.length > 0, busy: !!lifecycleBusy });
   const [cancelling, setCancelling] = useState(false);
-  const [archivingTarget, setArchivingTarget] = useState("");
+  const [cancellationPending, setCancellationPending] = useState(false);
+  useEditorLeaveGuard({ dirty: false, pending: cancellationPending, busy: cancelling });
   const [lifecycleNowMs, setLifecycleNowMs] = useState(() => Date.now());
   const [message, setMessage] = useState("");
   const [violations, setViolations] = useState<string[]>([]);
+  const[editingQuestionnaire,setEditingQuestionnaire]=useState(false);
+  const [editingPrevious,setEditingPrevious]=useState(false);
+  const editingReferences=editingQuestionnaire||editingPrevious;
   const [editingContent, setEditingContent] = useState(false);
-  const [editCoverUrl, setEditCoverUrl] = useState("");
+  const [editingGroup, setEditingGroup] = useState(false);
+  const [editingLeaders,setEditingLeaders]=useState(false);
+  const [leaderPreview,setLeaderPreview]=useState<InstanceLeader[]>([]);
   const [editBlocks, setEditBlocks] = useState<InstanceDetailBlock[]>([]);
   const [savingContent, setSavingContent] = useState(false);
-  const [uploadingEditCover, setUploadingEditCover] = useState(false);
-  const editCoverFileInput = useRef<HTMLInputElement | null>(null);
-  const publishOperation = useRef<string | null>(null);
-  const publishExpectedInstanceVersion = useRef<number | null>(null);
-  const scheduleOperation = useRef<string | null>(null);
-  const scheduleExpectedInstanceVersion = useRef<number | null>(null);
-  const scheduleAt = useRef<string | null>(null);
-  const scheduleCancellationOperation = useRef<string | null>(null);
-  const scheduleCancellationID = useRef<string | null>(null);
-  const completionOperation = useRef<string | null>(null);
-  const completionExpectedInstanceVersion = useRef<number | null>(null);
-  const instanceArchiveOperation = useRef<string | null>(null);
-  const sessionArchiveOperations = useRef<Record<string, string>>({});
   const cancellationPreviewOperation = useRef<string | null>(null);
   const cancellationOperation = useRef<string | null>(null);
-  const reviewOperation = useRef<string | null>(null);
-  const reviewRecovery = useRef<ReviewResourceRecovery | null>(null);
-  const reviewFileInput = useRef<HTMLInputElement | null>(null);
-  const pendingReviewFile = useRef<PendingReviewMediaUpload | null>(null);
-  const reviewPhotoSequence = useRef(0);
-  const sessionReviewOperations = useRef<Record<string, string>>({});
-  const sessionUpdateOperations = useRef<Record<string, string>>({});
-  const sessionCreateOperation = useRef<string | null>(null);
   const loadRequest = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
+    if (!operationGuard.ready) return;
     loadRequest.current?.abort();
     const request = new AbortController();
     loadRequest.current = request;
@@ -1406,31 +849,18 @@ export default function ActivityDetailPage() {
     setReviewStatus(null);
     setCopiedReviewPath("");
     try {
-      const pending = readPublicationRecovery(params.instanceId);
-      const pendingCompletion = readCompletionRecovery(params.instanceId);
-      const pendingCancellation = readCancellationRecovery(params.instanceId);
-      const pendingInstanceArchive = readArchiveRecovery("instance", params.instanceId);
-      publishOperation.current = pending?.operation || null;
-      publishExpectedInstanceVersion.current = pending?.expectedInstanceVersion || null;
-      const pendingSchedule = readScheduleRecovery(params.instanceId);
-      const pendingScheduleCancellation = readScheduleCancellationRecovery(params.instanceId);
-      scheduleOperation.current = pendingSchedule?.operation || null;
-      scheduleExpectedInstanceVersion.current = pendingSchedule?.expectedInstanceVersion || null;
-      scheduleAt.current = pendingSchedule?.scheduledAt || null;
-      setScheduleRetryPending(Boolean(pendingSchedule));
-      scheduleCancellationOperation.current = pendingScheduleCancellation?.operation || null;
-      scheduleCancellationID.current = pendingScheduleCancellation?.scheduleID || null;
-      completionOperation.current = pendingCompletion?.operation || null;
-      completionExpectedInstanceVersion.current =
-        pendingCompletion?.expectedInstanceVersion || null;
-      instanceArchiveOperation.current = pendingInstanceArchive?.operation || null;
+      const pending = operationRecovery.readPublicationRecovery(params.instanceId);
+      const pendingCancellation = operationRecovery.readCancellationRecovery(params.instanceId);
+      setCancellationPending(Boolean(pendingCancellation));
+      setPublicationRecovery(pending);
+      const pendingSchedule = operationRecovery.readScheduleRecovery(params.instanceId);
+      const pendingScheduleCancellation = operationRecovery.readScheduleCancellationRecovery(params.instanceId);
+      setScheduleRecovery(pendingSchedule);
+      setScheduleCancellationRecovery(pendingScheduleCancellation);
       cancellationPreviewOperation.current = pendingCancellation?.previewOperation || null;
       cancellationOperation.current = pendingCancellation?.operation || null;
-      reviewRecovery.current = readReviewRecovery(params.instanceId);
-      reviewOperation.current = reviewRecovery.current?.operation || null;
-      setReviewSubmitPending(Boolean(reviewOperation.current));
-      const pendingSessionCreate = readSessionCreateRecovery(params.instanceId);
-      sessionCreateOperation.current = pendingSessionCreate?.operation || null;
+      const pendingSessionCreate = operationRecovery.readSessionCreateRecovery(params.instanceId);
+      setSessionCreateRecovery(pendingSessionCreate);
       const [detailResult, reviewResult, scheduleResult] = await Promise.allSettled([
         api<InstanceDetail>(`/instances/${params.instanceId}`, { signal: request.signal }),
         api<InstanceReviewStatus>(`/instances/${params.instanceId}/review-status`, {
@@ -1444,82 +874,50 @@ export default function ActivityDetailPage() {
       if (request.signal.aborted) return;
       if (detailResult.status === "rejected") throw detailResult.reason;
       const value = detailResult.value;
+      if (value.instance.id !== params.instanceId) throw new Error("活动详情已变化，请重新读取后核对。");
+      const reviewTargets: ReviewTarget[] = [
+        { title: value.instance.title },
+        ...value.sessions.map(({ id, title }) => ({ sessionId: id, title })),
+      ];
+      setPendingReviews(reviewTargets.flatMap((target) => {
+        const pending = operationRecovery.readReviewRecovery(params.instanceId, target);
+        return pending ? [pending] : [];
+      }));
+      const targets: LifecycleTarget[] = [
+        { kind: "complete", id: value.instance.id, title: value.instance.title },
+        { kind: "archive-instance", id: value.instance.id, title: value.instance.title },
+        ...value.sessions.map<LifecycleTarget>(({ id, title }) => ({ kind: "archive-session", id, title })),
+      ];
+      setPendingLifecycles(targets.flatMap((target) => {
+        const checkpoint = readLifecycleRecovery(operationGuard.owner, target);
+        return checkpoint ? [{ target, checkpoint }] : [];
+      }));
       setDetail(value);
       setScheduledPublications(
         scheduleResult.status === "fulfilled" ? scheduleResult.value.items || [] : [],
       );
       setScheduledAtLocal(
-        scheduleAt.current
-          ? shanghaiDateTimeInput(scheduleAt.current)
-          : shanghaiDateTimeInput(value.instance.scheduled_at),
+        pendingSchedule
+          ? sessionLocalTime(pendingSchedule.scheduledAt)
+          : sessionLocalTime(value.instance.scheduled_at),
       );
       setLifecycleNowMs(Date.now());
-      if (pendingInstanceArchive && value.instance.status === "archived") {
-        clearArchiveRecovery("instance", params.instanceId);
-        instanceArchiveOperation.current = null;
-        setMessage("本期已归档，历史发布和报名事实保持不变。");
-      }
-      let recoveredSessionArchive = false;
-      let pendingSessionArchiveExists = false;
-      for (const session of value.sessions) {
-        const target = "session:" + session.id;
-        const pendingSessionArchive = readArchiveRecovery(target, session.id);
-        if (pendingSessionArchive && session.status === "archived") {
-          clearArchiveRecovery(target, session.id);
-          delete sessionArchiveOperations.current[session.id];
-          recoveredSessionArchive = true;
-          setMessage("场次已归档，历史报名和回顾事实保持不变。");
-        } else if (pendingSessionArchive && session.status === "ended") {
-          pendingSessionArchiveExists = true;
-          sessionArchiveOperations.current[session.id] = pendingSessionArchive.operation;
-        } else if (pendingSessionArchive) {
-          clearArchiveRecovery(target, session.id);
-          delete sessionArchiveOperations.current[session.id];
-        }
-      }
       if (pendingSessionCreate && value.instance.status === "draft") {
         setCreatingSession(true);
         setEditingSessionId("");
         setSessionEditDraft(pendingSessionCreate.draft);
-      } else if (pendingSessionCreate) {
-        clearSessionCreateRecovery(params.instanceId);
-        sessionCreateOperation.current = null;
       }
       if (pendingCancellation && value.instance.status === "cancelled") {
-        clearCancellationRecovery(params.instanceId);
-        cancellationPreviewOperation.current = null;
-        cancellationOperation.current = null;
-        setMessage("活动已下架，报名、名额与退款事实已按下架操作收口。");
-      } else if (pendingCompletion && ["completed", "archived"].includes(value.instance.status)) {
-        // A completion request may have committed before the browser lost its
-        // response. The authoritative status closes the recovery record.
-        clearCompletionRecovery(params.instanceId);
-        completionOperation.current = null;
-        completionExpectedInstanceVersion.current = null;
-        setMessage("已标记为已结束，小程序「往期活动」即将可见。");
-      } else if (pendingCompletion && value.instance.status !== "published") {
-        // A different terminal transition (for example cancellation) won the
-        // lifecycle race; this completion receipt can no longer be replayed.
-        clearCompletionRecovery(params.instanceId);
-        completionOperation.current = null;
-        completionExpectedInstanceVersion.current = null;
-        setMessage("");
-      } else if (
-        (!pendingInstanceArchive || value.instance.status !== "archived") &&
-        !recoveredSessionArchive
-      ) {
+        // The lifecycle alone cannot prove which request cancelled it or
+        // settle this operation's financial receipt. Replay the original key.
+        setMessage("活动当前已下架，请核对原请求的报名、退款与优惠券处理回执。");
+      } else {
         setMessage(
           pending
             ? "上次发布尚未确认完成，再次发布时系统会自动接续处理。"
-            : pendingCompletion
-              ? "上次结束请求尚未确认完成，再次点击「标记为已结束」会接续同一操作。"
-              : pendingCancellation
-                ? "上次下架请求尚未确认完成，再次点击「下架活动」会接续同一操作。"
-                : pendingInstanceArchive
-                  ? "上次归档尚未确认完成，再次点击「归档本期」会接续同一操作。"
-                  : pendingSessionArchiveExists
-                    ? "上次场次归档尚未确认完成，再次点击「归档场次」会接续同一操作。"
-                    : "",
+            : pendingCancellation
+              ? "上次下架请求尚未确认完成，点击「核对下架结果」会接续同一操作。"
+              : "",
         );
       }
       if (reviewResult.status === "fulfilled") {
@@ -1527,8 +925,12 @@ export default function ActivityDetailPage() {
       } else {
         setReviewStatusError(displayError(reviewResult.reason));
       }
+      return value;
     } catch (reason) {
-      if (!request.signal.aborted) setMessage(displayError(reason));
+      if (!request.signal.aborted) {
+        if (reason instanceof RecoveryOwnershipError) setDetail(null);
+        setMessage(displayError(reason));
+      }
     } finally {
       if (loadRequest.current === request) {
         loadRequest.current = null;
@@ -1536,7 +938,7 @@ export default function ActivityDetailPage() {
         setReviewStatusLoading(false);
       }
     }
-  }, [params.instanceId]);
+  }, [params.instanceId, operationGuard.ready, operationGuard.owner, api, operationRecovery]);
 
   useEffect(() => {
     void load();
@@ -1552,24 +954,6 @@ export default function ActivityDetailPage() {
     return () => window.clearTimeout(timer);
   }, [detail, lifecycleNowMs]);
 
-  function beginSessionEdit(session: Session) {
-    if (
-      savingSession ||
-      creatingSession ||
-      session.status !== "draft" ||
-      detail?.instance.status !== "draft"
-    )
-      return;
-    sessionUpdateOperations.current[session.id] =
-      readSessionUpdateRecovery(detail.instance.id, session.id) ||
-      sessionUpdateOperations.current[session.id] ||
-      "";
-    setEditingSessionId(session.id);
-    setCreatingSession(false);
-    setSessionEditDraft(sessionEditDraftFromSession(session));
-    setMessage("");
-  }
-
   function beginSessionCreate() {
     if (
       savingSession ||
@@ -1579,125 +963,84 @@ export default function ActivityDetailPage() {
       detail.instance.status !== "draft"
     )
       return;
-    const pending = readSessionCreateRecovery(detail.instance.id);
-    sessionCreateOperation.current = pending?.operation || sessionCreateOperation.current || "";
+    if (sessionCreateRecovery) return;
     setEditingSessionId("");
     setCreatingSession(true);
-    setSessionEditDraft(pending?.draft || newSessionDraftFromSessions(detail.sessions));
+    setSessionEditDraft(newSessionDraftFromSessions(detail.sessions));
     setMessage("");
   }
 
   function cancelSessionEdit() {
-    if (savingSession) return;
+    if (savingSession || sessionCreateRecovery) return;
     setEditingSessionId("");
     setCreatingSession(false);
     setSessionEditDraft(null);
   }
 
   function patchSessionEdit(patch: Partial<SessionEditDraft>) {
-    if (creatingSession && detail && sessionCreateOperation.current) {
-      // A changed payload cannot safely reuse the receipt for an earlier
-      // command. Keep the draft, but start a fresh operation on the next save.
-      clearSessionCreateRecovery(detail.instance.id);
-      sessionCreateOperation.current = null;
-    }
+    if (sessionCreateRecovery) return;
     setSessionEditDraft((current) => (current ? { ...current, ...patch } : current));
   }
 
-  async function saveSessionEdit() {
-    if (!detail || !editingSessionId || !sessionEditDraft || savingSession) return;
-    const draft = sessionEditDraft;
-    const validated = sessionWritePayloadFromDraft(draft);
-    if (validated.error || !validated.payload) {
-      setMessage(validated.error || "请检查场次设置。");
-      return;
-    }
-    const session = detail.sessions.find((item) => item.id === editingSessionId);
-    if (!session) {
-      setMessage("场次不存在，请刷新后重试。");
-      return;
-    }
-    setSavingSession(true);
-    setMessage("");
-    const operation =
-      sessionUpdateOperations.current[editingSessionId] ||
-      readSessionUpdateRecovery(detail.instance.id, editingSessionId) ||
-      operationKey();
-    sessionUpdateOperations.current[editingSessionId] = operation;
-    writeSessionUpdateRecovery(detail.instance.id, editingSessionId, operation);
-    try {
-      await api<Session>(`/instances/${detail.instance.id}/sessions/${editingSessionId}`, {
-        method: "PATCH",
-        headers: operationHeaders(operation),
-        body: JSON.stringify({
-          expected_instance_version: detail.instance.version,
-          expected_session_version: session.version,
-          ...validated.payload,
-        }),
-      });
-      delete sessionUpdateOperations.current[editingSessionId];
-      clearSessionUpdateRecovery(detail.instance.id, editingSessionId);
-      setEditingSessionId("");
-      setSessionEditDraft(null);
-      await load();
-      setMessage("场次已保存。父级活动版本已同步更新，发布前可继续校对。");
-    } catch (reason) {
-      if (definitiveFailure(reason)) {
-        delete sessionUpdateOperations.current[editingSessionId];
-        clearSessionUpdateRecovery(detail.instance.id, editingSessionId);
-        setMessage(displayError(reason));
-      } else {
-        setMessage(`${displayError(reason)}；结果未知，再次保存会沿用同一操作键。`);
-      }
-    } finally {
-      setSavingSession(false);
-    }
-  }
-
-  async function saveNewSession() {
-    if (
-      !detail ||
-      !creatingSession ||
-      !sessionEditDraft ||
-      savingSession ||
-      detail.instance.status !== "draft"
-    )
-      return;
+  function saveNewSession() {
+    if (!detail || !creatingSession || !sessionEditDraft || sessionCreateRecovery || detail.instance.status !== "draft") return;
     const validated = sessionWritePayloadFromDraft(sessionEditDraft);
     if (validated.error || !validated.payload) {
       setMessage(validated.error || "请检查场次设置。");
       return;
     }
+    const operation = operationKey();
+    const expectedInstanceVersion = detail.instance.version;
+    const body = JSON.stringify({ expected_instance_version: expectedInstanceVersion, ...validated.payload });
+    const checkpoint = { operation, draft: sessionEditDraft, expectedInstanceVersion, body };
+    void submitSessionCreate({ ...checkpoint, raw: JSON.stringify({ version: 2, ...checkpoint }) }, false);
+  }
+
+  async function submitSessionCreate(checkpoint: SessionCreateRecovery, retry: boolean) {
+    if (!detail || detail.instance.id !== params.instanceId || !operationGuard.ready || sessionCreateInFlight.current) return;
+    const instanceId = detail.instance.id;
+    const key = sessionCreateRecoveryKey(instanceId);
+    const owner = operationGuard.owner;
+    const setError = retry ? setSessionCreateError : setMessage;
+    sessionCreateInFlight.current = true;
     setSavingSession(true);
-    setMessage("");
-    const pending = readSessionCreateRecovery(detail.instance.id);
-    const operation = sessionCreateOperation.current || pending?.operation || operationKey();
-    sessionCreateOperation.current = operation;
-    writeSessionCreateRecovery(detail.instance.id, { operation, draft: sessionEditDraft });
+    setError("");
+    let dispatched = false;
     try {
-      await api<Session>(`/instances/${detail.instance.id}/sessions`, {
+      verifyActivityCheckpoint(owner, key, checkpoint.raw, retry);
+      setSessionCreateRecovery(checkpoint);
+      dispatched = true;
+      const receipt = await api<Session>(`/instances/${instanceId}/sessions`, {
         method: "POST",
-        headers: operationHeaders(operation),
-        body: JSON.stringify({
-          expected_instance_version: detail.instance.version,
-          ...validated.payload,
-        }),
+        headers: operationHeaders(checkpoint.operation),
+        body: checkpoint.body,
       });
-      clearSessionCreateRecovery(detail.instance.id);
-      sessionCreateOperation.current = null;
+      if (!receipt || !isReceiptID(receipt.id) || receipt.instance_id !== instanceId ||
+        receipt.title !== checkpoint.draft.title.trim() || receipt.sort_order !== Number(checkpoint.draft.sortOrder) ||
+        receipt.status !== "draft" || receipt.version !== 1) {
+        throw new Error("场次新增回执与原请求不匹配");
+      }
+      if (!clearActivityCheckpoint(owner, key, checkpoint.raw)) {
+        setError("场次新增已确认，恢复记录尚未清理。请核对原请求。");
+        return;
+      }
+      setSessionCreateRecovery(null);
+      setSessionCreateConfirm(null);
       setCreatingSession(false);
       setSessionEditDraft(null);
-      await load();
-      setMessage("场次已新增。父级活动版本已同步更新，发布前可继续校对。");
+      const fresh = await load();
+      setMessage(fresh ? "场次已新增。已读取当前活动详情。" : "场次已新增。请刷新读取最新活动详情。");
     } catch (reason) {
-      if (definitiveFailure(reason)) {
-        clearSessionCreateRecovery(detail.instance.id);
-        sessionCreateOperation.current = null;
-        setMessage(displayError(reason));
+      if (!dispatched) {
+        setError(`无法核对场次新增恢复记录，本次尚未提交。${displayError(reason)}`);
+      } else if (!retry && ownedDefinitiveFailure(reason) && clearActivityCheckpoint(owner, key, checkpoint.raw)) {
+        setSessionCreateRecovery(null);
+        setError(displayError(reason));
       } else {
-        setMessage(`${displayError(reason)}；结果未知，再次保存会沿用同一操作键。`);
+        setError(`${displayError(reason)}；原请求已保留，请核对上次新增场次。`);
       }
     } finally {
+      sessionCreateInFlight.current = false;
       setSavingSession(false);
     }
   }
@@ -1717,304 +1060,86 @@ export default function ActivityDetailPage() {
         1800,
       );
     } catch {
-      setReviewStatusError("无法复制小程序入口，请手动复制显示的路径。");
+      setMessage("无法复制小程序入口，请手动复制显示的路径。");
     }
   }
 
-  function addReviewPhoto() {
-    reviewPhotoSequence.current += 1;
-    setReviewPhotoRows((current) => [
-      ...current,
-      { id: reviewPhotoSequence.current, url: "", enabled: true },
-    ]);
+  function openReviewRecovery(pending: PendingReview) {
+    if (!pending.checkpoint || reviewInFlight.current) return;
+    setReviewRecoveryError("");
+    setReviewConfirmation({ ...pending, checkpoint: pending.checkpoint });
   }
 
-  function updateReviewPhoto(index: number, patch: Partial<ReviewPhotoDraft>) {
-    setReviewPhotoRows((current) =>
-      current.map((row, rowIndex) => (rowIndex === index ? { ...row, ...patch } : row)),
-    );
-  }
-
-  async function completeReviewMediaUpload() {
-    const pending = pendingReviewFile.current;
-    if (!privateReviewMediaEnabled || !detail || !pending || uploadingReviewFile) return;
-    setUploadingReviewFile(true);
-    setMessage("");
+  async function submitReviewResource(target: ReviewTarget, recovery: ReviewResourceRecovery, savedRaw?: string) {
+    if (!detail || detail.instance.id !== params.instanceId || !operationGuard.ready || reviewInFlight.current) return;
+    const instanceId = detail.instance.id;
+    const owner = operationGuard.owner;
+    const key = reviewRecoveryKey(instanceId, target.sessionId);
+    const retry = savedRaw !== undefined;
+    const raw = savedRaw ?? JSON.stringify(recovery);
+    const setError = retry ? setReviewRecoveryError : setMessage;
+    reviewInFlight.current = true;
+    if (target.sessionId) setSavingSessionReviewId(target.sessionId);
+    else setSavingReview(true);
+    setError("");
+    let dispatched = false;
+    function removeCheckpoint() {
+      if (!clearActivityCheckpoint(owner, key, raw)) return false;
+      setPendingReviews((previous) => previous.filter(({ sessionId }) => sessionId !== target.sessionId));
+      return true;
+    }
     try {
-      const base = `/media-upload-intents/${encodeURIComponent(pending.operation)}`;
-      const issued = await api<ReviewMediaUploadReceipt>("/media-upload-intents", {
+      const request = parseReviewResourceRecovery(recovery, target.sessionId);
+      if (!request) throw new Error("回顾请求的活动或场次无法核对。");
+      verifyActivityCheckpoint(owner, key, raw, retry);
+      if (!retry) setPendingReviews((previous) => [...previous, { ...target, checkpoint: { ...request, raw } }]);
+      dispatched = true;
+      const receipt = await api<ReviewReceipt>(`/instances/${instanceId}/review-resources`, {
         method: "POST",
-        headers: operationHeaders(pending.operation),
-        body: JSON.stringify({
-          instance_id: detail.instance.id,
-          kind: pending.choice.kind,
-          mime: pending.choice.mime,
-          size: pending.file.size,
-          sha256: pending.sha256,
-        }),
+        headers: operationHeaders(request.operation),
+        body: request.body,
       });
-      if (
-        issued.file_id !== pending.operation ||
-        issued.instance_id !== detail.instance.id ||
-        issued.kind !== pending.choice.kind ||
-        issued.mime !== pending.choice.mime ||
-        issued.size !== pending.file.size ||
-        issued.sha256 !== pending.sha256 ||
-        issued.upload_url !== `/api/v1/xiangwan/admin${base}/bytes`
-      ) {
-        throw new Error("服务返回的活动资料上传意图与所选文件不一致");
+      if (!receipt || receipt.instance_id !== instanceId || receipt.session_id !== target.sessionId ||
+        receipt.title !== JSON.parse(request.body).title || !isReceiptID(receipt.relation_id) ||
+        !isReceiptID(receipt.publication_id) || !isReceiptID(receipt.content_id) ||
+        !isReceiptID(receipt.tenant_id) || !isReceiptTime(receipt.published_at)) {
+        throw new Error("回顾发布回执与原请求不匹配");
       }
-      await apiBinaryUpload<ReviewMediaUploadReceipt>(`${base}/bytes`, pending.file);
-      const confirmed = await api<ReviewMediaUploadReceipt>("/media-confirmations", {
-        method: "POST",
-        body: JSON.stringify({ file_id: pending.operation, sha256: pending.sha256 }),
-      });
-      if (
-        confirmed.file_id !== pending.operation ||
-        confirmed.sha256 !== pending.sha256 ||
-        !confirmed.confirmed_at ||
-        confirmed.preview_url !== `/api/v1/xiangwan/admin${base}/preview`
-      ) {
-        throw new Error("活动资料确认回执不完整，请保持文件并重试同一上传");
-      }
-      setReviewFiles((current) =>
-        current.some((row) => row.fileID === confirmed.file_id)
-          ? current
-          : [
-              ...current,
-              {
-                fileID: confirmed.file_id,
-                kind: pending.choice.kind,
-                sha256: pending.sha256,
-                localName: pending.file.name,
-                size: pending.file.size,
-                previewOpened: false,
-                reviewed: false,
-              },
-            ],
-      );
-      pendingReviewFile.current = null;
-      setPendingReviewFileReady(false);
-      setMessage(
-        "资料已私有暂存。请下载核对原始文件，再勾选人工审核确认。未发布前不会进入小程序。",
-      );
-    } catch (reason) {
-      if (definitiveFailure(reason)) {
-        pendingReviewFile.current = null;
-        setPendingReviewFileReady(false);
-      }
-      setMessage(
-        `${displayError(reason)}${pendingReviewFile.current ? "；保留所选文件，可用同一操作键重试" : ""}`,
-      );
-    } finally {
-      setUploadingReviewFile(false);
-    }
-  }
-
-  async function selectReviewMediaFile(file: File) {
-    if (!privateReviewMediaEnabled || !detail || savingReview || reviewOperation.current) return;
-    if (pendingReviewFile.current) {
-      setMessage("请先重试或放弃上一份未确认的资料上传。");
-      return;
-    }
-    const choice = reviewMediaChoice(file.name, file.type, file.size);
-    if (!choice) {
-      setMessage(
-        "文件仅支持 JPG/PNG/WebP（10 MiB）、MP4（200 MiB）、MP3（50 MiB）或 PDF（20 MiB），请核对格式和大小。",
-      );
-      return;
-    }
-    if (
-      choice.kind === "photo" &&
-      selectedReviewPhotoURLs(reviewPhotoRows).length +
-        reviewFiles.filter((row) => row.kind === "photo").length >=
-        30
-    ) {
-      setMessage("活动照片最多 30 张。");
-      return;
-    }
-    if (choice.kind !== "photo" && reviewFiles.some((row) => row.kind === choice.kind)) {
-      setMessage("同一回顾只可选择一份该类型资料。");
-      return;
-    }
-    const pending: PendingReviewMediaUpload = {
-      file,
-      choice,
-      sha256: "",
-      operation: operationKey(),
-    };
-    pendingReviewFile.current = pending;
-    setHashingReviewFile(true);
-    setMessage("正在计算文件摘要并核对大小，请稍候…");
-    try {
-      const sha256 = await reviewMediaSHA256(file);
-      pending.sha256 = sha256;
-      setHashingReviewFile(false);
-      setPendingReviewFileReady(true);
-      await completeReviewMediaUpload();
-    } catch (reason) {
-      pendingReviewFile.current = null;
-      setHashingReviewFile(false);
-      setPendingReviewFileReady(false);
-      setMessage(displayError(reason));
-    }
-  }
-
-  async function saveReviewResource() {
-    if (!detail || !reviewStatus?.public_review_eligible || savingReview) return;
-    const pending = reviewRecovery.current || readReviewRecovery(detail.instance.id);
-    if (!pending && (pendingReviewFile.current || uploadingReviewFile)) {
-      setMessage("请先完成或放弃正在暂存的原始文件。");
-      return;
-    }
-    if (pending) {
-      // An unknown result must replay the exact request, including File IDs,
-      // checksum assertions, target version and sort order. Current form
-      // state may have been lost after a browser refresh.
-      await submitReviewResource(pending);
-      return;
-    }
-    const title = reviewTitle.trim();
-    const description = reviewDescription.trim();
-    const videoURL = reviewVideoURL.trim();
-    const videoChannel =
-      reviewFinderUserName.trim() || reviewFeedID.trim()
-        ? { finder_user_name: reviewFinderUserName.trim(), feed_id: reviewFeedID.trim() }
-        : undefined;
-    if (
-      videoChannel &&
-      (!videoChannel.finder_user_name.startsWith("sph") || !videoChannel.feed_id || videoURL)
-    ) {
-      setMessage("请填写完整的视频号 ID 与视频 ID，并清空旧网页链接");
-      return;
-    }
-    const photos = selectedReviewPhotoURLs(reviewPhotoRows);
-    const files = reviewFiles.map((item) => ({
-      file_id: item.fileID,
-      kind: item.kind,
-      sha256: item.sha256,
-      reviewed: item.reviewed,
-    }));
-    let recording;
-    let materials;
-    try {
-      recording = reviewLinkRequest(reviewRecording);
-      materials = reviewLinkRequest(reviewMaterials);
-    } catch (reason) {
-      setMessage(displayError(reason));
-      return;
-    }
-    if (!title) {
-      setMessage("请填写回顾标题。");
-      return;
-    }
-    if (photos.length + reviewFiles.filter((item) => item.kind === "photo").length > 30) {
-      setMessage("活动照片最多填写 30 个白名单 HTTPS 图片地址。");
-      return;
-    }
-    if (reviewFiles.some((item) => !item.previewOpened || !item.reviewed)) {
-      setMessage("请先下载并核对每份原始文件，再逐一确认人工审核。");
-      return;
-    }
-    if (recording && !recording.title) {
-      setMessage("请填写录音梳理名称。");
-      return;
-    }
-    if (materials && !materials.title) {
-      setMessage("请填写活动资料名称。");
-      return;
-    }
-    if (
-      !videoURL &&
-      !videoChannel &&
-      photos.length === 0 &&
-      !recording &&
-      !materials &&
-      files.length === 0
-    ) {
-      setMessage("请至少提供视频号链接、已选照片、录音梳理或活动资料中的一项。");
-      return;
-    }
-    const recovery: ReviewResourceRecovery = {
-      version: 2,
-      operation: operationKey(),
-      body: JSON.stringify({
-        expected_target_version: detail.instance.version,
-        title,
-        description,
-        video_url: videoURL,
-        video_channel: videoChannel,
-        photos,
-        files,
-        recording,
-        materials,
-        sort_order: reviewStatus.instance_review_document_count,
-      }),
-    };
-    reviewRecovery.current = recovery;
-    reviewOperation.current = recovery.operation;
-    writeReviewRecovery(detail.instance.id, recovery);
-    await submitReviewResource(recovery);
-  }
-
-  async function submitReviewResource(recovery: ReviewResourceRecovery) {
-    if (!detail || savingReview) return;
-    setSavingReview(true);
-    setMessage("");
-    setReviewSubmitPending(true);
-    try {
-      await api(`/instances/${detail.instance.id}/review-resources`, {
-        method: "POST",
-        headers: operationHeaders(recovery.operation),
-        body: recovery.body,
-      });
-      clearReviewRecovery(detail.instance.id);
-      reviewRecovery.current = null;
-      reviewOperation.current = null;
-      setReviewSubmitPending(false);
-      setReviewDescription("");
-      setReviewVideoURL("");
-      setReviewFinderUserName("");
-      setReviewFeedID("");
-      setReviewPhotoRows([]);
-      setReviewFiles([]);
-      reviewPhotoSequence.current = 0;
-      setReviewRecording({
-        added: false,
-        enabled: false,
-        title: "录音梳理",
-        subtitle: "",
-        url: "",
-      });
-      setReviewMaterials({
-        added: false,
-        enabled: false,
-        title: "活动资料",
-        subtitle: "",
-        url: "",
-      });
-      await load();
-      setMessage("本期活动回顾已审核发布，小程序往期活动页已可查看。");
-    } catch (reason) {
-      if (definitiveFailure(reason)) {
-        clearReviewRecovery(detail.instance.id);
-        reviewRecovery.current = null;
-        reviewOperation.current = null;
-        setReviewSubmitPending(false);
-      } else {
-        setMessage(`${displayError(reason)}；结果未知，再次提交会原样重放上一笔请求。`);
+      if (!removeCheckpoint()) {
+        setError("回顾发布已确认，恢复记录尚未清理。请核对原请求。");
         return;
       }
-      setMessage(displayError(reason));
+      setReviewConfirmation(null);
+      if (target.sessionId) {
+        const sessionId = target.sessionId;
+        setSessionReviewDrafts((current) => ({
+          ...current,
+          [sessionId]: { title: "本场视频回顾", description: "", videoURL: "" },
+        }));
+      }
+      await load();
+      setMessage(target.sessionId ? "已核对场次回顾发布回执。" : "已核对本期回顾发布回执。");
+    } catch (reason) {
+      if (!dispatched) {
+        setError(`无法核对回顾恢复记录，本次尚未提交。${displayError(reason)}`);
+      } else if (!retry && ownedDefinitiveFailure(reason) && removeCheckpoint()) {
+        setError(displayError(reason));
+      } else {
+        setError(`${displayError(reason)}；原回顾请求已保留，请核对发布回执。`);
+      }
     } finally {
+      reviewInFlight.current = false;
       setSavingReview(false);
+      setSavingSessionReviewId("");
     }
   }
 
   async function saveSessionReviewResource(sessionId: string) {
-    if (!detail || !reviewStatus?.public_review_eligible || savingSessionReviewId) return;
+    if (!detail || !reviewStatus?.public_review_eligible || reviewInFlight.current ||
+      pendingReviews.some((pending) => pending.sessionId === sessionId)) return;
     const status = reviewStatus.sessions.find((item) => item.session_id === sessionId);
-    if (!status || !["ended", "archived"].includes(status.status)) {
+    const session = detail.sessions.find(({ id }) => id === sessionId);
+    if (!session || !status || !["ended", "archived"].includes(status.status)) {
       setMessage("只有已结束或已归档的场次可以添加公开资源。");
       return;
     }
@@ -2030,284 +1155,169 @@ export default function ActivityDetailPage() {
       setMessage("请填写场次资源标题和视频号链接。");
       return;
     }
-    setSavingSessionReviewId(sessionId);
-    setMessage("");
-    const operation =
-      sessionReviewOperations.current[sessionId] ||
-      readSessionReviewRecovery(detail.instance.id, sessionId) ||
-      operationKey();
-    sessionReviewOperations.current[sessionId] = operation;
-    writeSessionReviewRecovery(detail.instance.id, sessionId, operation);
-    try {
-      await api("/instances/" + detail.instance.id + "/review-resources", {
-        method: "POST",
-        headers: operationHeaders(operation),
-        body: JSON.stringify({
-          expected_target_version: detail.instance.version,
-          session_id: sessionId,
-          title,
-          description,
-          video_url: videoURL,
-          sort_order: status.public_resource_count,
-        }),
-      });
-      clearSessionReviewRecovery(detail.instance.id, sessionId);
-      delete sessionReviewOperations.current[sessionId];
-      setSessionReviewDrafts((current) => ({
-        ...current,
-        [sessionId]: { title: "本场视频回顾", description: "", videoURL: "" },
-      }));
-      await load();
-      setMessage("场次视频回顾已审核发布，小程序对应场次回顾入口已更新。");
-    } catch (reason) {
-      if (definitiveFailure(reason)) {
-        clearSessionReviewRecovery(detail.instance.id, sessionId);
-        delete sessionReviewOperations.current[sessionId];
-      } else {
-        setMessage(displayError(reason) + "；结果未知，再次提交会沿用同一操作键。");
-        return;
-      }
-      setMessage(displayError(reason));
-    } finally {
-      setSavingSessionReviewId("");
-    }
-  }
-
-  // 活动不会自动流转到「已结束」:全部场次结束后,由运营显式标记,
-  // 该期才会进入小程序「往期活动」。未到期时按钮隐藏,后端同样拒绝。
-  async function complete() {
-    if (!detail) return;
-    const pending = readCompletionRecovery(detail.instance.id);
-    const confirmText = completionRecoveryPrompt(Boolean(pending));
-    if (!window.confirm(confirmText)) return;
-    setCompleting(true);
-    setMessage("");
-    completionOperation.current ||= pending?.operation || operationKey();
-    completionExpectedInstanceVersion.current ||=
-      pending?.expectedInstanceVersion || detail.instance.version;
-    writeCompletionRecovery(detail.instance.id, {
-      operation: completionOperation.current,
-      expectedInstanceVersion: completionExpectedInstanceVersion.current,
+    await submitReviewResource({ sessionId, title: session.title }, {
+      version: 2,
+      operation: operationKey(),
+      body: JSON.stringify({
+        expected_target_version: detail.instance.version, session_id: sessionId,
+        title, description, video_url: videoURL, sort_order: status.public_resource_count,
+      }),
     });
+  }
+
+  function lifecycleVersion(target: LifecycleTarget): number | null {
+    if (!detail || detail.instance.id !== params.instanceId) return null;
+    if (target.kind === "archive-session") {
+      const session = detail.sessions.find(({ id }) => id === target.id);
+      return session?.status === "ended" ? session.version : null;
+    }
+    if (target.id !== detail.instance.id) return null;
+    if (target.kind === "archive-instance")
+      return detail.instance.status === "completed" ? detail.instance.version : null;
+    return detail.instance.status === "published" && canCompleteInstance(detail.sessions, lifecycleNowMs)
+      ? detail.instance.version : null;
+  }
+
+  function confirmLifecycle(target: LifecycleTarget) {
+    if (!detail || detail.instance.id !== params.instanceId || !operationGuard.ready || lifecycleInFlight.current) return;
+    const key = lifecycleRecoveryKey(target);
+    const checkpoint = pendingLifecycles.find((entry) => lifecycleRecoveryKey(entry.target) === key)?.checkpoint ?? null;
+    if (!checkpoint && pendingLifecycles.length > 0) return;
+    const expectedVersion = checkpoint?.expectedVersion ?? lifecycleVersion(target);
+    if (expectedVersion === null) return;
+    setLifecycleError("");
+    setLifecycleConfirmation({ target, instanceId: detail.instance.id, owner: operationGuard.owner, expectedVersion, checkpoint });
+  }
+
+  async function submitLifecycle() {
+    const confirmation = lifecycleConfirmation;
+    if (!confirmation || !operationGuard.ready || lifecycleInFlight.current) return;
+    const { target, owner, instanceId, expectedVersion } = confirmation;
+    if (detail?.instance.id !== instanceId || params.instanceId !== instanceId || owner !== operationGuard.owner) {
+      setLifecycleError("活动或登录账号已改变，请重新确认。");
+      return;
+    }
+    const key = lifecycleRecoveryKey(target);
+    const session = target.kind === "archive-session";
+    const completingInstance = target.kind === "complete";
+    const clearCheckpoint = (checkpoint: LifecycleCheckpoint) => {
+      if (!clearLifecycleRecovery(owner, target, checkpoint)) return false;
+      setPendingLifecycles((entries) => entries.filter((entry) => lifecycleRecoveryKey(entry.target) !== key));
+      return true;
+    };
+
+    lifecycleInFlight.current = true;
+    setLifecycleBusy(target);
+    setLifecycleError("");
+    let checkpoint: LifecycleCheckpoint | null = null;
+    let dispatched = false;
     try {
-      await api(`/instances/${detail.instance.id}/completion`, {
+      await operationGuard.check();
+      checkpoint = readLifecycleRecovery(owner, target);
+      if (checkpoint?.raw !== confirmation.checkpoint?.raw)
+        throw new Error("核对记录已变化，请关闭弹窗并重新读取活动。");
+      if (!checkpoint) {
+        if (lifecycleVersion(target) !== expectedVersion)
+          throw new Error("活动状态或版本已变化，请刷新后重新确认。");
+        const operation = operationKey();
+        const raw = JSON.stringify(completingInstance
+          ? { version: 1, operation, expectedInstanceVersion: expectedVersion }
+          : { version: 1, operation, expectedVersion });
+        try {
+          writeOwnedRecoveryString(owner, key, raw);
+        } catch {
+          throw new Error("无法保存操作核对记录，本次尚未提交。请检查浏览器会话存储。");
+        }
+        checkpoint = { operation, expectedVersion, raw };
+        const entry = { target, checkpoint };
+        setPendingLifecycles((entries) => [...entries, entry]);
+        setLifecycleConfirmation({ ...confirmation, checkpoint });
+      }
+
+      dispatched = true;
+      const path = `/${session ? "sessions" : "instances"}/${target.id}/${completingInstance ? "completion" : "archives"}`;
+      const receipt = await api<{ id: string; instance_id?: string; version: number; status: string }>(path, {
         method: "POST",
-        headers: operationHeaders(completionOperation.current),
-        body: JSON.stringify({
-          expected_instance_version: completionExpectedInstanceVersion.current,
-        }),
+        headers: operationHeaders(checkpoint.operation),
+        body: JSON.stringify(session
+          ? { expected_session_version: checkpoint.expectedVersion }
+          : { expected_instance_version: checkpoint.expectedVersion }),
       });
-      clearCompletionRecovery(detail.instance.id);
-      completionOperation.current = null;
-      completionExpectedInstanceVersion.current = null;
-      await load();
-      setMessage("已标记为已结束，小程序「往期活动」即将可见。");
-    } catch (reason) {
-      if (definitiveFailure(reason)) {
-        clearCompletionRecovery(detail.instance.id);
-        completionOperation.current = null;
-        completionExpectedInstanceVersion.current = null;
-      } else {
-        setMessage(`${displayError(reason)}；结果未知，再次点击「标记为已结束」会沿用同一操作键。`);
+      if (receipt?.id !== target.id || (session && receipt.instance_id !== instanceId) ||
+          receipt.version !== checkpoint.expectedVersion + 1 ||
+          receipt.status !== (completingInstance ? "completed" : "archived"))
+        throw new Error("操作回执与原请求不匹配，请重试核对原操作。");
+      if (!clearCheckpoint(checkpoint)) {
+        setLifecycleError("已收到操作回执，恢复记录尚未清理。请继续核对原操作。");
         return;
       }
-      setMessage(displayError(reason));
-    } finally {
-      setCompleting(false);
-    }
-  }
-
-  async function archiveInstance() {
-    if (!detail || detail.instance.status !== "completed" || archivingTarget) return;
-    const pending = readArchiveRecovery("instance", detail.instance.id);
-    if (
-      !window.confirm(
-        "确认归档本期活动？归档只改变生命周期状态，不会改写发布、报名、订单、退款或回顾事实。",
-      )
-    )
-      return;
-    setArchivingTarget("instance");
-    setMessage("");
-    const operation = pending?.operation || instanceArchiveOperation.current || operationKey();
-    const expectedVersion = pending?.expectedVersion || detail.instance.version;
-    instanceArchiveOperation.current = operation;
-    writeArchiveRecovery("instance", detail.instance.id, { operation, expectedVersion });
-    try {
-      await api("/instances/" + detail.instance.id + "/archives", {
-        method: "POST",
-        headers: operationHeaders(operation),
-        body: JSON.stringify({ expected_instance_version: expectedVersion }),
-      });
-      clearArchiveRecovery("instance", detail.instance.id);
-      instanceArchiveOperation.current = null;
+      setLifecycleConfirmation(null);
       await load();
-      setMessage("本期已归档，历史发布和报名事实保持不变。");
+      setMessage(lifecycleLabels[target.kind].success);
     } catch (reason) {
-      if (definitiveFailure(reason)) {
-        clearArchiveRecovery("instance", detail.instance.id);
-        instanceArchiveOperation.current = null;
-        setMessage(displayError(reason));
-      } else {
-        setMessage("结果未知，再次点击「归档本期」会沿用同一操作键。");
-      }
-    } finally {
-      setArchivingTarget("");
-    }
-  }
-
-  async function archiveSession(session: Session) {
-    if (!detail || session.status !== "ended" || archivingTarget) return;
-    const target = "session:" + session.id;
-    const pending = readArchiveRecovery(target, session.id);
-    if (
-      !window.confirm(
-        "确认归档场次「" +
-          session.title +
-          "」？归档只改变生命周期状态，不会改写报名、订单、退款或签到事实。",
-      )
-    )
-      return;
-    setArchivingTarget(session.id);
-    setMessage("");
-    const operation =
-      pending?.operation || sessionArchiveOperations.current[session.id] || operationKey();
-    const expectedVersion = pending?.expectedVersion || session.version;
-    sessionArchiveOperations.current[session.id] = operation;
-    writeArchiveRecovery(target, session.id, { operation, expectedVersion });
-    try {
-      await api("/sessions/" + session.id + "/archives", {
-        method: "POST",
-        headers: operationHeaders(operation),
-        body: JSON.stringify({ expected_session_version: expectedVersion }),
-      });
-      clearArchiveRecovery(target, session.id);
-      delete sessionArchiveOperations.current[session.id];
-      await load();
-      setMessage("场次已归档，历史报名和回顾事实保持不变。");
-    } catch (reason) {
-      if (definitiveFailure(reason)) {
-        clearArchiveRecovery(target, session.id);
-        delete sessionArchiveOperations.current[session.id];
-        setMessage(displayError(reason));
-      } else {
-        setMessage("结果未知，再次点击「归档场次」会沿用同一操作键。");
-      }
-    } finally {
-      setArchivingTarget("");
-    }
-  }
-
-  function startContentEdit() {
-    if (!detail) return;
-    setEditCoverUrl(detail.instance.cover_image_url || "");
-    setEditBlocks(detail.instance.detail_blocks || []);
-    setEditingContent(true);
-    setMessage("");
-  }
-
-  async function uploadEditCoverImage(file: File) {
-    if (!activityImageAccept.includes(file.type)) {
-      setMessage("活动封面仅支持 JPG、PNG 或 WebP 格式。");
-      return;
-    }
-    if (file.size > activityImageMaxBytes) {
-      setMessage("活动封面不能超过 5 MiB。");
-      return;
-    }
-    setUploadingEditCover(true);
-    setMessage("");
-    try {
-      setEditCoverUrl(await uploadActivityImage(file));
-    } catch (reason) {
-      setMessage(
-        reason instanceof ApiError
-          ? "活动封面上传失败，请确认格式与大小后重试。"
-          : "活动封面上传失败，请稍后重试。",
-      );
-    } finally {
-      setUploadingEditCover(false);
-      if (editCoverFileInput.current) editCoverFileInput.current.value = "";
-    }
-  }
-
-  // PATCH 为整体替换语义:封面留空串即清除,detail_blocks 全量覆盖;
-  // 天然幂等,每次保存使用新的幂等键,失败后可直接重试。
-  // expected_presentation_revision 以当前详情为准:被他人抢先保存时后端返回
-  // 409,页面刷新为最新版本后重新开始编辑。
-  async function saveContentEdit() {
-    if (!detail || savingContent) return;
-    const coverUrl = editCoverUrl.trim();
-    if (coverUrl && !isActivityImageRef(coverUrl)) {
-      setMessage(
-        "活动封面地址必须是站内封面路径（/api/v1/xiangwan/covers/…）或完整、安全的 HTTPS 地址",
-      );
-      return;
-    }
-    const blocksError = validateDetailBlocks(editBlocks);
-    if (blocksError) {
-      setMessage(blocksError);
-      return;
-    }
-    setSavingContent(true);
-    setMessage("");
-    try {
-      await api(`/instances/${detail.instance.id}`, {
-        method: "PATCH",
-        headers: operationHeaders(operationKey()),
-        body: JSON.stringify({
-          cover_image_url: coverUrl,
-          detail_blocks: serializeDetailBlocks(editBlocks),
-          expected_presentation_revision: detail.instance.presentation_revision,
-        }),
-      });
-      setEditingContent(false);
-      await load();
-      setMessage("封面与图文详情已保存，小程序端已立即生效。");
-    } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) {
-        setEditingContent(false);
+      if (dispatched && checkpoint && ownedDefinitiveFailure(reason) && clearCheckpoint(checkpoint)) {
+        setLifecycleConfirmation(null);
         await load();
-        setMessage("内容已被其他操作更新，页面已刷新为最新版本，请重新开始编辑。");
-      } else {
         setMessage(displayError(reason));
+      } else {
+        setLifecycleError(dispatched ? `${displayError(reason)}；原请求已保留。` : displayError(reason));
       }
     } finally {
-      setSavingContent(false);
+      lifecycleInFlight.current = false;
+      setLifecycleBusy(null);
     }
   }
 
   async function publish() {
-    if (
-      !detail ||
-      !publishableStatuses.has(detail.instance.status) ||
-      !window.confirm("确认将这一期及全部场次发布到小程序？")
-    )
-      return;
+    if (!detail || detail.instance.id !== params.instanceId || publicationInFlight.current ||
+      publicationBusy || scheduleInFlight.current || (!publicationRecovery && newPublicationBlocked)) return;
+    const owner = operationGuard.owner;
+    const instanceId = detail.instance.id;
+    const key = publicationRecoveryKey(instanceId);
+    const retry = Boolean(publicationRecovery);
+    const initial = publicationRecovery ?? { version: 1, operation: operationKey(), expectedInstanceVersion: detail.instance.version } satisfies PublicationRecovery;
+    const checkpoint = publicationRecovery || { ...initial, raw: JSON.stringify(initial) };
+    publicationInFlight.current = true;
     setPublishing(true);
     setMessage("");
     setViolations([]);
-    publishOperation.current ||= operationKey();
-    publishExpectedInstanceVersion.current ||= detail.instance.version;
-    writePublicationRecovery(detail.instance.id, {
-      operation: publishOperation.current,
-      expectedInstanceVersion: publishExpectedInstanceVersion.current,
-    });
+    let dispatched = false;
     try {
-      const result = await api<{ publication_version: number }>(
-        `/instances/${detail.instance.id}/publications`,
+      verifyActivityCheckpoint(owner, key, checkpoint.raw, retry);
+      setPublicationRecovery(checkpoint);
+      dispatched = true;
+      const receipt = await api<PublicationReceipt>(
+        `/instances/${instanceId}/publications`,
         {
           method: "POST",
-          headers: operationHeaders(publishOperation.current),
+          headers: operationHeaders(checkpoint.operation),
           body: JSON.stringify({
-            expected_instance_version: publishExpectedInstanceVersion.current,
+            expected_instance_version: checkpoint.expectedInstanceVersion,
           }),
         },
       );
-      clearPublicationRecovery(detail.instance.id);
-      publishOperation.current = null;
-      publishExpectedInstanceVersion.current = null;
-      await load();
-      setMessage(`发布成功，当前公开版本 v${result.publication_version}`);
+      if (!receipt || !isReceiptID(receipt.id) || receipt.instance_id !== instanceId ||
+        !Number.isSafeInteger(receipt.publication_version) || receipt.publication_version < 1 ||
+        !Number.isSafeInteger(receipt.session_count) || receipt.session_count < 1 || !isReceiptTime(receipt.published_at)) {
+        throw new Error("发布回执与原活动不匹配");
+      }
+      if (!clearActivityCheckpoint(owner, key, checkpoint.raw)) {
+        setMessage("发布已确认，恢复记录尚未清理。请核对原请求。");
+        return;
+      }
+      setPublicationRecovery(null);
+      setPublishConfirm(false);
+      const fresh = await load();
+      let feedback = `发布成功，本次回执的公开版本为 v${receipt.publication_version}。`;
+      if (!fresh) {
+        feedback += "当前展示状态暂未读取，请刷新后台核对。";
+      } else if (fresh.instance.status === "cancelled") {
+        feedback += "活动当前已取消。";
+      } else {
+        feedback += `${activityHomeVisibility(fresh.instance, fresh.series)}。`;
+      }
+      setPublishFeedback(feedback);
+      setMessage(feedback);
     } catch (reason) {
       if (reason instanceof ApiError && reason.code === 30606) {
         const data = reason.data as
@@ -2315,138 +1325,138 @@ export default function ActivityDetailPage() {
           | undefined;
         setViolations([...new Set((data?.violations || []).map(publicationViolationLabel))]);
       }
-      if (definitiveFailure(reason)) {
-        clearPublicationRecovery(detail.instance.id);
-        publishOperation.current = null;
-        publishExpectedInstanceVersion.current = null;
+      if (!dispatched) {
+        setMessage(`无法核对发布恢复记录，本次尚未提交发布。${displayError(reason)}`);
+      } else if (!retry && ownedDefinitiveFailure(reason) && clearActivityCheckpoint(owner, key, checkpoint.raw)) {
+        setPublicationRecovery(null);
+        setMessage(displayError(reason));
+      } else {
+        setMessage(`${displayError(reason)}；原发布请求已保留，请核对原请求。`);
       }
-      setMessage(displayError(reason));
     } finally {
+      publicationInFlight.current = false;
       setPublishing(false);
     }
   }
 
-  async function schedulePublication() {
-    if (
-      !detail ||
-      scheduling ||
-      !scheduledAtLocal ||
-      !publishableStatuses.has(detail.instance.status)
-    )
-      return;
-    const recovered =
-      scheduleOperation.current && scheduleExpectedInstanceVersion.current && scheduleAt.current
-        ? {
-            operation: scheduleOperation.current,
-            expectedInstanceVersion: scheduleExpectedInstanceVersion.current,
-            scheduledAt: scheduleAt.current,
-          }
-        : null;
-    const scheduledAtValue = recovered?.scheduledAt || shanghaiLocalToISOString(scheduledAtLocal);
-    if (!scheduledAtValue) {
-      setMessage("计划发布时间格式无效。");
+  const publicationScheduleBlocked =
+    !operationGuard.ready || scheduleBusy || publishing || publicationPending || cancelling || completing ||
+    Boolean(archivingTarget) || savingSession || creatingSession || Boolean(editingSessionId) ||
+    editingGroup || editingContent || editingLeaders || editingReferences || savingContent;
+
+  function confirmScheduleAction(kind: ScheduleConfirmation["kind"]) {
+    if (!detail || detail.instance.id !== params.instanceId || publicationScheduleBlocked) return;
+    const scope = { instanceId: detail.instance.id, owner: operationGuard.owner };
+    if (kind === "cancel") {
+      if (scheduleRecovery) return;
+      const pending = scheduledPublications.find((item) => item.status === "pending");
+      const scheduleID = scheduleCancellationRecovery?.scheduleID || pending?.id;
+      if (scheduleID) setScheduleConfirmation({ ...scope, kind, scheduleID, recovery: scheduleCancellationRecovery });
       return;
     }
-    const scheduledAt = scheduledAtValue ? new Date(scheduledAtValue) : new Date(NaN);
-    if (
-      !Number.isFinite(scheduledAt.getTime()) ||
-      (!recovered && scheduledAt.getTime() <= Date.now())
-    ) {
+
+    if (scheduleCancellationRecovery) return;
+    if (!scheduleRecovery && (detail.instance.status !== "draft" && detail.instance.status !== "pending_publish")) return;
+    if (!scheduleRecovery && scheduledPublications.some(({ status }) => status === "pending" || status === "processing")) return;
+    const scheduledAt = scheduleRecovery?.scheduledAt || shanghaiLocalToISOString(scheduledAtLocal);
+    if (!scheduledAt) {
+      setMessage("请填写有效的北京时间。");
+      return;
+    }
+    if (!scheduleRecovery && Date.parse(scheduledAt) <= Date.now()) {
       setMessage("计划发布时间必须晚于当前时间。");
       return;
     }
-    if (
-      !window.confirm(
-        recovered
-          ? "上次定时发布请求结果未知，将使用同一操作键重试。继续？"
-          : "确认保存这个计划发布时间？到点后系统会再次执行完整发布检查。",
-      )
-    )
-      return;
-    setScheduling(true);
-    setMessage("");
-    const operation = recovered?.operation || operationKey();
-    const expectedInstanceVersion = recovered?.expectedInstanceVersion || detail.instance.version;
-    scheduleOperation.current = operation;
-    scheduleExpectedInstanceVersion.current = expectedInstanceVersion;
-    scheduleAt.current = scheduledAtValue;
-    writeScheduleRecovery(detail.instance.id, {
-      operation,
-      expectedInstanceVersion,
-      scheduledAt: scheduledAtValue,
+    setScheduleConfirmation({
+      ...scope, kind, recovery: scheduleRecovery,
+      request: { expectedInstanceVersion: scheduleRecovery?.expectedInstanceVersion || detail.instance.version, scheduledAt },
     });
-    try {
-      await api(`/instances/${detail.instance.id}/publication-schedules`, {
-        method: "POST",
-        headers: operationHeaders(operation),
-        body: JSON.stringify({
-          expected_instance_version: expectedInstanceVersion,
-          scheduled_at: scheduledAtValue,
-        }),
-      });
-      clearScheduleRecovery(detail.instance.id);
-      scheduleOperation.current = null;
-      scheduleExpectedInstanceVersion.current = null;
-      scheduleAt.current = null;
-      setScheduleRetryPending(false);
-      await load();
-      setMessage("已保存定时发布，活动当前为待发布状态。");
-    } catch (reason) {
-      if (definitiveFailure(reason)) {
-        clearScheduleRecovery(detail.instance.id);
-        scheduleOperation.current = null;
-        scheduleExpectedInstanceVersion.current = null;
-        scheduleAt.current = null;
-        setScheduleRetryPending(false);
-      }
-      setMessage(displayError(reason));
-    } finally {
-      setScheduling(false);
-    }
   }
 
-  async function cancelScheduledPublication() {
-    if (!detail || cancellingSchedule) return;
-    const pending = readScheduleCancellationRecovery(detail.instance.id);
-    const current = scheduledPublications.find((item) => item.status === "pending");
-    const scheduleID = pending?.scheduleID || current?.id || "";
-    if (!scheduleID) return;
-    if (!window.confirm("确认取消当前定时发布？取消后可以重新选择时间并保存。")) return;
-    setCancellingSchedule(true);
+  async function submitScheduleAction() {
+    const confirmation = scheduleConfirmation;
+    if (!confirmation || !detail || publicationScheduleBlocked || scheduleInFlight.current) return;
+    const { instanceId, kind, recovery } = confirmation;
+    if (instanceId !== params.instanceId || instanceId !== detail.instance.id || confirmation.owner !== operationGuard.owner) {
+      setScheduleConfirmation(null);
+      setMessage("活动或登录账号已改变，请重新确认。");
+      return;
+    }
+
+    scheduleInFlight.current = true;
+    setScheduleBusy(true);
     setMessage("");
-    const operation = pending?.operation || operationKey();
-    scheduleCancellationOperation.current = operation;
-    scheduleCancellationID.current = scheduleID;
-    writeScheduleCancellationRecovery(detail.instance.id, { operation, scheduleID });
+    let dispatched = false;
     try {
-      await api(
-        `/instances/${detail.instance.id}/publication-schedules/${scheduleID}/cancellation`,
-        {
+      await operationGuard.check();
+      if (kind === "schedule") {
+        const stored = operationRecovery.readScheduleRecovery(instanceId);
+        if ((stored?.operation || null) !== (recovery?.operation || null) ||
+            operationRecovery.readScheduleCancellationRecovery(instanceId)) {
+          throw new Error("已有排期待核对，请重新读取活动后再操作。");
+        }
+        if (!recovery && (confirmation.request.expectedInstanceVersion !== detail.instance.version ||
+            Date.parse(confirmation.request.scheduledAt) <= Date.now())) {
+          throw new Error("活动版本或计划时间已改变，请重新确认。");
+        }
+        const request: ScheduleRecovery = {
+          version: 1, operation: recovery?.operation || operationKey(), ...confirmation.request,
+        };
+        operationRecovery.writeScheduleRecovery(instanceId, request);
+        setScheduleRecovery(request);
+        dispatched = true;
+        await api(`/instances/${instanceId}/publication-schedules`, {
           method: "POST",
-          headers: operationHeaders(operation),
-        },
-      );
-      clearScheduleCancellationRecovery(detail.instance.id);
-      scheduleCancellationOperation.current = null;
-      scheduleCancellationID.current = null;
-      await load();
-      setScheduledAtLocal("");
-      setMessage("定时发布已取消，可以重新选择发布时间。");
+          headers: operationHeaders(request.operation),
+          body: JSON.stringify({
+            expected_instance_version: request.expectedInstanceVersion,
+            scheduled_at: request.scheduledAt,
+          }),
+        });
+        const cleared = operationRecovery.clearScheduleRecovery(instanceId);
+        if (cleared) setScheduleRecovery(null);
+        await load();
+        setMessage(cleared ? "已保存定时发布。请在排期记录中查看执行状态。" : "已保存定时发布。浏览器未能清理核对记录，可安全核对原操作。");
+      } else {
+        const stored = operationRecovery.readScheduleCancellationRecovery(instanceId);
+        if ((stored?.operation || null) !== (recovery?.operation || null) ||
+            operationRecovery.readScheduleRecovery(instanceId) ||
+            (!recovery && !scheduledPublications.some((item) => item.id === confirmation.scheduleID && item.status === "pending"))) {
+          throw new Error("当前排期已变化，请重新读取活动后再确认取消。");
+        }
+        const request: ScheduleCancellationRecovery = {
+          version: 1, operation: recovery?.operation || operationKey(), scheduleID: confirmation.scheduleID,
+        };
+        operationRecovery.writeScheduleCancellationRecovery(instanceId, request);
+        setScheduleCancellationRecovery(request);
+        dispatched = true;
+        await api(`/instances/${instanceId}/publication-schedules/${request.scheduleID}/cancellation`, {
+          method: "POST",
+          headers: operationHeaders(request.operation),
+        });
+        const cleared = operationRecovery.clearScheduleCancellationRecovery(instanceId);
+        if (cleared) setScheduleCancellationRecovery(null);
+        await load();
+        if (cleared) setScheduledAtLocal("");
+        setMessage(cleared ? "定时发布已取消，可以重新选择发布时间。" : "定时发布已取消。浏览器未能清理核对记录，可安全核对原操作。");
+      }
     } catch (reason) {
-      if (definitiveFailure(reason)) {
-        clearScheduleCancellationRecovery(detail.instance.id);
-        scheduleCancellationOperation.current = null;
-        scheduleCancellationID.current = null;
+      if (dispatched && ownedDefinitiveFailure(reason)) {
+        if (kind === "schedule" && operationRecovery.clearScheduleRecovery(instanceId)) setScheduleRecovery(null);
+        if (kind === "cancel" && operationRecovery.clearScheduleCancellationRecovery(instanceId)) setScheduleCancellationRecovery(null);
       }
       setMessage(displayError(reason));
     } finally {
-      setCancellingSchedule(false);
+      scheduleInFlight.current = false;
+      setScheduleBusy(false);
+      setScheduleConfirmation(null);
     }
   }
 
   async function cancelInstance() {
-    if (!detail || detail.instance.status !== "published" || cancelling) return;
-    const pending = readCancellationRecovery(detail.instance.id);
+    if (!detail || cancelling) return;
+    const pending = operationRecovery.readCancellationRecovery(detail.instance.id);
+    if (detail.instance.status !== "published" && !pending) return;
     const recoveredFinal =
       pending !== null &&
       pending.stage === "final" &&
@@ -2476,6 +1486,7 @@ export default function ActivityDetailPage() {
     const finalOperation = pending?.operation || operationKey();
     cancellationPreviewOperation.current = previewOperation;
     cancellationOperation.current = finalOperation;
+    let dispatched = false;
     try {
       let preview: {
         id: string;
@@ -2493,12 +1504,15 @@ export default function ActivityDetailPage() {
           coupon_adjustment_count: recoveredPreview.impact.couponAdjustmentCount,
         };
       } else {
-        writeCancellationRecovery(detail.instance.id, {
+        operationRecovery.writeCancellationRecovery(detail.instance.id, {
           stage: "preview",
+          submitted: false,
           previewOperation,
           operation: finalOperation,
           reason,
         });
+        setCancellationPending(true);
+        dispatched = true;
         preview = await api<{
           id: string;
           expected_instance_version: number;
@@ -2510,7 +1524,13 @@ export default function ActivityDetailPage() {
           headers: operationHeaders(previewOperation),
           body: JSON.stringify({ reason }),
         });
-        writeCancellationRecovery(detail.instance.id, {
+        if (!cancellationRecoveryUUIDPattern.test(preview.id || "") ||
+          !Number.isSafeInteger(preview.expected_instance_version) || preview.expected_instance_version < 1 ||
+          [preview.cancelled_registration_count, preview.requested_refund_cents, preview.coupon_adjustment_count].some(value => !Number.isSafeInteger(value) || value < 0)) {
+          throw new Error("下架影响预览无效，请重新核对");
+        }
+        operationRecovery.writeCancellationRecovery(detail.instance.id, {
+          submitted: false,
           stage: "final",
           previewOperation,
           operation: finalOperation,
@@ -2528,18 +1548,27 @@ export default function ActivityDetailPage() {
       const confirmText = recoveredPreview
         ? `上次下架请求可能未确认完成，将使用同一操作键重试。\n${impact}\n继续下架？`
         : `${impact}\n确认下架？下架后小程序不再接受新报名。`;
-      if (!window.confirm(confirmText)) {
-        if (!recoveredFinal) {
-          clearCancellationRecovery(detail.instance.id);
+      if (!(await requestConfirmation({ title: "确认下架活动", description: confirmText, confirmLabel: recoveredFinal ? "核对原下架请求" : "确认下架" }))) {
+        if (!pending?.submitted) {
+          operationRecovery.clearCancellationRecovery(detail.instance.id);
           cancellationPreviewOperation.current = null;
           cancellationOperation.current = null;
+          setCancellationPending(false);
           setMessage("已取消下架操作，活动仍保持发布。");
         } else {
-          setMessage("已保留下架请求，稍后再次点击「下架活动」会继续使用同一操作键。");
+          setMessage("已保留下架请求，稍后点击「核对下架结果」继续核对。");
         }
         return;
       }
-      await api(`/instances/${detail.instance.id}/cancellation`, {
+      operationRecovery.writeCancellationRecovery(detail.instance.id, {
+        stage: "final", submitted: true, previewOperation, operation: finalOperation, reason,
+        previewId: preview.id, expectedInstanceVersion: preview.expected_instance_version,
+        impact: { cancelledRegistrationCount: preview.cancelled_registration_count,
+          requestedRefundCents: preview.requested_refund_cents, couponAdjustmentCount: preview.coupon_adjustment_count },
+      });
+      setCancellationPending(true);
+      dispatched = true;
+      const receipt = await api<{ instance: { id: string; status: string; version: number }; receipt_id: string; cancelled_at: string; resulting_instance_version: number }>(`/instances/${detail.instance.id}/cancellation`, {
         method: "POST",
         headers: operationHeaders(finalOperation),
         body: JSON.stringify({
@@ -2548,18 +1577,27 @@ export default function ActivityDetailPage() {
           reason,
         }),
       });
-      clearCancellationRecovery(detail.instance.id);
+      if (receipt.instance?.id !== detail.instance.id || receipt.instance.status !== "cancelled" ||
+        !cancellationRecoveryUUIDPattern.test(receipt.receipt_id || "") || !Number.isFinite(Date.parse(receipt.cancelled_at)) ||
+        !Number.isSafeInteger(receipt.resulting_instance_version) || receipt.resulting_instance_version <= preview.expected_instance_version ||
+        receipt.instance.version !== receipt.resulting_instance_version) {
+        throw new Error("下架回执暂无法确认，请核对原请求");
+      }
+      operationRecovery.clearCancellationRecovery(detail.instance.id);
       cancellationPreviewOperation.current = null;
       cancellationOperation.current = null;
+      setCancellationPending(false);
       await load();
       setMessage("活动已下架，报名、名额与退款事实已按预览结果收口。");
     } catch (reason) {
-      if (definitiveFailure(reason)) {
-        clearCancellationRecovery(detail.instance.id);
+      if (ownedDefinitiveFailure(reason) || (!dispatched && !pending)) {
+        operationRecovery.clearCancellationRecovery(detail.instance.id);
         cancellationPreviewOperation.current = null;
         cancellationOperation.current = null;
+        setCancellationPending(false);
       } else {
-        setMessage(`${displayError(reason)}；结果未知，再次点击「下架活动」会沿用同一操作键。`);
+        setCancellationPending(true);
+        setMessage(`${displayError(reason)}；点击「核对下架结果」将沿用原请求核对。`);
         return;
       }
       setMessage(displayError(reason));
@@ -2568,16 +1606,18 @@ export default function ActivityDetailPage() {
     }
   }
 
+  if (!operationGuard.ready) return <div className="page-content"><OwnedRecoveryStatus recovery={operationGuard} /></div>;
   if (loading)
     return (
       <div className="page-content">
-        <div className="state-card inline">正在读取活动详情…</div>
+        <div role="status"><Loading size="small" text="正在读取活动详情…" /></div>
       </div>
     );
   if (!detail)
     return (
       <div className="page-content">
-        <div className="inline-message error">{message || "活动不存在"}</div>
+        <ActivityListBackLink className="back-link"><ArrowLeftIcon aria-hidden="true" /> 返回活动管理</ActivityListBackLink>
+        <div role="alert"><Alert theme="error" message={message || "活动不存在"} /></div>
       </div>
     );
   const allSessionsTerminalState = allSessionsTerminal(detail.sessions, lifecycleNowMs);
@@ -2588,27 +1628,44 @@ export default function ActivityDetailPage() {
     (item) => item.status === "pending" || item.status === "processing",
   );
   const latestSchedule = scheduledPublications[0];
+  const latestScheduleStatus = latestSchedule && (scheduleStatus[latestSchedule.status] || scheduleStatus.failed);
+  const isScheduling = scheduleBusy && scheduleConfirmation?.kind === "schedule";
+  const isCancellingSchedule = scheduleBusy && scheduleConfirmation?.kind === "cancel";
+  const scheduleNeedsReview = Boolean(scheduleRecovery || scheduleCancellationRecovery);
+  const publicationBusy = !operationGuard.ready || publishing || scheduleBusy || cancelling ||
+    completing || Boolean(archivingTarget) || savingSession;
+  const newPublicationBlocked = publicationBusy || scheduleNeedsReview || cancellationPending ||
+    !canPublish || detail.sessions.length === 0 || !!editingSessionId || editingGroup || editingContent ||
+    editingLeaders || editingReferences || savingContent || creatingSession || Boolean(sessionCreateRecovery);
+  const reviewControlsBusy = !operationGuard.ready || savingReview || Boolean(savingSessionReviewId) || publishing;
+  const showReviewMaterials = Boolean(reviewStatus?.public_review_eligible) ||
+    ["completed", "archived"].includes(detail.instance.status) || canComplete;
+  const inlineReviewRecovery = view === "manage" && !publicationPending && !cancellationPending &&
+    !reviewStatusLoading && !reviewStatusError && reviewStatus?.public_review_eligible;
+  const visibleReviewRecoveries = pendingReviews.filter(({ sessionId }) => sessionId || !inlineReviewRecovery);
+  const activityWriteLocked = publicationPending || publishing || scheduleBusy || scheduleNeedsReview || cancellationPending || cancelling;
+  const lifecycleControlsBusy = Boolean(lifecycleBusy) || publishing || cancelling || scheduleBusy ||
+    savingSession || creatingSession || !!editingSessionId || editingGroup || editingContent ||
+    editingLeaders || editingReferences || savingContent;
+  const noticeTheme = /^(发布成功|已保存定时发布|定时发布已取消|已标记|活动详情已保存|场次已(保存|新增|归档)|本场次已取消|本期已归档|活动已下架|本期视频回顾|已核对(本期|场次)回顾发布回执)/.test(message)
+    ? "success" : "error";
 
   return (
     <div className="page-content detail-page">
-      <Link className="back-link" href="/activities">
-        <ArrowLeft /> 返回活动期次
-      </Link>
+      <ActivityListBackLink className="back-link">
+        <ArrowLeftIcon aria-hidden="true" /> 返回活动管理
+      </ActivityListBackLink>
       {message && (
-        <div
-          className={`inline-message ${/^(发布成功|已标记|封面与图文详情已保存|场次已(保存|新增|归档)|本场次已取消|本期已归档|活动已下架|本期视频回顾)/.test(message) ? "success" : "error"}`}
-        >
-          {message}
+        <div className="activity-detail-notice" role={noticeTheme === "success" ? "status" : "alert"}>
+          <Alert theme={noticeTheme} message={message} />
         </div>
       )}
       {violations.length > 0 && (
-        <div className="violation-list">
-          <b>
-            <AlertTriangle /> 发布检查未通过
-          </b>
-          {violations.map((item) => (
-            <span key={item}>{item}</span>
-          ))}
+        <div className="activity-detail-notice" role="alert">
+          <Alert theme="warning" title="发布检查未通过"
+            message={<ul className="activity-publication-violations">
+              {violations.map((item) => <li key={item}>{item}</li>)}
+            </ul>} />
         </div>
       )}
       <section className="detail-hero">
@@ -2622,11 +1679,14 @@ export default function ActivityDetailPage() {
             }}
           />
         )}
-        <div>
-          <span className="eyebrow">
-            {detail.series.title}
-            {detail.instance.issue_no > 0 ? ` · 第 ${detail.instance.issue_no} 期` : ""}
-          </span>
+        <div className="detail-hero-copy">
+          <div className="detail-hero-meta">
+            <span className="eyebrow">
+              {detail.series.title}
+              {detail.instance.issue_no > 0 ? ` · 第 ${detail.instance.issue_no} 期` : ""}
+            </span>
+            <ActivityStatusTag status={detail.instance.status} instance />
+          </div>
           <h2>{detail.instance.title}</h2>
           <p>
             {detail.instance.publication_version > 0
@@ -2641,15 +1701,128 @@ export default function ActivityDetailPage() {
             </p>
           )}
         </div>
-        <span className={`status-pill ${detail.instance.status}`}>
-          {statusLabel[detail.instance.status] || detail.instance.status}
-        </span>
       </section>
-      <section className="panel no-top-margin">
+      <nav className="activity-workflow-tabs" aria-label="活动工作区">
+        {[{ key: "edit", label: "编辑活动" }, { key: "preview", label: "预览活动" }, { key: "manage", label: "发布与场次" }].map(({ key, label }) => (
+          <Button key={key} tag="button" type="button" theme={view === key ? "primary" : "default"}
+            variant={view === key ? "base" : "text"} aria-current={view === key ? "page" : undefined}
+            onClick={() => {
+              if (view === key) return;
+              const url = new URL(window.location.href);
+              url.searchParams.set("mode", key);
+              window.history.replaceState(null, "", url.pathname + url.search);
+            }}>
+            {label}
+          </Button>
+        ))}
+      </nav>
+      <ActivityEditorNav hidden={view !== "edit"} groupJoinHref="#activity-group-join" />
+      {publicationPending && !publishing && (
+        <section className="activity-detail-notice" role="alert">
+          <Alert theme="warning" message={
+            <div className="activity-recovery-row">
+              <p>上次发布结果尚未确认，请先核对原操作。活动编辑与其他场次操作暂时暂停。</p>
+              <Button tag="button" type="button" theme="primary" disabled={publicationBusy} onClick={() => {
+                setMessage(""); setViolations([]); setPublishConfirm(true);
+              }}>核对上次发布</Button>
+            </div>
+          } />
+        </section>
+      )}
+      {sessionCreateRecovery && (
+        <section className="activity-detail-notice" aria-label="待核对场次新增">
+          <Alert theme="warning" message={
+            <div className="activity-recovery-row">
+              <p role="status">场次「{sessionCreateRecovery.draft.title}」的新增结果尚未确认。</p>
+              <Button tag="button" type="button" variant="outline" disabled={!operationGuard.ready || savingSession || publishing}
+                onClick={() => { setSessionCreateError(""); setSessionCreateConfirm(sessionCreateRecovery); }}>
+                核对上次新增场次
+              </Button>
+            </div>
+          } />
+        </section>
+      )}
+      {visibleReviewRecoveries.length > 0 && (
+        <section className="activity-detail-notice" aria-label="待核对回顾发布">
+          <Alert theme="warning" message={
+            <div className="activity-recovery-list">
+              {visibleReviewRecoveries.map((pending) => (
+                <div key={pending.sessionId || "instance"} className="activity-recovery-row">
+                  <p role="status">「{pending.title}」{pending.checkpoint
+                    ? "的回顾发布结果尚未确认。"
+                    : "的旧版回顾只保存了操作键，原请求内容缺失。请人工核对发布记录。"}</p>
+                  {pending.checkpoint && <Button tag="button" type="button" variant="outline"
+                    disabled={reviewControlsBusy}
+                    aria-label={pending.sessionId ? `核对场次回顾 ${pending.title}` : undefined}
+                    onClick={() => openReviewRecovery(pending)}>
+                    {pending.sessionId ? "核对场次回顾" : "核对上次回顾发布"}
+                  </Button>}
+                </div>
+              ))}
+            </div>
+          } />
+        </section>
+      )}
+      {cancellationPending && !cancelling && (
+        <section className="activity-detail-notice" role="alert">
+          <Alert theme="warning" message={
+            <div className="activity-recovery-row">
+              <p>下架操作尚未核对完成，请先核对原请求，再编辑或进行其他活动操作。</p>
+              <Button tag="button" type="button" theme="primary" onClick={() => void cancelInstance()}>核对下架结果</Button>
+            </div>
+          } />
+        </section>
+      )}
+      {pendingLifecycles.length > 0 && (
+        <section className="activity-detail-notice" aria-label="待核对活动操作">
+          <Alert theme="warning" message={
+            <div className="activity-recovery-list">
+              <p role="status">上次结束或归档结果尚未确认，请核对原请求。</p>
+              {pendingLifecycles.map(({ target }) => (
+                <div key={lifecycleRecoveryKey(target)} className="activity-recovery-row">
+                  {target.kind === "archive-session" && <p>{target.title}</p>}
+                  <Button tag="button" type="button" variant="outline" disabled={lifecycleControlsBusy}
+                    aria-label={target.kind === "archive-session" ? `${lifecycleLabels[target.kind].retry} ${target.title}` : undefined}
+                    onClick={() => confirmLifecycle(target)}>
+                    {lifecycleLabels[target.kind].retry}
+                  </Button>
+                </div>
+              ))}
+            </div>
+          } />
+        </section>
+      )}
+      <ActivityHomeVisibility key={detail.series.id} instance={detail.instance} series={detail.series}
+        disabled={publicationPending || publishing || scheduleBusy || scheduleNeedsReview || cancellationPending || cancelling || completing || !!editingSessionId || editingGroup || editingContent || editingLeaders || editingReferences || savingSession || creatingSession}
+        onSaved={async () => { const fresh = await api<InstanceDetail>(`/instances/${params.instanceId}`); setDetail(fresh); }} />
+      <div className={`activity-maintenance-layout activity-workspace-${view}`}>
+      <div className="editor-form" hidden={view !== "edit"}>
+      <fieldset className="editor-fieldset" disabled={activityWriteLocked}>
+      <ActivityBasicPresentationEditor key={detail.instance.id} instance={detail.instance} seriesTitle={detail.series.title} sessions={detail.sessions}
+        disabled={activityWriteLocked || editingGroup || editingContent || editingLeaders || editingReferences || savingContent || completing || savingSession || creatingSession || Boolean(archivingTarget)}
+        onEditingChange={setEditingSessionId} onPreviewChange={setBasicPreview} onSaved={async () => {
+          const fresh = await api<InstanceDetail>(`/instances/${params.instanceId}`);
+          setDetail(fresh);
+        }} />
+
+      <ActivityDetailsEditor key={detail.instance.id} instance={detail.instance}
+        disabled={editingGroup || editingReferences || editingLeaders || publishing || cancelling || completing || creatingSession || !!archivingTarget || !!editingSessionId || savingSession}
+        onEditingChange={setEditingContent} onBusyChange={setSavingContent} onPreviewChange={setEditBlocks}
+        onSaved={async () => { const fresh = await api<InstanceDetail>(`/instances/${params.instanceId}`); setDetail(fresh); }} />
+      <ActivityLeadersEditor key={`leaders-${detail.instance.id}`} instanceId={detail.instance.id} disabled={editingReferences || editingGroup || editingContent || publishing || cancelling || completing || creatingSession || !!archivingTarget || !!editingSessionId || savingSession || ["archived","cancelled"].includes(detail.instance.status)} onEditingChange={setEditingLeaders} onPreviewChange={setLeaderPreview} />
+      <section className="panel activity-editor-section" id="activity-previous"><div className="panel-head"><div><h2>往期精彩</h2><p>手动引用同系列的公开回顾。</p></div></div><PreviousReviewSelector key={detail.series.id} instanceId={detail.instance.id} seriesId={detail.series.id} onEditingChange={setEditingPrevious} disabled={activityWriteLocked || !!archivingTarget||!!editingSessionId||savingSession||creatingSession||editingQuestionnaire||editingGroup||editingContent||editingLeaders||completing||["cancelled","archived"].includes(detail.instance.status)} onPreview={setPreviousPreview}/></section>
+      <QuestionnaireSettingsEditor key={detail.series.id} instanceId={detail.instance.id} disabled={editingPrevious||editingGroup||editingContent||editingLeaders||publishing||cancelling||completing||creatingSession||!!editingSessionId||savingSession||["cancelled","archived","completed"].includes(detail.instance.status)} onEditingChange={setEditingQuestionnaire}/>
+      <ActivityGroupJoinEditor instance={detail.instance} disabled={editingContent || editingLeaders || editingReferences || savingContent || publishing || cancelling || completing || savingSession || creatingSession || !!archivingTarget || !!editingSessionId} onEditingChange={setEditingGroup} onSaved={async () => { const fresh = await api<InstanceDetail>(`/instances/${params.instanceId}`); setDetail(fresh); }} />
+
+      </fieldset>
+      </div>
+      <div className="activity-management-pane" hidden={view !== "manage"}>
+      <div hidden={publicationPending || cancellationPending}>
+      <section className="panel no-top-margin activity-editor-section" id="activity-session-settings">
         <div className="panel-head">
           <div>
-            <h2>活动场次</h2>
-            <p>发布前请确认所有场次的时间、地点和人数设置。</p>
+            <h2>发布与场次管理</h2>
+            <p>发布前会核对内容、问卷、人物和场次。场次设置在「编辑活动」中维护。</p>
           </div>
           <div className="panel-actions">
             {detail.series.status !== "archived" && detail.sessions.length > 0 && (
@@ -2657,53 +1830,45 @@ export default function ActivityDetailPage() {
                 className="secondary-button"
                 href={`/activities/new?copy_instance_id=${detail.instance.id}`}
               >
-                <Plus /> 复制为新一期
+                <AddIcon /> 复制为新一期
               </Link>
             )}
             {detail.instance.status === "draft" && (
-              <button
-                className="secondary-button"
+              <Button
+                tag="button"
+                type="button"
+                variant="outline"
+                icon={<AddIcon aria-hidden="true" />}
                 onClick={beginSessionCreate}
-                disabled={savingSession || Boolean(editingSessionId) || creatingSession}
+                disabled={savingSession || (Boolean(editingSessionId) || (editingGroup || editingContent || editingLeaders || editingReferences) || savingContent) || creatingSession || Boolean(sessionCreateRecovery)}
               >
-                <Plus /> 新增场次
-              </button>
+                新增场次
+              </Button>
             )}
-            {canComplete && (
-              <button
-                className="secondary-button"
-                onClick={() => void complete()}
-                disabled={
-                  completing ||
-                  publishing ||
-                  cancelling ||
-                  Boolean(archivingTarget) ||
-                  savingSession ||
-                  creatingSession ||
-                  Boolean(editingSessionId)
-                }
+            {canComplete && !pendingLifecycles.some(({ target }) => target.kind === "complete") && (
+              <Button tag="button" type="button" variant="outline" icon={<CheckCircleIcon aria-hidden="true" />}
+                onClick={() => confirmLifecycle({ kind: "complete", id: detail.instance.id, title: detail.instance.title })}
+                disabled={lifecycleControlsBusy || pendingLifecycles.length > 0}
               >
-                <CheckCircle2 /> {completing ? "正在标记…" : "标记为已结束"}
-              </button>
+                标记为已结束
+              </Button>
             )}
-            {detail.instance.status === "completed" && (
-              <button
-                className="secondary-button"
-                onClick={() => void archiveInstance()}
-                disabled={
-                  Boolean(archivingTarget) ||
-                  completing ||
-                  publishing ||
-                  cancelling ||
-                  savingSession
-                }
+            {detail.instance.status === "completed" && !pendingLifecycles.some(({ target }) => target.kind === "archive-instance") && (
+              <Button tag="button" type="button" variant="outline" icon={<CheckCircleIcon aria-hidden="true" />}
+                onClick={() => confirmLifecycle({ kind: "archive-instance", id: detail.instance.id, title: detail.instance.title })}
+                disabled={lifecycleControlsBusy || pendingLifecycles.length > 0}
               >
-                <CheckCircle2 /> {archivingTarget === "instance" ? "正在归档…" : "归档本期"}
-              </button>
+                归档本期
+              </Button>
             )}
-            {detail.instance.status === "published" && (
-              <button
-                className="secondary-button danger-button"
+            {(detail.instance.status === "published" || cancellationPending) && (
+              <Button
+                tag="button"
+                type="button"
+                theme="danger"
+                variant="outline"
+                icon={<DeleteIcon aria-hidden="true" />}
+                loading={cancelling}
                 onClick={() => void cancelInstance()}
                 disabled={
                   cancelling ||
@@ -2712,122 +1877,92 @@ export default function ActivityDetailPage() {
                   Boolean(archivingTarget) ||
                   savingSession ||
                   creatingSession ||
-                  Boolean(editingSessionId)
+                  (Boolean(editingSessionId) || (editingGroup || editingContent || editingLeaders || editingReferences) || savingContent)
                 }
               >
-                <Trash2 /> {cancelling ? "正在下架…" : "下架活动"}
-              </button>
+                {cancelling ? "正在下架…" : cancellationPending ? "核对下架结果" : "下架活动"}
+              </Button>
             )}
-            <button
-              className="primary-button"
-              onClick={publish}
-              disabled={
-                publishing ||
-                cancelling ||
-                Boolean(archivingTarget) ||
-                savingSession ||
-                creatingSession ||
-                Boolean(editingSessionId) ||
-                detail.sessions.length === 0 ||
-                !canPublish
-              }
+            {canPublish && <Button
+              tag="button"
+              type="button"
+              theme="primary"
+              icon={<SendIcon aria-hidden="true" />}
+              loading={publishing}
+              onClick={() => setPublishConfirm(true)}
+              disabled={newPublicationBlocked}
             >
-              <Send />{" "}
               {publishing
                 ? "正在发布…"
-                : !canPublish
-                  ? "当前状态不可发布"
-                  : detail.instance.status === "published"
-                    ? "更新小程序内容"
-                    : "发布到小程序"}
-            </button>
+                : detail.instance.status === "published"
+                  ? "更新小程序内容"
+                  : "发布到小程序"}
+            </Button>}
             {(detail.instance.status === "draft" ||
-              detail.instance.status === "pending_publish") && (
+              detail.instance.status === "pending_publish" || scheduleNeedsReview) && (
               <div className="schedule-publication-form">
-                {latestSchedule && (
+                 {latestSchedule && latestScheduleStatus && (
                   <div className="schedule-publication-status">
-                    <span>
-                      定时发布：
-                      {latestSchedule.status === "pending"
-                        ? "等待执行"
-                        : latestSchedule.status === "processing"
-                          ? "执行中"
-                          : latestSchedule.status === "completed"
-                            ? "已完成"
-                            : latestSchedule.status === "cancelled"
-                              ? "已取消"
-                              : "执行失败"}
-                      · {formatShanghaiDateTime(latestSchedule.scheduled_at)}
-                    </span>
+                    <div className="schedule-publication-meta">
+                      <span>定时发布</span>
+                      <Tag size="small" variant="light" theme={latestScheduleStatus.theme}>{latestScheduleStatus.label}</Tag>
+                      <span>{formatShanghaiDateTime(latestSchedule.scheduled_at)}</span>
+                    </div>
                     {latestSchedule.last_error && <small>原因：{latestSchedule.last_error}</small>}
                   </div>
                 )}
-                <label>
-                  定时发布
-                  <input
-                    type="datetime-local"
-                    value={scheduledAtLocal}
-                    onChange={(event) => setScheduledAtLocal(event.target.value)}
-                    disabled={scheduling || publishing || cancelling || completing}
-                    aria-label="计划发布时间"
-                  />
-                </label>
-                <button
-                  className="secondary-button"
+                <ActivityDateTimeField label="计划发布时间" field="scheduledAt" value={scheduledAtLocal}
+                  onChange={setScheduledAtLocal} disabled={publicationScheduleBlocked || scheduleNeedsReview || Boolean(activeSchedule)} />
+                <Button
+                  tag="button"
+                  variant="outline"
                   type="button"
-                  onClick={() => void schedulePublication()}
+                  onClick={() => confirmScheduleAction("schedule")}
                   disabled={
-                    !scheduledAtLocal ||
-                    scheduling ||
-                    cancellingSchedule ||
-                    publishing ||
-                    cancelling ||
-                    completing ||
-                    Boolean(activeSchedule && !scheduleRetryPending)
+                    publicationScheduleBlocked || Boolean(scheduleCancellationRecovery) ||
+                    (!scheduleRecovery && (!scheduledAtLocal || Boolean(activeSchedule)))
                   }
                 >
-                  {scheduling ? "正在保存…" : "保存定时发布"}
-                </button>
-                {activeSchedule?.status === "pending" && (
-                  <button
-                    className="secondary-button danger-outline"
+                  {isScheduling ? "正在保存…" : scheduleRecovery ? "核对上次定时发布" : "保存定时发布"}
+                </Button>
+                {(activeSchedule?.status === "pending" || scheduleCancellationRecovery) && (
+                  <Button
+                    tag="button"
+                    theme="danger"
+                    variant="outline"
                     type="button"
-                    onClick={() => void cancelScheduledPublication()}
-                    disabled={
-                      cancellingSchedule || scheduling || publishing || cancelling || completing
-                    }
+                    onClick={() => confirmScheduleAction("cancel")}
+                    disabled={publicationScheduleBlocked || Boolean(scheduleRecovery)}
                   >
-                    {cancellingSchedule ? "正在取消…" : "取消定时发布后改期"}
-                  </button>
+                    {isCancellingSchedule ? "正在取消…" : scheduleCancellationRecovery ? "核对上次取消排期" : "取消定时发布后改期"}
+                  </Button>
                 )}
               </div>
             )}
           </div>
         </div>
         {detail.instance.status === "published" && !allSessionsTerminalState && (
-          <div className="completion-note">
-            <Info />{" "}
-            <span>
-              至少一场结束且其余场次结束或取消后，这里会出现「标记为已结束」。点击后本期才会进入小程序的「往期活动」。
-            </span>
+          <div className="activity-completion-note">
+            <Alert theme="info" message="至少一场结束且其余场次结束或取消后，可标记为已结束。" />
           </div>
         )}
         {detail.instance.status === "published" && allSessionsTerminalState && !completionReady && (
-          <div className="completion-note">
-            <Info />{" "}
-            <span>本期所有场次均已取消，不能标记为已结束；可使用「下架活动」收口本期。</span>
+          <div className="activity-completion-note">
+            <Alert theme="warning" message="本期所有场次均已取消，可使用「下架活动」收口本期。" />
           </div>
         )}
         {detail.instance.status === "completed" && (
-          <div className="completion-note completion-note-success">
-            <CheckCircle2 />{" "}
-            <span>本期已结束，已按场次终态收口，并会出现在小程序底部「往期活动」入口。</span>
+          <div className="activity-completion-note">
+            <Alert theme="success" message="本期已结束，发布回顾后会出现在小程序的往期活动中。" />
           </div>
         )}
-        {creatingSession && sessionEditDraft && (
+        {creatingSession && sessionEditDraft && detail.instance.status === "draft" && (
           <SessionEditor
             draft={sessionEditDraft}
-            disabled={savingSession}
+            seriesId={detail.instance.series_id}
+            sessions={detail.sessions}
+            disabled={savingSession || (editingGroup || editingContent || editingLeaders || editingReferences) || savingContent}
+            locked={Boolean(sessionCreateRecovery)}
             saveLabel="保存并新增场次"
             onChange={patchSessionEdit}
             onCancel={cancelSessionEdit}
@@ -2838,73 +1973,41 @@ export default function ActivityDetailPage() {
           {detail.sessions.length === 0 ? (
             <div className="empty-card">尚无完整场次，请重新从新建流程创建。</div>
           ) : (
-            detail.sessions.map((session, index) => {
-              const editing = editingSessionId === session.id && sessionEditDraft;
+            detail.sessions.map((session) => {
               return (
                 <article className="session-card" key={session.id}>
-                  <span className="session-number">{String(index + 1).padStart(2, "0")}</span>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 8,
-                        justifyContent: "space-between",
-                        flexWrap: "wrap",
-                      }}
-                    >
-                      <h3>{session.title}</h3>
-                      {detail.instance.status === "draft" &&
-                        session.status === "draft" &&
-                        !editing && (
-                          <button
-                            type="button"
-                            className="secondary-button"
-                            onClick={() => beginSessionEdit(session)}
-                            disabled={Boolean(archivingTarget)}
-                          >
-                            <Pencil /> 编辑场次
-                          </button>
-                        )}
-                      {session.status === "ended" && !editing && (
-                        <button
-                          type="button"
-                          className="secondary-button"
-                          onClick={() => void archiveSession(session)}
-                          disabled={Boolean(archivingTarget)}
+                  <div className="activity-session-card-copy">
+                    <div className="activity-session-card-header">
+                      <div className="activity-session-card-title">
+                        <h3>{session.title}</h3>
+                        <ActivityStatusTag status={session.status} />
+                      </div>
+                      {session.status === "ended" && !pendingLifecycles.some(({ target }) => target.kind === "archive-session" && target.id === session.id) && (
+                        <Button tag="button" type="button" variant="outline" icon={<CheckCircleIcon aria-hidden="true" />}
+                          onClick={() => confirmLifecycle({ kind: "archive-session", id: session.id, title: session.title })}
+                          disabled={lifecycleControlsBusy || pendingLifecycles.length > 0}
                         >
-                          <CheckCircle2 />{" "}
-                          {archivingTarget === session.id ? "正在归档…" : "归档场次"}
-                        </button>
+                          归档场次
+                        </Button>
                       )}
                     </div>
                     <p>
-                      <Calendar />{" "}
+                      <CalendarIcon aria-hidden="true" />{" "}
                       {session.session_start_at
                         ? formatShanghaiDateTime(session.session_start_at)
                         : "未设置"}
                     </p>
                     <p>
-                      <MapPin />{" "}
+                      <LocationIcon aria-hidden="true" />{" "}
                       {session.delivery_mode === "online"
                         ? session.online_participation_mode
                         : `${session.venue_name || ""} ${session.address || ""}`}
                     </p>
                     <p>
-                      <Users /> {session.confirmed_registration_count} / {session.capacity ?? "—"}{" "}
+                      <UsergroupIcon aria-hidden="true" /> {session.confirmed_registration_count} / {session.capacity ?? "—"}{" "}
                       人
                     </p>
-                    {editing && (
-                      <SessionEditor
-                        draft={sessionEditDraft}
-                        disabled={savingSession}
-                        saveLabel="保存场次"
-                        onChange={patchSessionEdit}
-                        onCancel={cancelSessionEdit}
-                        onSave={() => void saveSessionEdit()}
-                      />
-                    )}
-                    {detail.instance.status === "published" && !editing && (
+                    {detail.instance.status === "published" && (
                       <SessionCancellation
                         session={session}
                         disabled={cancelling || publishing || Boolean(archivingTarget)}
@@ -2916,583 +2019,43 @@ export default function ActivityDetailPage() {
                       />
                     )}
                   </div>
-                  <span className={`status-pill ${session.status}`}>
-                    {statusLabel[session.status] || session.status}
-                  </span>
                 </article>
               );
             })
           )}
         </div>
       </section>
-      <section className="panel">
+      {(showReviewMaterials || pendingInstanceReview) && <section className="panel activity-review-panel" aria-label="回顾与场次资源">
         <div className="panel-head">
-          <div>
-            <h2>公开回顾资源</h2>
-            <p>只读读取已审核、已发布的资源关系；正文、文件和外部链接仍由公开回顾链路按块授权。</p>
-          </div>
+          <h2>回顾与场次资源</h2>
           {reviewStatus && (
-            <span
-              className={`status-pill ${reviewStatus.public_review_available ? "published" : "draft"}`}
-            >
+            <Tag size="small" variant="light" theme={reviewStatus.public_review_available ? "success" : "default"}>
               {reviewStatus.public_review_available ? "已有公开回顾" : "暂无公开回顾"}
-            </span>
+            </Tag>
           )}
         </div>
-        <div style={{ padding: "18px 22px", borderTop: "1px solid var(--line)" }}>
+        <div className="activity-review-panel-body">
           {reviewStatusLoading ? (
-            <p className="brand-hero-hint">
-              <Info /> 正在读取公开资源状态…
-            </p>
+            <div role="status"><Loading size="small" text="正在读取公开资源状态…" /></div>
           ) : reviewStatusError ? (
-            <div className="inline-message error">{reviewStatusError}</div>
+            <div role="alert"><Alert theme="error" message={reviewStatusError} /></div>
           ) : reviewStatus ? (
             <>
-              <div className="metric-grid compact">
-                <article className="metric blue">
-                  <span>本期回顾资料</span>
-                  <strong>{reviewStatus.instance_review_document_count}</strong>
-                  <small>公开回顾读取器实际返回</small>
-                </article>
-                <article className="metric yellow">
-                  <span>场次公开资源</span>
-                  <strong>{reviewStatus.public_session_resource_count}</strong>
-                  <small>公开回顾读取器实际返回</small>
-                </article>
-                <article
-                  className={`metric ${reviewStatus.public_review_eligible ? "green" : "yellow"}`}
-                >
-                  <span>公开资格</span>
-                  <strong>{reviewStatus.public_review_eligible ? "可查看" : "待结束"}</strong>
-                  <small>
-                    {reviewStatus.latest_published_at
-                      ? `最近发布 ${formatShanghaiDateTime(reviewStatus.latest_published_at)}`
-                      : "尚无发布记录"}
-                  </small>
-                </article>
-              </div>
-              {reviewStatus.public_review_eligible ? (
-                <div
-                  className="review-resource-form"
-                  style={{
-                    marginTop: 16,
-                    padding: 14,
-                    border: "1px solid var(--line)",
-                    borderRadius: 8,
-                    background: "#fbfcfe",
-                  }}
-                >
-                  <div style={{ display: "grid", gap: 4, marginBottom: 10 }}>
-                    <b style={{ color: "var(--navy)" }}>新增本期活动回顾</b>
-                    <span className="brand-hero-hint" style={{ margin: 0 }}>
-                      至少选择一项视频号、照片、录音梳理或活动资料。提交前可调整照片顺序并取消选入；服务端会记录审核证据并立即发布到往期活动。
-                    </span>
-                    {reviewSubmitPending && (
-                      <span className="brand-hero-hint" style={{ margin: 0 }}>
-                        上次发布结果尚未确认。重试会原样发送上次的标题、资料和版本；当前表单修改不会影响该请求。
-                      </span>
-                    )}
-                  </div>
-                  <div className="field-grid">
-                    <label>
-                      回顾标题 <span className="required-mark">*</span>
-                      <input
-                        value={reviewTitle}
-                        disabled={savingReview}
-                        onChange={(event) => setReviewTitle(event.target.value)}
-                        placeholder="例如：本期视频回顾"
-                        required={true}
-                        aria-required={true}
-                      />
-                    </label>
-                    <label>
-                      视频号链接（可选）
-                      <input
-                        value={reviewVideoURL}
-                        disabled={savingReview}
-                        onChange={(event) => setReviewVideoURL(event.target.value)}
-                        placeholder="https://…（需在服务端白名单内）"
-                        inputMode="url"
-                      />
-                    </label>
-                    <label>
-                      视频号 ID（可选）{" "}
-                      {(reviewFinderUserName.trim() || reviewFeedID.trim()) && (
-                        <span className="required-mark">*</span>
-                      )}
-                      <input
-                        value={reviewFinderUserName}
-                        disabled={savingReview}
-                        onChange={(event) => setReviewFinderUserName(event.target.value)}
-                        placeholder="sph…（视频号助手首页）"
-                        required={Boolean(reviewFinderUserName.trim() || reviewFeedID.trim())}
-                      />
-                    </label>
-                    <label>
-                      视频 ID（可选）{" "}
-                      {(reviewFinderUserName.trim() || reviewFeedID.trim()) && (
-                        <span className="required-mark">*</span>
-                      )}
-                      <input
-                        value={reviewFeedID}
-                        disabled={savingReview}
-                        onChange={(event) => setReviewFeedID(event.target.value)}
-                        placeholder="feedId（视频号助手内容管理）"
-                        required={Boolean(reviewFinderUserName.trim() || reviewFeedID.trim())}
-                      />
-                    </label>
-                    <span className="full brand-hero-hint">
-                      原生视频回顾请同时填写两个 ID；旧网页链接与这组 ID 选择其一。
-                    </span>
-                    <label className="full">
-                      回顾描述（可选）
-                      <textarea
-                        rows={3}
-                        value={reviewDescription}
-                        disabled={savingReview}
-                        onChange={(event) => setReviewDescription(event.target.value)}
-                        placeholder="补充本期活动的精彩内容、嘉宾或讨论摘要"
-                      />
-                    </label>
-                    <div className="full" style={{ display: "grid", gap: 8 }}>
-                      <div
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          gap: 8,
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <b style={{ color: "var(--navy)" }}>活动照片（可选）</b>
-                        <button
-                          type="button"
-                          className="secondary-button"
-                          disabled={savingReview || reviewPhotoRows.length >= 30}
-                          onClick={addReviewPhoto}
-                        >
-                          添加照片地址
-                        </button>
-                      </div>
-                      <span className="brand-hero-hint" style={{ margin: 0 }}>
-                        仅接受服务端外链白名单中的 HTTPS
-                        图片地址；行顺序就是发布顺序，取消“发布”即可暂不选入。不上传原始字节。
-                      </span>
-                      {reviewPhotoRows.length === 0 ? (
-                        <span className="brand-hero-hint" style={{ margin: 0 }}>
-                          尚未添加照片地址。
-                        </span>
-                      ) : (
-                        reviewPhotoRows.map((row, index) => (
-                          <div
-                            key={row.id}
-                            style={{
-                              display: "grid",
-                              gridTemplateColumns: "auto 1fr auto auto auto",
-                              gap: 8,
-                              alignItems: "center",
-                            }}
-                          >
-                            <input
-                              type="checkbox"
-                              checked={row.enabled}
-                              disabled={savingReview}
-                              aria-label={`发布第 ${index + 1} 张照片`}
-                              onChange={(event) =>
-                                updateReviewPhoto(index, { enabled: event.target.checked })
-                              }
-                            />
-                            <label>
-                              照片地址{" "}
-                              {row.enabled && (
-                                <span className="required-mark" aria-hidden="true">
-                                  *
-                                </span>
-                              )}
-                              <input
-                                value={row.url}
-                                required={row.enabled}
-                                aria-required={row.enabled}
-                                disabled={savingReview}
-                                aria-label={`第 ${index + 1} 张照片地址`}
-                                onChange={(event) =>
-                                  updateReviewPhoto(index, { url: event.target.value })
-                                }
-                                placeholder="https://…（需在服务端白名单内）"
-                                inputMode="url"
-                              />
-                            </label>
-                            <button
-                              type="button"
-                              className="secondary-button"
-                              disabled={savingReview || index === 0}
-                              aria-label={`第 ${index + 1} 张照片上移`}
-                              onClick={() =>
-                                setReviewPhotoRows((current) => moveReviewPhoto(current, index, -1))
-                              }
-                            >
-                              ↑
-                            </button>
-                            <button
-                              type="button"
-                              className="secondary-button"
-                              disabled={savingReview || index === reviewPhotoRows.length - 1}
-                              aria-label={`第 ${index + 1} 张照片下移`}
-                              onClick={() =>
-                                setReviewPhotoRows((current) => moveReviewPhoto(current, index, 1))
-                              }
-                            >
-                              ↓
-                            </button>
-                            <button
-                              type="button"
-                              className="secondary-button"
-                              disabled={savingReview}
-                              aria-label={`删除第 ${index + 1} 张照片`}
-                              onClick={() =>
-                                setReviewPhotoRows((current) => removeReviewPhoto(current, index))
-                              }
-                            >
-                              删除
-                            </button>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                    {privateReviewMediaEnabled && (
-                      <div className="full" style={{ display: "grid", gap: 8 }}>
-                        <b style={{ color: "var(--navy)" }}>平台内原始资料（私有审核）</b>
-                        <span className="brand-hero-hint" style={{ margin: 0 }}>
-                          文件先私有暂存。下载核对实际内容并逐份确认后，才可随本期回顾提交审核发布；未确认的文件会按保留期清理。
-                        </span>
-                        <input
-                          ref={reviewFileInput}
-                          type="file"
-                          accept=".jpg,.jpeg,.png,.webp,.mp4,.mp3,.pdf"
-                          style={{ display: "none" }}
-                          onChange={(event) => {
-                            const file = event.target.files?.[0];
-                            event.target.value = "";
-                            if (file) void selectReviewMediaFile(file);
-                          }}
-                        />
-                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                          <button
-                            type="button"
-                            className="secondary-button"
-                            disabled={
-                              savingReview ||
-                              uploadingReviewFile ||
-                              hashingReviewFile ||
-                              pendingReviewFileReady ||
-                              reviewSubmitPending
-                            }
-                            onClick={() => reviewFileInput.current?.click()}
-                          >
-                            {uploadingReviewFile || hashingReviewFile
-                              ? "正在校验并暂存…"
-                              : "选择原始文件"}
-                          </button>
-                          {pendingReviewFileReady && (
-                            <>
-                              <button
-                                type="button"
-                                className="secondary-button"
-                                disabled={uploadingReviewFile}
-                                onClick={() => void completeReviewMediaUpload()}
-                              >
-                                用同一操作键重试上传
-                              </button>
-                              <button
-                                type="button"
-                                className="secondary-button"
-                                disabled={uploadingReviewFile}
-                                onClick={() => {
-                                  pendingReviewFile.current = null;
-                                  setPendingReviewFileReady(false);
-                                  setMessage("已放弃本次未确认上传；已选中对象将按保留期清理。");
-                                }}
-                              >
-                                放弃本次上传
-                              </button>
-                            </>
-                          )}
-                        </div>
-                        {reviewFiles.map((item) => (
-                          <div
-                            key={item.fileID}
-                            style={{
-                              display: "flex",
-                              gap: 8,
-                              alignItems: "center",
-                              flexWrap: "wrap",
-                            }}
-                          >
-                            <span>
-                              {item.localName} · {item.kind} · {(item.size / (1 << 20)).toFixed(1)}{" "}
-                              MiB
-                            </span>
-                            <a
-                              className="table-link"
-                              href={`/api/v1/xiangwan/admin/media-upload-intents/${encodeURIComponent(item.fileID)}/preview`}
-                              download
-                              onClick={() =>
-                                setReviewFiles((current) =>
-                                  current.map((row) =>
-                                    row.fileID === item.fileID
-                                      ? { ...row, previewOpened: true, reviewed: false }
-                                      : row,
-                                  ),
-                                )
-                              }
-                            >
-                              下载核对原始文件
-                            </a>
-                            <label style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-                              <input
-                                type="checkbox"
-                                checked={item.reviewed}
-                                disabled={
-                                  !item.previewOpened || savingReview || reviewSubmitPending
-                                }
-                                onChange={(event) =>
-                                  setReviewFiles((current) =>
-                                    current.map((row) =>
-                                      row.fileID === item.fileID
-                                        ? { ...row, reviewed: event.target.checked }
-                                        : row,
-                                    ),
-                                  )
-                                }
-                              />
-                              已人工核对内容
-                            </label>
-                            <button
-                              type="button"
-                              className="secondary-button"
-                              disabled={savingReview || reviewSubmitPending}
-                              onClick={() =>
-                                setReviewFiles((current) =>
-                                  current.filter((row) => row.fileID !== item.fileID),
-                                )
-                              }
-                            >
-                              移除
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    <div className="full" style={{ display: "grid", gap: 8 }}>
-                      <b style={{ color: "var(--navy)" }}>录音梳理（可选，飞书链接）</b>
-                      <p>
-                        {reviewRecording.added
-                          ? reviewRecording.enabled
-                            ? "已添加 · 前台展示"
-                            : "已添加 · 暂时隐藏"
-                          : "未添加"}
-                        。链接留空时显示“暂未配置链接”。
-                      </p>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        disabled={savingReview}
-                        onClick={() =>
-                          setReviewRecording((current) => ({
-                            ...current,
-                            added: !current.added,
-                            enabled: !current.added,
-                          }))
-                        }
-                      >
-                        {reviewRecording.added ? "移除卡片" : "添加录音梳理卡片"}
-                      </button>
-                      <label style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        <input
-                          type="checkbox"
-                          checked={reviewRecording.enabled}
-                          disabled={savingReview}
-                          onChange={(event) =>
-                            setReviewRecording((current) => ({
-                              ...current,
-                              added: true,
-                              enabled: event.target.checked,
-                            }))
-                          }
-                        />
-                        前台展示录音梳理
-                      </label>
-                      <div className="field-grid">
-                        <label>
-                          显示名称{" "}
-                          {reviewRecording.added && (
-                            <span className="required-mark" aria-hidden="true">
-                              *
-                            </span>
-                          )}
-                          <input
-                            value={reviewRecording.title}
-                            disabled={savingReview}
-                            onChange={(event) =>
-                              setReviewRecording((current) => ({
-                                ...current,
-                                added: true,
-                                title: event.target.value,
-                              }))
-                            }
-                            placeholder="例如：第 12 期讨论纪要"
-                            required={Boolean(reviewRecording.added)}
-                            aria-required={Boolean(reviewRecording.added)}
-                          />
-                        </label>
-                        <label>
-                          副标题
-                          <input
-                            value={reviewRecording.subtitle}
-                            disabled={savingReview}
-                            onChange={(event) =>
-                              setReviewRecording((current) => ({
-                                ...current,
-                                added: true,
-                                subtitle: event.target.value,
-                              }))
-                            }
-                            placeholder="例如：核心观点 · 16 分钟阅读"
-                          />
-                        </label>
-                        <label className="full">
-                          飞书链接（可选，留空显示“暂未配置链接”）
-                          <input
-                            value={reviewRecording.url}
-                            disabled={savingReview}
-                            onChange={(event) =>
-                              setReviewRecording((current) => ({
-                                ...current,
-                                added: true,
-                                url: event.target.value,
-                              }))
-                            }
-                            placeholder="https://feishu.cn/...（需在服务端白名单内）"
-                            inputMode="url"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                    <div className="full" style={{ display: "grid", gap: 8 }}>
-                      <b style={{ color: "var(--navy)" }}>活动资料（可选，飞书链接）</b>
-                      <p>
-                        {reviewMaterials.added
-                          ? reviewMaterials.enabled
-                            ? "已添加 · 前台展示"
-                            : "已添加 · 暂时隐藏"
-                          : "未添加"}
-                        。链接留空时显示“暂未配置链接”。
-                      </p>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        disabled={savingReview}
-                        onClick={() =>
-                          setReviewMaterials((current) => ({
-                            ...current,
-                            added: !current.added,
-                            enabled: !current.added,
-                          }))
-                        }
-                      >
-                        {reviewMaterials.added ? "移除卡片" : "添加活动资料卡片"}
-                      </button>
-                      <label style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        <input
-                          type="checkbox"
-                          checked={reviewMaterials.enabled}
-                          disabled={savingReview}
-                          onChange={(event) =>
-                            setReviewMaterials((current) => ({
-                              ...current,
-                              added: true,
-                              enabled: event.target.checked,
-                            }))
-                          }
-                        />
-                        前台展示活动资料
-                      </label>
-                      <div className="field-grid">
-                        <label>
-                          显示名称{" "}
-                          {reviewMaterials.added && (
-                            <span className="required-mark" aria-hidden="true">
-                              *
-                            </span>
-                          )}
-                          <input
-                            value={reviewMaterials.title}
-                            disabled={savingReview}
-                            onChange={(event) =>
-                              setReviewMaterials((current) => ({
-                                ...current,
-                                added: true,
-                                title: event.target.value,
-                              }))
-                            }
-                            placeholder="例如：现场分享资料合集"
-                            required={Boolean(reviewMaterials.added)}
-                            aria-required={Boolean(reviewMaterials.added)}
-                          />
-                        </label>
-                        <label>
-                          副标题
-                          <input
-                            value={reviewMaterials.subtitle}
-                            disabled={savingReview}
-                            onChange={(event) =>
-                              setReviewMaterials((current) => ({
-                                ...current,
-                                added: true,
-                                subtitle: event.target.value,
-                              }))
-                            }
-                            placeholder="例如：活动资料整理"
-                          />
-                        </label>
-                        <label className="full">
-                          飞书链接（可选，留空显示“暂未配置链接”）
-                          <input
-                            value={reviewMaterials.url}
-                            disabled={savingReview}
-                            onChange={(event) =>
-                              setReviewMaterials((current) => ({
-                                ...current,
-                                added: true,
-                                url: event.target.value,
-                              }))
-                            }
-                            placeholder="https://feishu.cn/...（需在服务端白名单内）"
-                            inputMode="url"
-                          />
-                        </label>
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 10 }}>
-                    <button
-                      type="button"
-                      className="primary-button"
-                      disabled={savingReview}
-                      onClick={() => void saveReviewResource()}
-                    >
-                      {savingReview
-                        ? "正在发布…"
-                        : reviewSubmitPending
-                          ? "重试上次发布"
-                          : "保存并发布活动回顾"}
-                    </button>
-                  </div>
+              <dl className="activity-review-overview">
+                <div><dt>本期回顾资料</dt><dd>{reviewStatus.instance_review_document_count}</dd></div>
+                <div><dt>场次公开资源</dt><dd>{reviewStatus.public_session_resource_count}</dd></div>
+                <div><dt>公开资格</dt><dd>{reviewStatus.public_review_eligible ? "可查看" : "待结束"}</dd></div>
+                <div><dt>最近发布</dt><dd>{reviewStatus.latest_published_at
+                  ? formatShanghaiDateTime(reviewStatus.latest_published_at) : "尚无记录"}</dd></div>
+              </dl>
+              {inlineReviewRecovery && pendingInstanceReview?.checkpoint && (
+                <div className="activity-recovery-row">
+                  <p>上次整期回顾的发布结果尚未确认。</p>
+                  <Button tag="button" type="button" theme="primary" disabled={reviewControlsBusy}
+                    onClick={() => openReviewRecovery(pendingInstanceReview)}>
+                    核对上次回顾发布
+                  </Button>
                 </div>
-              ) : (
-                <p className="brand-hero-hint" style={{ marginTop: 14 }}>
-                  <Info /> 活动完成后才能添加本期视频回顾；当前状态不会提前公开资源。
-                </p>
               )}
               {reviewStatus.instance_review_document_count > 0 ? (
                 (() => {
@@ -3500,18 +2063,13 @@ export default function ActivityDetailPage() {
                   return (
                     <div className="target-summary" style={{ marginTop: 14 }}>
                       <b>整期回顾入口</b>
-                      <Link
-                        className="table-link"
-                        href={`/past-activities/${encodeURIComponent(detail.instance.id)}/resources`}
-                      >
-                        编辑已发布资料与视频回顾
-                      </Link>
                       <span>
                         <code>{path}</code>
                       </span>
-                      <button
-                        className="secondary-button"
+                      <Button
+                        tag="button"
                         type="button"
+                        variant="outline"
                         onClick={() => void copyReviewPath(path)}
                         disabled={
                           !reviewStatus.public_review_eligible ||
@@ -3520,13 +2078,13 @@ export default function ActivityDetailPage() {
                         }
                       >
                         {copiedReviewPath === path ? "已复制" : "复制路径"}
-                      </button>
+                      </Button>
                     </div>
                   );
                 })()
               ) : reviewStatus.public_session_resource_count > 0 ? (
                 <p className="brand-hero-hint" style={{ marginTop: 14 }}>
-                  <Info /> 本期没有整期资料，请从下方具体场次入口查看视频或资料。
+                  <InfoCircleIcon /> 本期没有整期资料，请从下方具体场次入口查看视频或资料。
                 </p>
               ) : null}
               <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
@@ -3541,6 +2099,7 @@ export default function ActivityDetailPage() {
                     videoURL: "",
                   };
                   const sessionCanEdit = ["ended", "archived"].includes(session.status);
+                  const sessionPending = pendingReviews.some(({ sessionId }) => sessionId === session.session_id);
                   return (
                     <div
                       key={session.session_id}
@@ -3551,10 +2110,8 @@ export default function ActivityDetailPage() {
                         style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}
                       >
                         <b>{sessionTitle}</b>
-                        <span>
-                          {statusLabel[session.status] || session.status} ·{" "}
-                          {session.public_resource_count} 个公开回顾文档
-                        </span>
+                        <ActivityStatusTag status={session.status} />
+                        <span>{session.public_resource_count} 个公开回顾文档</span>
                         <span>
                           {session.public_review_available ? "已进入公开回顾" : "暂无公开资源"}
                         </span>
@@ -3563,9 +2120,10 @@ export default function ActivityDetailPage() {
                             <span>
                               <code>{path}</code>
                             </span>
-                            <button
-                              className="secondary-button"
+                            <Button
+                              tag="button"
                               type="button"
+                              variant="outline"
                               onClick={() => void copyReviewPath(path)}
                               disabled={
                                 !reviewStatus.public_review_eligible ||
@@ -3574,11 +2132,11 @@ export default function ActivityDetailPage() {
                               }
                             >
                               {copiedReviewPath === path ? "已复制" : "复制场次路径"}
-                            </button>
+                            </Button>
                           </>
                         )}
                       </div>
-                      {sessionCanEdit && reviewStatus.public_review_eligible ? (
+                       {sessionPending ? null : sessionCanEdit && reviewStatus.public_review_eligible ? (
                         <div
                           className="review-resource-form"
                           style={{
@@ -3588,59 +2146,54 @@ export default function ActivityDetailPage() {
                             background: "#fbfcfe",
                           }}
                         >
-                          <p className="brand-hero-hint" style={{ margin: "0 0 8px" }}>
-                            添加本场录播或资料链接。当前资源链路只接受经白名单审核的视频号 HTTPS
-                            链接，文件上传与任意外链保持关闭。
-                          </p>
+                          <p className="brand-hero-hint">添加经白名单审核的视频号 HTTPS 链接。</p>
                           <div className="field-grid">
                             <label>
-                              场次资源标题 <span className="required-mark">*</span>
-                              <input
+                              场次资源标题 <span className="required-mark" aria-hidden="true">*</span>
+                              <ActivityEditorInput
                                 value={draft.title}
                                 disabled={savingSessionReviewId !== ""}
-                                onChange={(event) =>
+                                onChange={(title) =>
                                   setSessionReviewDrafts((current) => ({
                                     ...current,
-                                    [session.session_id]: { ...draft, title: event.target.value },
+                                    [session.session_id]: { ...draft, title },
                                   }))
                                 }
                                 placeholder="例如：本场视频回顾"
-                                required={true}
-                                aria-required={true}
+                                required
                               />
                             </label>
                             <label>
-                              视频号链接 <span className="required-mark">*</span>
-                              <input
+                              视频号链接 <span className="required-mark" aria-hidden="true">*</span>
+                              <ActivityEditorInput
                                 value={draft.videoURL}
                                 disabled={savingSessionReviewId !== ""}
-                                onChange={(event) =>
+                                onChange={(videoURL) =>
                                   setSessionReviewDrafts((current) => ({
                                     ...current,
                                     [session.session_id]: {
                                       ...draft,
-                                      videoURL: event.target.value,
+                                      videoURL,
                                     },
                                   }))
                                 }
                                 placeholder="https://…（需在服务端白名单内）"
                                 inputMode="url"
-                                required={true}
-                                aria-required={true}
+                                required
                               />
                             </label>
                             <label className="full">
                               资源描述（可选）
-                              <textarea
+                              <Textarea
                                 rows={2}
                                 value={draft.description}
                                 disabled={savingSessionReviewId !== ""}
-                                onChange={(event) =>
+                                onChange={(description) =>
                                   setSessionReviewDrafts((current) => ({
                                     ...current,
                                     [session.session_id]: {
                                       ...draft,
-                                      description: event.target.value,
+                                      description,
                                     },
                                   }))
                                 }
@@ -3651,25 +2204,24 @@ export default function ActivityDetailPage() {
                           <div
                             style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}
                           >
-                            <button
+                             <Button
+                               tag="button"
                               type="button"
-                              className="secondary-button"
-                              disabled={savingSessionReviewId !== ""}
+                               variant="outline"
+                               disabled={reviewControlsBusy}
                               onClick={() => void saveSessionReviewResource(session.session_id)}
                             >
-                              {savingSessionReviewId === session.session_id
-                                ? "正在发布…"
-                                : "保存并发布场次资源"}
-                            </button>
+                               保存并发布场次资源
+                             </Button>
                           </div>
                         </div>
                       ) : !sessionCanEdit ? (
                         <span className="brand-hero-hint">
-                          <Info /> 场次结束后才能维护公开资源，当前仅展示服务端状态。
+                          <InfoCircleIcon /> 场次结束后才能维护公开资源，当前仅展示服务端状态。
                         </span>
                       ) : (
                         <span className="brand-hero-hint">
-                          <Info /> 活动完成后才能发布场次资源。
+                          <InfoCircleIcon /> 活动完成后才能发布场次资源。
                         </span>
                       )}
                     </div>
@@ -3682,202 +2234,104 @@ export default function ActivityDetailPage() {
             </>
           ) : (
             <p className="brand-hero-hint">
-              <Info /> 暂无公开回顾状态。
+              <InfoCircleIcon /> 暂无公开回顾状态。
             </p>
           )}
         </div>
-      </section>
-      <section className="panel">
-        <div className="panel-head">
-          <div>
-            <h2>封面与图文详情</h2>
-            <p>更换封面或调整图文详情，保存后立即在小程序生效。</p>
-          </div>
-          <div className="panel-actions">
-            {!editingContent && (
-              <button
-                className="secondary-button"
-                onClick={startContentEdit}
-                disabled={publishing || completing || savingContent}
-              >
-                <Pencil /> 编辑
-              </button>
-            )}
-          </div>
-        </div>
-        <div style={{ padding: "18px 22px", borderTop: "1px solid var(--line)" }}>
-          {editingContent ? (
-            <>
-              <p className="brand-hero-hint" style={{ marginTop: 0 }}>
-                <Info />{" "}
-                封面与图文详情是实时内容：点击「保存修改」后立即对小程序访客生效，不需要重新发布。
-              </p>
-              <div className="field-grid">
-                <div className="full">
-                  <label>
-                    活动封面（JPG / PNG / WebP，最大 5 MiB）
-                    <input
-                      ref={editCoverFileInput}
-                      type="file"
-                      accept={activityImageAccept.join(",")}
-                      disabled={uploadingEditCover || savingContent}
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        if (file) void uploadEditCoverImage(file);
-                      }}
-                    />
-                  </label>
-                  {editCoverUrl ? (
-                    <div className="cover-preview-row">
-                      <div
-                        className="cover-preview-thumb"
-                        role="img"
-                        aria-label="活动封面预览"
-                        style={{
-                          backgroundImage: `url(${JSON.stringify(resolveActivityImageUrl(editCoverUrl))})`,
-                        }}
-                      />
-                      <p className="brand-hero-hint">
-                        <ImagePlus /> 已设置封面，选择新文件可替换；清除后保存即移除封面。
-                      </p>
-                      <button
-                        type="button"
-                        className="secondary-button"
-                        disabled={uploadingEditCover || savingContent}
-                        onClick={() => setEditCoverUrl("")}
-                      >
-                        <Trash2 /> 清除封面
-                      </button>
-                    </div>
-                  ) : (
-                    <p className="brand-hero-hint">
-                      <ImagePlus /> 当前未设置封面，保存后将保持无封面。
-                    </p>
-                  )}
-                </div>
-                <div className="full">
-                  <span
-                    style={{ display: "block", marginBottom: 6, color: "#617084", fontSize: 11 }}
-                  >
-                    图文详情（文字与图片块按顺序展示；标题填“简介”的文字块可作为活动简介）
-                  </span>
-                  <DetailBlocksEditor
-                    blocks={editBlocks}
-                    onChange={setEditBlocks}
-                    disabled={savingContent}
-                    onError={setMessage}
-                  />
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 10, marginTop: 14, justifyContent: "flex-end" }}>
-                <button
-                  type="button"
-                  className="secondary-button"
-                  disabled={savingContent || uploadingEditCover}
-                  onClick={() => setEditingContent(false)}
-                >
-                  <X /> 取消
-                </button>
-                <button
-                  type="button"
-                  className="primary-button"
-                  disabled={savingContent || uploadingEditCover}
-                  onClick={() => void saveContentEdit()}
-                >
-                  <CheckCircle2 /> {savingContent ? "正在保存…" : "保存修改"}
-                </button>
-              </div>
-            </>
-          ) : detail.instance.detail_blocks && detail.instance.detail_blocks.length > 0 ? (
-            <div style={{ display: "grid", gap: 14 }}>
-              {detail.instance.detail_blocks.map((block, index) =>
-                block.type === "text" ? (
-                  <div key={index}>
-                    <h3 style={{ margin: 0, color: "var(--navy)", fontSize: 14 }}>{block.title}</h3>
-                    <p
-                      style={{
-                        margin: "6px 0 0",
-                        color: "var(--muted)",
-                        fontSize: 12,
-                        lineHeight: 1.7,
-                        whiteSpace: "pre-wrap",
-                      }}
-                    >
-                      {block.body}
-                    </p>
-                  </div>
-                ) : (
-                  <div key={index}>
-                    <div
-                      className="cover-preview-thumb"
-                      role="img"
-                      aria-label={block.caption || `图文详情第 ${index + 1} 块图片`}
-                      style={{
-                        backgroundImage: `url(${JSON.stringify(resolveActivityImageUrl(block.url))})`,
-                      }}
-                    />
-                    {block.caption && <p className="brand-hero-hint">{block.caption}</p>}
-                  </div>
-                ),
-              )}
-            </div>
-          ) : (
-            <p className="brand-hero-hint">
-              <ImagePlus /> 尚未设置图文详情，点击「编辑」可添加文字与图片块。
-            </p>
-          )}
-        </div>
-      </section>
-      <section className="panel">
-        <div className="panel-head">
-          <div>
-            <h2>报名信息模板</h2>
-            <p>昵称和手机号由平台报名页自动带入；以下是本期额外问卷字段。</p>
-          </div>
-        </div>
-        <div style={{ padding: "18px 22px", borderTop: "1px solid var(--line)" }}>
-          {!detail.questionnaire.configured ? (
-            <p className="brand-hero-hint">
-              <Info /> 未配置额外字段，报名页仍会要求昵称和手机号。
-            </p>
-          ) : (
-            <>
-              <p className="brand-hero-hint">
-                用途：{detail.questionnaire.privacy_purpose} · 政策版本：
-                {detail.questionnaire.privacy_policy_version} · 问卷 v{detail.questionnaire.version}
-              </p>
-              <div style={{ display: "grid", gap: 8 }}>
-                {detail.questionnaire.fields.map((field) => (
-                  <div key={field.field_id} className="target-summary">
-                    <b>
-                      {field.label}
-                      {field.required && (
-                        <span className="required-mark" aria-hidden="true">
-                          *
-                        </span>
-                      )}
-                    </b>
-                    <span>
-                      {questionnaireFieldTypeLabel(field.type)} · {field.code}
-                      {field.help_text ? ` · ${field.help_text}` : ""}
-                    </span>
-                    {field.options.length > 0 && (
-                      <span>选项：{field.options.map((option) => option.label).join("、")}</span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-      </section>
-      <aside className="truth-note">
-        <CheckCircle2 />
-        <div>
-          <b>发布前会自动检查</b>
-          <p>系统会核对活动内容、报名问卷、人物资料和全部场次；检查通过后才会更新到小程序。</p>
-        </div>
+      </section>}
+      {showReviewMaterials && <ActivityReviewMaterials instanceId={detail.instance.id} />}
+      </div>
+      </div>
+      <aside className="editor-side-column" hidden={view === "manage"}>
+        {basicPreview?.instanceId === detail.instance.id && <ActivityPreview data={basicPreview}
+          leaders={leaderPreview} previousReview={previousPreview} blocks={editingContent ? editBlocks : detail.instance.detail_blocks || []} />}
       </aside>
+      </div>
+      {publishConfirm && <AdminDialog title={publicationPending ? "核对发布结果" : "确认发布活动"} busy={publishing} onClose={() => setPublishConfirm(false)}>
+        {publicationPending ? <p>系统会用原请求核对「{detail.instance.title}」的发布回执。</p> : <>
+          <p>确认将「{detail.instance.title}」及全部 {detail.sessions.length} 个场次发布到小程序？系统会检查必填内容、报名时间、问卷与关联资料。</p>
+          <p className="brand-hero-hint">发布后是否开放报名由每个场次的报名时间决定。</p>
+          {!detail.series.home_visible && <p className="inline-message error" role="alert">此系列关闭了首页展示。继续发布后，手机首页仍看不到；请先关闭此弹窗，在“小程序首页展示”中开启。</p>}
+          {detail.series.home_visible && detail.instance.publication_version > 0 && detail.series.current_instance_id !== detail.instance.id && <p className="inline-message" role="status">本系列首页正在展示其他期次。重新发布本期不会替换首页的当前期次。</p>}
+        </>}
+        {message && <p className="inline-message" role="status">{message}</p>}
+        {violations.length > 0 && <ul>{violations.map(item => <li key={item}>{item}</li>)}</ul>}
+        <div className="admin-dialog-actions">
+          <Button tag="button" type="button" variant="outline" disabled={publishing} onClick={() => setPublishConfirm(false)}>{publicationPending ? "返回" : "暂不发布"}</Button>
+          <Button tag="button" type="button" theme="primary" loading={publishing}
+            disabled={publicationPending ? publicationBusy : newPublicationBlocked}
+            onClick={() => void publish()}>{publicationPending ? "核对原请求" : "确认发布"}</Button>
+        </div>
+      </AdminDialog>}
+      {publishFeedback && <AdminDialog title="发布结果" placement="compact" onClose={() => setPublishFeedback("")}>
+        <div role="status"><Alert theme="success" message={publishFeedback} /></div>
+        <div className="admin-dialog-actions">
+          <Button tag="button" type="button" theme="primary" onClick={() => setPublishFeedback("")}>知道了</Button>
+        </div>
+      </AdminDialog>}
+      {scheduleConfirmation && <AdminDialog
+        title={scheduleConfirmation.kind === "schedule" ? "确认定时发布" : "确认取消定时发布"}
+        busy={scheduleBusy}
+        onClose={() => setScheduleConfirmation(null)}
+      >
+        {scheduleConfirmation.kind === "schedule"
+          ? <p>「{detail.instance.title}」计划在北京时间 {formatShanghaiDateTime(scheduleConfirmation.request.scheduledAt)} 发布。到时系统会重新检查发布条件。</p>
+          : <p>取消「{detail.instance.title}」的定时发布后，可重新校对活动并选择发布时间。</p>}
+        {scheduleConfirmation.recovery && <p className="inline-message" role="status">上次结果待核对，本次会沿用原请求。</p>}
+        <div className="admin-dialog-actions">
+          <Button tag="button" type="button" variant="outline" disabled={scheduleBusy} onClick={() => setScheduleConfirmation(null)}>返回</Button>
+          <Button tag="button" type="button" theme={scheduleConfirmation.kind === "schedule" ? "primary" : "danger"} loading={scheduleBusy}
+            disabled={publicationScheduleBlocked} onClick={() => void submitScheduleAction()}>
+            {scheduleConfirmation.recovery ? "核对原请求" : scheduleConfirmation.kind === "schedule" ? "确认排期" : "确认取消排期"}
+          </Button>
+        </div>
+      </AdminDialog>}
+      {sessionCreateConfirm && <AdminDialog title="核对场次新增结果" placement="compact" busy={savingSession}
+        onClose={() => setSessionCreateConfirm(null)}>
+        <p style={{ overflowWrap: "anywhere" }}>系统会用原请求核对场次「{sessionCreateConfirm.draft.title}」的新增回执。</p>
+        {sessionCreateError && <div role="alert"><Alert theme="error" message={sessionCreateError} /></div>}
+        <div className="admin-dialog-actions">
+          <Button tag="button" type="button" variant="outline" disabled={savingSession} onClick={() => setSessionCreateConfirm(null)}>返回</Button>
+          <Button tag="button" type="button" theme="primary" loading={savingSession} disabled={savingSession || !operationGuard.ready || publishing}
+            onClick={() => void submitSessionCreate(sessionCreateConfirm, true)}>核对原请求</Button>
+        </div>
+      </AdminDialog>}
+      {reviewConfirmation && <AdminDialog title="核对回顾发布结果" placement="compact"
+        busy={savingReview || Boolean(savingSessionReviewId)} onClose={() => setReviewConfirmation(null)}>
+        <p style={{ overflowWrap: "anywhere" }}>系统会用原请求核对「{reviewConfirmation.title}」的回顾发布回执。</p>
+        <ReviewRequestSnapshot body={reviewConfirmation.checkpoint.body} />
+        {reviewRecoveryError && <div role="alert"><Alert theme="error" message={reviewRecoveryError} /></div>}
+        <div className="admin-dialog-actions">
+          <Button tag="button" type="button" variant="outline" disabled={savingReview || Boolean(savingSessionReviewId)}
+            onClick={() => setReviewConfirmation(null)}>返回</Button>
+          <Button tag="button" type="button" theme="primary" loading={savingReview || Boolean(savingSessionReviewId)}
+            disabled={reviewControlsBusy} onClick={() => void submitReviewResource(reviewConfirmation, reviewConfirmation.checkpoint, reviewConfirmation.checkpoint.raw)}>
+            核对原请求
+          </Button>
+        </div>
+      </AdminDialog>}
+      {lifecycleConfirmation && <AdminDialog
+        title={lifecycleLabels[lifecycleConfirmation.target.kind].title}
+        busy={!!lifecycleBusy}
+        onClose={() => setLifecycleConfirmation(null)}
+      >
+        <p style={{ overflowWrap: "anywhere" }}>「{lifecycleConfirmation.target.title}」</p>
+        {lifecycleConfirmation.target.kind === "complete" ? (
+          <p style={{ whiteSpace: "pre-line" }}>{completionRecoveryPrompt(!!lifecycleConfirmation.checkpoint)}</p>
+        ) : <p>归档只改变生命周期状态，保留历史报名、订单、退款与相关记录。</p>}
+        {lifecycleConfirmation.checkpoint && lifecycleConfirmation.target.kind !== "complete" && (
+          <p>上次归档结果尚未确认。本次将沿用原操作键核对。</p>
+        )}
+        {lifecycleError && <div role="alert"><Alert theme="error" message={lifecycleError} /></div>}
+        <div className="admin-dialog-actions">
+          <Button tag="button" type="button" variant="outline" disabled={!!lifecycleBusy}
+            onClick={() => setLifecycleConfirmation(null)}>返回</Button>
+          <Button tag="button" type="button" theme="primary" loading={!!lifecycleBusy}
+            disabled={!!lifecycleBusy || !operationGuard.ready} onClick={() => void submitLifecycle()}>
+            {lifecycleConfirmation.checkpoint ? "核对原请求" : lifecycleLabels[lifecycleConfirmation.target.kind].confirm}
+          </Button>
+        </div>
+      </AdminDialog>}
     </div>
   );
 }

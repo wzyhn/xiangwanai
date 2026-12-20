@@ -181,6 +181,21 @@ func Complete(
 	current Case,
 	command CompleteCommand,
 ) (Case, bool, error) {
+	return completeAmount(current, command, current.RequestedRefundCents)
+}
+
+// CompleteApproved records the amount of a verified, immutable provider
+// approval. Manual completion continues to require the full requested amount.
+// The PostgreSQL boundary additionally matches the approved execution and its
+// trusted SUCCESS observation; an HTTP acceptance never calls this function.
+func CompleteApproved(current Case, command CompleteCommand, approvedCents int64) (Case, bool, error) {
+	if current.RefundStatus != StatusProcessing && current.RefundStatus != StatusRefunded {
+		return Case{}, false, ErrRefundReplayConflict
+	}
+	return completeAmount(current, command, approvedCents)
+}
+
+func completeAmount(current Case, command CompleteCommand, successfulCents int64) (Case, bool, error) {
 	if err := validateOperatorTransition(
 		current,
 		command.HandledBy,
@@ -196,7 +211,7 @@ func Complete(
 		len([]rune(evidenceReference)) > 500 {
 		return Case{}, false, fmt.Errorf("%w: completion evidence is invalid", ErrInvalidRefund)
 	}
-	if current.RequestedRefundCents <= 0 {
+	if current.RequestedRefundCents <= 0 || successfulCents <= 0 || successfulCents > current.RequestedRefundCents {
 		return Case{}, false, fmt.Errorf("%w: requested amount is invalid", ErrInvalidRefund)
 	}
 
@@ -208,7 +223,7 @@ func Complete(
 			!optionalStringEqual(current.ExternalRefundID, externalRefundID) ||
 			!optionalStringEqual(current.EvidenceReference, evidenceReference) ||
 			!optionalStringEqual(current.OperatorNote, command.OperatorNote) ||
-			current.SuccessfulRefundCents != current.RequestedRefundCents {
+			current.SuccessfulRefundCents != successfulCents {
 			return Case{}, false, ErrRefundReplayConflict
 		}
 		return cloneCase(current), false, nil
@@ -225,7 +240,7 @@ func Complete(
 	resolvedAt := command.At.UTC()
 	handledBy := command.HandledBy
 	updated.RefundStatus = StatusRefunded
-	updated.SuccessfulRefundCents = current.RequestedRefundCents
+	updated.SuccessfulRefundCents = successfulCents
 	updated.ResolvedAt = &resolvedAt
 	updated.HandledBy = &handledBy
 	updated.ExternalRefundID = optionalString(externalRefundID)

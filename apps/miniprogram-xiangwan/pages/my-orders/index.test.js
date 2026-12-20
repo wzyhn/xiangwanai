@@ -1,67 +1,73 @@
 "use strict";
-
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createMyOrdersPageDefinition, mergeOrders } = require("./index");
-
-function flush() {
-  return new Promise((resolve) => setImmediate(resolve));
+const { createMyOrdersPageDefinition } = require("./index");
+function page() {
+  const value = createMyOrdersPageDefinition();
+  value.setData = (changes) => {
+    value.data = { ...value.data, ...changes };
+  };
+  return value;
 }
-
-test("My Orders waits for session hydration without triggering login", async (t) => {
-  let resolveRuntime;
-  let calls = 0;
-  const app = {
-    runtimeReady: new Promise((resolve) => {
-      resolveRuntime = resolve;
-    }),
-    weconqAuth: { hasValidSession: () => true },
-  };
-  global.getApp = () => app;
-  t.after(() => delete global.getApp);
-  const page = createMyOrdersPageDefinition({
-    async getMyOrders() {
-      calls += 1;
-      return { active_state: "all", items: [], as_of: "2026-09-15T09:00:00Z" };
-    },
-  });
-  page.setData = (changes) => {
-    page.data = { ...page.data, ...changes };
-  };
-  page.onLoad();
-  page.onShow();
-  assert.equal(calls, 0);
-
-  resolveRuntime(true);
-  await flush();
-  await flush();
-
-  assert.equal(calls, 1);
-  assert.equal(page.data.needsLogin, false);
-  assert.equal(page.data.emptyMessage, "当前分类还没有订单");
-});
-
-test("My Orders merge is stable and deduplicates by exact Order", () => {
-  assert.deepEqual(
-    mergeOrders(
-      [{ orderId: "one", state: "old" }],
-      [
-        { orderId: "one", state: "new" },
-        { orderId: "two", state: "new" },
-      ],
-    ),
-    [
-      { orderId: "one", state: "old" },
-      { orderId: "two", state: "new" },
-    ],
-  );
-});
-
-test("My Orders opens an exact order detail path", (t) => {
+test("legacy orders route opens the unified list without fetching another list", (t) => {
   const calls = [];
-  global.wx = { navigateTo: (options) => calls.push(options) };
+  global.wx = { redirectTo: (options) => calls.push(options.url) };
   t.after(() => delete global.wx);
-  const page = createMyOrdersPageDefinition();
-  page.openOrder({ currentTarget: { dataset: { orderId: "order/id" } } });
-  assert.deepEqual(calls, [{ url: "/pages/order-detail/index?order_id=order%2Fid" }]);
+  for (const options of [
+    {},
+    { state: "pending_payment" },
+    { state: "cancelled" },
+    { state: "../../unsafe" },
+  ]) {
+    const value = page();
+    value.onLoad(options);
+    value.onUnload();
+  }
+  assert.deepEqual(calls, [
+    "/pages/my-registrations/index",
+    "/pages/my-registrations/index?state=pending_payment",
+    "/pages/my-registrations/index?state=cancelled_any",
+    "/pages/my-registrations/index",
+  ]);
+});
+test("legacy route offers retry when replacement navigation fails", (t) => {
+  let calls = 0;
+  global.wx = {
+    redirectTo: (options) => {
+      calls++;
+      options.fail();
+    },
+  };
+  t.after(() => delete global.wx);
+  const value = page();
+  value.onLoad();
+  assert.equal(value.data.redirecting, false);
+  assert.match(value.data.errorMessage, /重试/);
+  value.redirect();
+  assert.equal(calls, 2);
+});
+
+test("legacy route recovers from silent navigation and ignores a stale failure", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const attempts = [];
+  global.wx = { redirectTo: (options) => attempts.push(options) };
+  t.after(() => delete global.wx);
+
+  const value = page();
+  value.onLoad({ state: "cancelled" });
+  value.redirect();
+  assert.equal(attempts.length, 1);
+  t.mock.timers.tick(8000);
+  assert.equal(value.data.redirecting, false);
+  assert.match(value.data.errorMessage, /重试/);
+
+  value.redirect();
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[1].url, "/pages/my-registrations/index?state=cancelled_any");
+  attempts[0].fail();
+  assert.equal(value.data.redirecting, true);
+  value.onUnload();
+  attempts[1].fail();
+  t.mock.timers.tick(8000);
+  assert.equal(value.data.errorMessage, "");
 });

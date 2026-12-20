@@ -1,5 +1,8 @@
 {
-  "navigationBarTitleText": "我的订单",
-  "enablePullDownRefresh": true,
-  "backgroundColor": "#ffffff"
+  "navigationBarTitleText": "我的预约",
+  "usingComponents": {
+    "t-button": "/miniprogram_npm/tdesign-miniprogram/button/button",
+    "t-link": "/miniprogram_npm/tdesign-miniprogram/link/link",
+    "t-loading": "/miniprogram_npm/tdesign-miniprogram/loading/loading"
+  }
 }

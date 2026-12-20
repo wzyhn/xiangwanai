@@ -1,4 +1,15 @@
 "use strict";
+const {
+  beginOwnedListRead,
+  clearOwnedList,
+  readOwner,
+  sameOwner,
+} = require("../../utils/owned-list");
+const {
+  showPageDialog,
+  resolvePageDialog,
+  dialogPageMethods,
+} = require("../../utils/tdesign-feedback");
 
 const { projectFavoritesPage } = require("../../features/favorites/model");
 const { canonicalUUID, xiangwanApi } = require("../../services/xiangwan-api");
@@ -23,25 +34,26 @@ function resolveApp() {
   }
 }
 
-function confirmUnfavorite(title) {
-  if (typeof wx === "undefined" || typeof wx.showModal !== "function") {
-    return Promise.resolve(false);
-  }
+function confirmUnfavorite(title, page) {
   return new Promise((resolve) => {
-    wx.showModal({
-      title: "取消收藏",
-      content: `确定不再收藏“${String(title || "该活动").trim() || "该活动"}”吗？`,
-      confirmText: "取消收藏",
-      confirmColor: "#913d50",
-      success: (result) => resolve(Boolean(result && result.confirm)),
-      fail: () => resolve(false),
-    });
+    if (
+      !showPageDialog(page, {
+        title: "取消收藏",
+        content: `确定不再收藏“${String(title || "该活动").trim() || "该活动"}”吗？`,
+        confirmText: "取消收藏",
+        confirmColor: "#913d50",
+        success: (result) => resolve(Boolean(result && result.confirm)),
+      })
+    )
+      resolve(false);
   });
 }
 
 function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = confirmUnfavorite) {
   return {
+    ...dialogPageMethods,
     data: {
+      uiDialog: null,
       items: [],
       nextCursor: "",
       asOf: "",
@@ -51,6 +63,7 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
       removingSeriesId: "",
       successMessage: "",
       errorMessage: "",
+      loadMoreError: "",
       emptyMessage: "",
     },
 
@@ -63,6 +76,7 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
       const version = Number(this._showVersion || 0) + 1;
       this._showVersion = version;
       const app = resolveApp();
+      if (!sameOwner(this._listOwner, readOwner(app))) clearOwnedList(this);
       this.setData({
         loading: true,
         removingSeriesId: "",
@@ -76,6 +90,7 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
         })
         .catch((error) => {
           if (!this._active || version !== this._showVersion) return;
+          clearOwnedList(this);
           this.setData({
             loading: false,
             needsLogin: true,
@@ -91,6 +106,7 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
         void this.loadFavorites(false);
         return;
       }
+      clearOwnedList(this);
       this.setData({
         needsLogin: true,
         items: [],
@@ -103,6 +119,7 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
 
     onHide() {
       this._active = false;
+      resolvePageDialog(this, false);
       this._showVersion = Number(this._showVersion || 0) + 1;
       this._requestVersion = Number(this._requestVersion || 0) + 1;
       this._mutationVersion = Number(this._mutationVersion || 0) + 1;
@@ -111,6 +128,7 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
 
     onUnload() {
       this._active = false;
+      resolvePageDialog(this, false);
       this._showVersion = Number(this._showVersion || 0) + 1;
       this._requestVersion = Number(this._requestVersion || 0) + 1;
       this._mutationVersion = Number(this._mutationVersion || 0) + 1;
@@ -126,7 +144,12 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
     },
 
     onReachBottom() {
-      if (!this._favoriteMutation && this.data.nextCursor && !this.data.loadingMore) {
+      if (
+        !this._favoriteMutation &&
+        this.data.nextCursor &&
+        !this.data.loadingMore &&
+        !this.data.loadMoreError
+      ) {
         void this.loadFavorites(true);
       }
     },
@@ -153,13 +176,25 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
     },
 
     async loadFavorites(append) {
-      if (append && (!this.data.nextCursor || this.data.loadingMore)) return;
+      if (append && (!this.data.nextCursor || this.data.loading || this.data.loadingMore)) return;
       const version = Number(this._requestVersion || 0) + 1;
       this._requestVersion = version;
+      const context = beginOwnedListRead(this, resolveApp());
+      if (!context) {
+        if (typeof wx !== "undefined" && wx.stopPullDownRefresh) wx.stopPullDownRefresh();
+        return;
+      }
+      if (context.changed) append = false;
       this.setData(
         append
-          ? { loadingMore: true, errorMessage: "" }
-          : { loading: true, errorMessage: "", emptyMessage: "" },
+          ? { loadingMore: true, loadMoreError: "" }
+          : {
+              loading: true,
+              loadingMore: false,
+              errorMessage: "",
+              loadMoreError: "",
+              emptyMessage: "",
+            },
       );
       try {
         const page = projectFavoritesPage(
@@ -169,7 +204,7 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
           }),
           { apiBaseUrl: currentApiBaseUrl() },
         );
-        if (!this._active || version !== this._requestVersion) return;
+        if (!this._active || version !== this._requestVersion || !context.isCurrent()) return;
         const items = append ? mergeFavorites(this.data.items, page.items) : page.items;
         this.setData({
           items,
@@ -178,21 +213,38 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
           emptyMessage: items.length ? "" : "还没有收藏活动",
         });
       } catch (error) {
-        if (!this._active || version !== this._requestVersion) return;
-        if (Number(error && error.statusCode) === 401) {
-          this.setData({ needsLogin: true, items: [], nextCursor: "", asOf: "" });
+        if (!this._active || version !== this._requestVersion || !context.isCurrent()) return;
+        const statusCode = Number(error && error.statusCode);
+        const accessRejected = statusCode === 401 || statusCode === 403;
+        if (accessRejected) {
+          clearOwnedList(this);
+          this.setData({ needsLogin: statusCode === 401 });
         }
         if (append && Number(error && error.statusCode) === 409) {
           this.setData({ nextCursor: "" });
           return this.loadFavorites(false);
         }
-        this.setData({ errorMessage: getUserMessage(error, "收藏加载失败，请稍后重试") });
+        this.setData({
+          [append && !accessRejected ? "loadMoreError" : "errorMessage"]: getUserMessage(
+            error,
+            "收藏加载失败，请稍后重试",
+          ),
+        });
       } finally {
         if (this._active && version === this._requestVersion) {
-          this.setData({ loading: false, loadingMore: false });
+          if (context.isCurrent()) this.setData({ loading: false, loadingMore: false });
+          if (typeof wx !== "undefined" && wx.stopPullDownRefresh) wx.stopPullDownRefresh();
         }
-        if (typeof wx !== "undefined" && wx.stopPullDownRefresh) wx.stopPullDownRefresh();
       }
+    },
+
+    retryMore() {
+      return this.loadFavorites(true);
+    },
+
+    browseActivities() {
+      if (typeof wx !== "undefined" && typeof wx.switchTab === "function")
+        wx.switchTab({ url: "/pages/index/index" });
     },
 
     retry() {
@@ -219,15 +271,35 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
     },
 
     openSessions(event) {
+      if (!this.hasCurrentListOwner(this._listOwner)) return;
       const seriesId = String(event.currentTarget.dataset.seriesId || "").trim();
-      if (!seriesId || typeof wx === "undefined" || typeof wx.navigateTo !== "function") return;
+      if (
+        !this.data.items.some((item) => item.seriesId === seriesId && item.sessionsAvailable) ||
+        typeof wx === "undefined" ||
+        typeof wx.navigateTo !== "function"
+      )
+        return;
       wx.navigateTo({
         url: `/pages/session-collection/index?series_id=${encodeURIComponent(seriesId)}`,
       });
     },
 
+    hasCurrentListOwner(owner) {
+      if (!this._active || !sameOwner(this._listOwner, owner)) return false;
+      const currentOwner = readOwner(resolveApp());
+      if (sameOwner(owner, currentOwner)) return true;
+      clearOwnedList(this);
+      this.setData({
+        errorMessage: "登录状态已变化，请刷新后再操作",
+        needsLogin: !currentOwner,
+      });
+      return false;
+    },
+
     async removeFavorite(event) {
       if (this._favoriteMutation) return;
+      const owner = this._listOwner;
+      if (!this.hasCurrentListOwner(owner)) return;
       let seriesId;
       try {
         seriesId = canonicalUUID(event.currentTarget.dataset.seriesId, "活动系列");
@@ -235,27 +307,35 @@ function createMyFavoritesPageDefinition(api = xiangwanApi, confirmRemoval = con
         this.setData({ errorMessage: getUserMessage(error, "收藏记录无效") });
         return;
       }
-      const title = String(event.currentTarget.dataset.title || "").trim();
+      const item = this.data.items.find((entry) => entry.seriesId === seriesId);
+      if (!item) return;
       const version = Number(this._mutationVersion || 0) + 1;
       this._mutationVersion = version;
       this._favoriteMutation = true;
+      const isCurrent = () => version === this._mutationVersion && this.hasCurrentListOwner(owner);
       try {
-        const confirmed = await confirmRemoval(title);
-        if (!confirmed || !this._active || version !== this._mutationVersion) return;
+        const confirmed = await confirmRemoval(item.title, this);
+        if (
+          !isCurrent() ||
+          !confirmed ||
+          !this.data.items.some((entry) => entry.seriesId === seriesId)
+        )
+          return;
         this.setData({ removingSeriesId: seriesId, errorMessage: "", successMessage: "" });
         await api.setSeriesFavorite(seriesId, false);
-        if (!this._active || version !== this._mutationVersion) return;
+        if (!isCurrent()) return;
         await this.loadFavorites(false);
-        if (!this._active || version !== this._mutationVersion) return;
+        if (!isCurrent()) return;
         this.setData({
           successMessage: this.data.errorMessage
             ? "取消收藏已提交，最新列表尚未确认"
             : "已取消收藏",
         });
       } catch (error) {
-        if (!this._active || version !== this._mutationVersion) return;
-        if (Number(error && error.statusCode) === 401) {
-          this.setData({ needsLogin: true });
+        if (!isCurrent()) return;
+        if ([401, 403].includes(Number(error && error.statusCode))) {
+          clearOwnedList(this);
+          this.setData({ needsLogin: Number(error.statusCode) === 401 });
         }
         this.setData({ errorMessage: getUserMessage(error, "取消收藏失败，请稍后重试") });
       } finally {

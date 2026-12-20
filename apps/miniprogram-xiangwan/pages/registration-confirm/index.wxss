@@ -1,77 +1,261 @@
-/* 报名确认页级样式：公共类在 app.wxss（原型 registration-summary/pay-bar） */
-
 .confirm-page {
-  padding-top: 16rpx;
+  padding-top: 24rpx;
+  padding-right: 28rpx;
+  padding-left: 28rpx;
+  padding-bottom: calc(44rpx + env(safe-area-inset-bottom));
+  background: #fff;
+  min-height: 100vh;
+  box-sizing: border-box;
 }
-
-.policy-actions {
+.booking-summary {
   display: flex;
-  flex-wrap: wrap;
-  margin-top: 16rpx;
+  gap: 24rpx;
+  padding: 12rpx 0 32rpx;
+  border-bottom: 1rpx solid #e3eaf0;
 }
-
-.policy-action {
-  margin: 0 14rpx 0 0;
-  padding: 0;
-}
-
-.policy-content {
-  display: block;
-  margin-top: 16rpx;
-  padding: 18rpx;
+.booking-cover {
+  flex: none;
+  width: 158rpx;
+  height: 190rpx;
   border-radius: 12rpx;
-  background: #f7fafc;
-  color: #39475b;
-  font-size: 25rpx;
-  line-height: 1.7;
-  white-space: pre-wrap;
 }
-
-.confirm-truth,
-.confirm-feedback {
-  padding-right: 8rpx;
-  padding-left: 8rpx;
+.booking-cover-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #edf4fa;
+  color: #66829d;
 }
-
-.confirm-submit-button {
+.booking-summary-copy {
   min-width: 0;
-  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10rpx;
 }
-
+.booking-type {
+  align-self: flex-start;
+}
+.booking-title {
+  color: #122b45;
+  font-size: 32rpx;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.booking-meta {
+  display: block;
+  color: #8291a6;
+  font-size: 25rpx;
+  line-height: 1.5;
+}
+.booking-section-title {
+  margin-top: 30rpx;
+  color: #122b45;
+  font-size: 29rpx;
+  font-weight: 700;
+}
+.booking-contact-cell {
+  --td-cell-horizontal-padding: 0;
+  --td-cell-right-icon-size: 28rpx;
+}
+.booking-contact-avatar {
+  margin-right: 16rpx;
+}
+.booking-coupon {
+  padding: 28rpx 0;
+  border-bottom: 1rpx solid #e3eaf0;
+  color: #52687f;
+}
+.booking-coupon-state {
+  margin-left: auto;
+  color: #8291a6;
+  font-size: 23rpx;
+}
+.booking-fees {
+  padding-top: 26rpx;
+}
+.booking-fees > view {
+  display: flex;
+  justify-content: space-between;
+  gap: 20rpx;
+  margin-bottom: 20rpx;
+  color: #7e8fa5;
+  font-size: 26rpx;
+}
+.booking-fees > view > text:last-child {
+  color: #16314b;
+  font-weight: 600;
+}
+.booking-fees > .booking-total {
+  padding-top: 22rpx;
+  border-top: 1rpx solid #e3eaf0;
+  font-size: 30rpx;
+}
+.booking-total > text:last-child {
+  font-size: 37rpx;
+}
+.booking-notice {
+  margin-bottom: 24rpx;
+  padding: 18rpx;
+  background: #f5f8fb;
+  color: #61758a;
+  font-size: 24rpx;
+  line-height: 1.7;
+}
+.booking-pay-bar {
+  border-top: 1rpx solid #e3eaf0;
+  background: #fff;
+}
+.booking-submit {
+  border-radius: 12rpx;
+  background: #07b75c;
+  border-color: #07b75c;
+  min-width: 240rpx;
+  font-size: 26rpx;
+}
 .coupon-choice-list {
   display: flex;
   flex-direction: column;
   gap: 12rpx;
+  padding-top: 14rpx;
 }
 .coupon-choice {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16rpx;
-  padding: 18rpx 20rpx;
-  border: 1rpx solid #d7e0ea;
+  gap: 18rpx;
+  padding: 18rpx;
+  border: 1rpx solid #dce5ed;
   border-radius: 12rpx;
-  background: #fff;
+  color: #28435d;
+  font-size: 25rpx;
 }
 .coupon-choice.selected {
-  border-color: #1b6eea;
-  background: #f1f6ff;
+  border-color: #2384d8;
+  background: #f0f7fc;
 }
-.coupon-choice-title {
+.coupon-choice-title,
+.coupon-choice-subtitle {
   display: block;
-  color: #1f2d3d;
-  font-size: 28rpx;
-  font-weight: 600;
 }
-.coupon-choice-subtitle,
-.coupon-choice-note {
-  display: block;
+.coupon-choice-subtitle {
   margin-top: 6rpx;
-  color: #718096;
-  font-size: 23rpx;
+  color: #8291a6;
+  font-size: 22rpx;
+}
+
+.booking-pay-bar > view {
+  min-width: 0;
+  flex: 1;
+}
+.booking-pay-bar .pay-bar-amount {
+  display: block;
+  margin: 4rpx 0 0;
+  overflow-wrap: anywhere;
+}
+.booking-coupon-state {
+  min-width: 0;
+  text-align: right;
+}
+.coupon-choice {
+  min-height: 88rpx;
+  box-sizing: border-box;
+}
+@media (max-width: 360px) {
+  .booking-submit {
+    min-width: 220rpx;
+    font-size: 24rpx;
+  }
+  .booking-pay-bar .pay-bar-amount {
+    font-size: 30rpx;
+  }
+}
+
+.booking-agreement-row {
+  margin: 20rpx 0;
+  --td-checkbox-bg-color: transparent;
+  --td-checkbox-vertical-padding: 14rpx;
+  --td-checkbox-horizontal-padding: 0;
+}
+.booking-pay-bar {
+  --td-button-primary-bg-color: #07b75c;
+  --td-button-primary-border-color: #07b75c;
+}
+
+.booking-type {
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.booking-meta {
+  overflow-wrap: anywhere;
+}
+.booking-notice-content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.booking-coupon {
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  gap: 16rpx;
+  align-items: center;
+}
+.booking-coupon-label {
+  min-width: 0;
+  flex: 1;
+  color: #52687f;
+  font-size: 25rpx;
+}
+.booking-coupon-state {
+  flex: none;
+  font-size: 24rpx;
   line-height: 1.5;
 }
-.coupon-choice-check {
-  color: #1b6eea;
+.coupon-popup {
+  padding: 20rpx 28rpx 0;
+  padding-bottom: calc(24rpx + env(safe-area-inset-bottom));
+  background: #fff;
+}
+.coupon-popup-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20rpx;
+  color: #10233f;
   font-size: 32rpx;
+  font-weight: 600;
+}
+.coupon-popup-note {
+  color: #7c8796;
+  font-size: 23rpx;
+  line-height: 1.6;
+  margin: 6rpx 0 14rpx;
+}
+.coupon-popup-scroll {
+  height: 48vh;
+}
+
+.coupon-popup-title {
+  flex: 1;
+  min-width: 0;
+}
+.coupon-popup-close {
+  flex: none;
+  width: 96rpx;
+}
+
+.booking-cancellation-note {
+  margin-top: 20rpx;
+  padding-top: 20rpx;
+  border-top: 1rpx solid #e4eaf0;
+  line-height: 1.8;
+  color: #52647a;
+  white-space: pre-wrap;
+}
+.booking-notice-subtitle {
+  margin-bottom: 10rpx;
+  color: #173552;
+  font-weight: 600;
 }

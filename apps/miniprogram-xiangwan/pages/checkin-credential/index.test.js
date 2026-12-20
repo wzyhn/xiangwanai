@@ -3,6 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createCheckinCredentialPageDefinition } = require("./index");
+const { defaultRenderQr } = require("../../features/checkin-credential/controller");
 
 const REGISTRATION_ID = "11111111-1111-4111-8111-111111111111";
 const SERIES_ID = "22222222-2222-4222-8222-222222222222";
@@ -10,6 +11,160 @@ const INSTANCE_ID = "33333333-3333-4333-8333-333333333333";
 const SESSION_ID = "44444444-4444-4444-8444-444444444444";
 const CREDENTIAL_JTI = "55555555-5555-4555-8555-555555555555";
 const QR_TOKEN = `xw1.${CREDENTIAL_JTI}.${"A".repeat(43)}`;
+
+test("native QR drawing waits for backing-size changes and never resets an already sized canvas", (t) => {
+  const previousWx = global.wx;
+  const queued = [];
+  const fills = [];
+  let width = 300,
+    height = 150,
+    resizes = 0,
+    completed = 0;
+  const canvas = {
+    get width() {
+      return width;
+    },
+    set width(value) {
+      resizes++;
+      width = value;
+    },
+    get height() {
+      return height;
+    },
+    set height(value) {
+      resizes++;
+      height = value;
+    },
+    getContext() {
+      return {
+        fillStyle: "",
+        fillRect(...args) {
+          fills.push(args);
+        },
+      };
+    },
+  };
+  global.wx = {
+    nextTick(callback) {
+      queued.push(callback);
+    },
+    createSelectorQuery() {
+      return {
+        in() {
+          return this;
+        },
+        select() {
+          return this;
+        },
+        fields() {
+          return this;
+        },
+        exec(callback) {
+          callback([{ node: canvas }]);
+        },
+      };
+    },
+  };
+  t.after(() => {
+    global.wx = previousWx;
+  });
+  defaultRenderQr(
+    { _active: true },
+    QR_TOKEN,
+    () => {
+      completed++;
+    },
+    () => true,
+  );
+  assert.equal(resizes, 2);
+  assert.equal(fills.length, 0, "the resized backing surface is committed before drawing");
+  queued.shift()();
+  assert.ok(fills.length > 1);
+  assert.equal(completed, 1);
+  defaultRenderQr(
+    { _active: true },
+    QR_TOKEN,
+    () => {
+      completed++;
+    },
+    () => true,
+  );
+  assert.equal(resizes, 2, "same-sized drawing must not clear the backing surface");
+  assert.equal(completed, 2);
+});
+
+test("a native draw queued before page hide or a newer credential cannot repaint a stale QR", (t) => {
+  const previousWx = global.wx;
+  const queued = [];
+  let current = true,
+    fills = 0,
+    completed = 0;
+  const page = { _active: true };
+  global.wx = {
+    nextTick(callback) {
+      queued.push(callback);
+    },
+    createSelectorQuery() {
+      return {
+        in() {
+          return this;
+        },
+        select() {
+          return this;
+        },
+        fields() {
+          return this;
+        },
+        exec(callback) {
+          callback([
+            {
+              node: {
+                width: 300,
+                height: 150,
+                getContext() {
+                  return {
+                    fillStyle: "",
+                    fillRect() {
+                      fills++;
+                    },
+                  };
+                },
+              },
+            },
+          ]);
+        },
+      };
+    },
+  };
+  t.after(() => {
+    global.wx = previousWx;
+  });
+  defaultRenderQr(
+    page,
+    QR_TOKEN,
+    () => {
+      completed++;
+    },
+    () => current,
+  );
+  current = false;
+  queued.shift()();
+  assert.equal(fills, 0);
+  assert.equal(completed, 0);
+  current = true;
+  defaultRenderQr(
+    page,
+    QR_TOKEN,
+    () => {
+      completed++;
+    },
+    () => current,
+  );
+  page._active = false;
+  queued.shift()();
+  assert.equal(fills, 0);
+  assert.equal(completed, 0);
+});
 
 function flush() {
   return new Promise((resolve) => setImmediate(resolve));
@@ -94,6 +249,61 @@ test("credential page renders locally, never exposes QR plaintext in data, and c
   assert.equal(harness.page.data.hasCredential, false);
   assert.ok(harness.clears() > clearCount);
 });
+
+for (const failedStage of ["selector", "draw"]) {
+  test(`a native QR ${failedStage} callback failure makes the backup code available`, async (t) => {
+    const previousWx = global.wx;
+    let selectCanvas, drawCanvas;
+    global.getApp = () => ({ ensureAuthenticated: async () => true });
+    global.wx = {
+      createSelectorQuery() {
+        return {
+          in() {
+            return this;
+          },
+          select() {
+            return this;
+          },
+          fields() {
+            return this;
+          },
+          exec(callback) {
+            selectCanvas = callback;
+          },
+        };
+      },
+      nextTick(callback) {
+        drawCanvas = callback;
+      },
+    };
+    t.after(() => {
+      delete global.getApp;
+      global.wx = previousWx;
+    });
+    const { page } = pageHarness(
+      { issueCheckinCredential: async () => credentialFixture() },
+      undefined,
+      {
+        renderQr: defaultRenderQr,
+      },
+    );
+    page.onLoad({ registration_id: REGISTRATION_ID });
+    page.onShow();
+    await flush();
+    assert.equal(page.data.hasCredential, true);
+    if (failedStage === "selector") {
+      assert.doesNotThrow(() => selectCanvas([]));
+    } else {
+      selectCanvas([{ node: { width: 1, height: 1, getContext: () => null } }]);
+      assert.doesNotThrow(() => drawCanvas());
+    }
+    assert.equal(page.data.qrReady, false);
+    assert.equal(page.data.qrDrawFailed, true);
+    assert.match(page.data.noticeMessage, /备份码/);
+    assert.equal(page.data.backupCode, "0123-ABCD-EFGH");
+    assert.doesNotMatch(JSON.stringify(page.data), /xw1\./);
+  });
+}
 
 test("unload clears retained backup plaintext even when no setData call is possible", async (t) => {
   global.getApp = () => ({ ensureAuthenticated: async () => true });

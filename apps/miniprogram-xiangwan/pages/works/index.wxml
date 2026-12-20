@@ -1,0 +1,71 @@
+<view class="page works-page">
+  <view class="works-intro">
+    <view class="works-kicker">活动共创成果</view>
+    <view class="works-title">{{isActivityList ? '优秀作品' : (instanceTitle || '本期作品')}}</view>
+    <view class="works-description">
+      {{isActivityList ? '每场活动留下的创作，按活动浏览与回看。' : '在这里发现伙伴们的创作。'}}
+    </view>
+  </view>
+  <view class="state-panel" wx:if="{{loading && !items.length}}">
+    <t-loading theme="circular" text="正在加载作品…" />
+  </view>
+  <view class="state-panel state-error" wx:if="{{errorMessage}}">
+    <view>{{errorMessage}}</view>
+    <t-button variant="text" theme="primary" bindtap="retry">
+      {{invalidRoute ? '查看全部作品' : '重新加载'}}
+    </t-button>
+  </view>
+  <view wx:if="{{!loading && !errorMessage && !items.length}}" class="works-empty">
+    <t-empty description="暂时还没有已发布的优秀作品" />
+  </view>
+  <view class="{{isActivityList ? 'work-activity-grid' : 'works-grid'}}">
+    <view
+      wx:for="{{items}}"
+      wx:key="key"
+      class="work-card"
+      data-id="{{item.key}}"
+      bindtap="open"
+      hover-class="work-card-pressed"
+      aria-role="button"
+      aria-label="查看{{item.title}}"
+    >
+      <view class="work-media {{!item.cover || failedImages[item.key] === item.cover ? 'work-media-empty' : ''}}">
+        <block wx:if="{{item.cover && failedImages[item.key] !== item.cover}}">
+          <t-image
+            wx:for="{{[item.cover]}}"
+            wx:for-item="coverUrl"
+            wx:key="*this"
+            t-class="work-cover"
+            src="{{coverUrl}}"
+            width="100%"
+            height="100%"
+            mode="aspectFill"
+            loading=""
+            lazy
+            data-id="{{item.key}}"
+            data-url="{{coverUrl}}"
+            bind:error="imageError"
+          />
+        </block>
+        <view wx:else class="work-placeholder">
+          <t-icon name="image" size="48rpx" color="#8595a7" />
+        </view>
+        <view wx:if="{{item.kind === 'video'}}" class="work-play">
+          <t-icon name="play-circle-filled" size="60rpx" color="#ffffff" />
+        </view>
+      </view>
+      <view class="work-copy">
+        <view class="work-title">{{item.title}}</view>
+        <view wx:if="{{isActivityList}}" class="work-note">{{item.work_count}} 件优秀作品 · 查看作品 ›</view>
+        <view wx:else class="work-author">
+          <text>{{item.author_name}}</text><text>{{item.kindLabel}}</text>
+        </view>
+      </view>
+    </view>
+  </view>
+  <view class="works-more" wx:if="{{hasMore}}">
+    <t-button theme="primary" variant="text" loading="{{loadingMore}}" bindtap="loadMore">
+      继续查看
+    </t-button>
+  </view>
+</view>

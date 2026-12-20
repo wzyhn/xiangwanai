@@ -46,6 +46,8 @@ type MyRegistrationContact struct {
 }
 
 type MyRegistrationDetailFacts struct {
+	GroupJoinHint        string
+	GroupJoinImageURL    string
 	Item                 MyRegistrationItem
 	Contact              MyRegistrationContactFacts
 	SessionCancellation  *MyRegistrationCancellationFact
@@ -85,6 +87,8 @@ const (
 )
 
 type MyRegistrationDetail struct {
+	GroupJoinHint              string
+	GroupJoinImageURL          string
 	Item                       MyRegistrationItem
 	Contact                    MyRegistrationContact
 	Cancellation               *MyRegistrationCancellationSummary
@@ -145,8 +149,21 @@ func ProjectMyRegistrationDetail(
 	accessDenial := myRegistrationAccessDenial(facts.Item)
 	accessAllowed := accessDenial == MyRegistrationAccessAllowed
 	policyRequired := myRegistrationCancellationPolicyRequired(facts.Item)
+	groupJoinImageURL := ""
+	if accessAllowed && activity.ValidInstanceCoverImageURL(facts.GroupJoinImageURL) {
+		groupJoinImageURL = facts.GroupJoinImageURL
+	}
+	groupJoinHint := ""
+	if groupJoinImageURL != "" {
+		groupJoinHint = facts.GroupJoinHint
+		if groupJoinHint == "" {
+			groupJoinHint = activity.DefaultGroupJoinHint
+		}
+	}
 	return MyRegistrationDetail{
+		GroupJoinHint:              groupJoinHint,
 		Item:                       cloneMyRegistrationItem(facts.Item),
+		GroupJoinImageURL:          groupJoinImageURL,
 		Contact:                    projectMyRegistrationContact(facts.Contact),
 		Cancellation:               cancellation,
 		CouponAdjustment:           cloneMyRegistrationCouponAdjustment(facts.CouponAdjustment),

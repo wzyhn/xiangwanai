@@ -1,20 +1,176 @@
 <view class="page success-page">
-  <!-- 原型成功态:居中绿色对勾 + 标题 + 副文案 -->
-  <view class="success-hero">
-    <view class="success-check">✓</view>
-    <view class="success-title">报名成功</view>
-    <view class="success-subtitle">期待与你在现场见面</view>
-  </view>
-
-  <view class="success-card" wx:if="{{sessionTitle}}">
-    <view class="success-card-title">{{sessionTitle}}</view>
-    <view class="success-card-row" wx:if="{{sessionLabel && sessionLabel !== sessionTitle}}">场次：{{sessionLabel}}</view>
-    <view class="success-card-row" wx:if="{{sessionTime}}">{{sessionTime}}</view>
-    <view class="success-card-row" wx:if="{{venue}}">{{venue}}</view>
-  </view>
-
-  <view class="success-actions">
-    <t-button theme="primary" shape="round" block t-class="primary-button success-action" bindtap="openRegistrationDetail">查看报名进度</t-button>
-    <t-button theme="default" variant="outline" shape="round" block t-class="secondary-button success-action" bindtap="backToHome">返回首页</t-button>
-  </view>
+  <view class="state-panel" wx:if="{{loading}}"
+    ><t-loading theme="circular" text="正在核对报名结果…"
+  /></view>
+  <view class="state-panel state-error" wx:elif="{{errorMessage}}"
+    ><view>{{errorMessage}}</view
+    ><t-button block wx:if="{{canRetry}}" variant="text" bindtap="retry">重新查询</t-button
+    ><t-button block variant="outline" bindtap="openRegistrationDetail"
+      >查看预约进度</t-button
+    ></view
+  >
+  <block wx:elif="{{confirmed}}">
+    <view class="success-hero"
+      ><view class="success-check"><t-icon name="check" size="58rpx" color="#fff" /></view
+      ><view class="success-title">报名成功</view
+      ><view class="success-subtitle"
+        >{{deliveryMode === 'online' ? '请留意活动参与通知' : '期待与你在现场见面'}}</view
+      ></view
+    >
+    <view class="journey-surface" wx:if="{{sessionTitle}}"
+      ><view class="journey-activity-title">{{sessionTitle}}</view
+      ><view class="journey-meta" wx:if="{{sessionTime}}"
+        ><t-icon name="time" size="28rpx" color="#718093" /><text>{{sessionTime}}</text></view
+      ><view class="journey-meta" wx:if="{{venue}}"
+        ><t-icon name="location" size="28rpx" color="#718093" /><text>{{venue}}</text></view
+      ></view
+    >
+    <view class="success-group-card" wx:if="{{groupJoinConfigured}}"
+      ><view class="success-group-title">加入活动群</view
+      ><view class="journey-caption">扫码进群，接收活动通知与参与提醒。</view
+      ><t-button
+        id="success-open-group"
+        block
+        theme="primary"
+        bindtap="openGroupJoin"
+        custom-style="width: 100%; height: 88rpx; margin: 24rpx 0 0; border-radius: 16rpx;"
+        >扫码进群</t-button
+      ></view
+    >
+    <view class="success-group-unavailable" wx:else
+      ><t-icon name="info-circle" size="30rpx" color="#718093" /><text
+        >活动群二维码暂未配置，可先查看预约信息。</text
+      ></view
+    >
+    <view class="success-actions {{groupJoinConfigured ? 'success-actions-secondary' : ''}}"
+      ><view class="success-action-item"
+        ><t-button
+          id="success-open-registration"
+          theme="primary"
+          variant="{{groupJoinConfigured ? 'text' : 'base'}}"
+          block
+          bindtap="openRegistrationDetail"
+          custom-style="width: 100%; height: 88rpx; margin: 0; border-radius: 16rpx;"
+          >查看预约详情</t-button
+        ></view
+      ><view class="success-action-item"
+        ><t-button
+          theme="primary"
+          variant="text"
+          block
+          bindtap="backToHome"
+          custom-style="width: 100%; height: 80rpx; margin: 0;"
+          >返回首页</t-button
+        ></view
+      ></view
+    >
+  </block>
 </view>
+<t-popup
+  visible="{{groupJoinVisible}}"
+  placement="center"
+  bindvisible-change="closeGroupJoin"
+  custom-style="width: 88vw; max-width: 560px; border-radius: 24rpx; overflow: hidden; transform: translate3d(-50%, -50%, 0); --td-popup-transition: opacity 240ms ease;"
+>
+  <view class="group-join-dialog" aria-role="dialog" aria-label="加入活动群">
+    <view class="group-join-heading"
+      ><text>加入活动群</text
+      ><t-button
+        id="group-close-top"
+        theme="primary"
+        variant="text"
+        aria-label="关闭进群信息"
+        bindtap="closeGroupJoin"
+        custom-style="width: 88rpx; height: 88rpx; padding: 0; margin: 0;"
+        ><t-icon name="close" size="32rpx" color="#667386" /></t-button
+    ></view>
+    <scroll-view
+      scroll-y
+      enhanced
+      show-scrollbar="{{false}}"
+      class="group-join-scroll"
+      style="height: {{groupJoinBodyHeight ? groupJoinBodyHeight + 'px' : '58vh'}};"
+    >
+      <view class="group-join-body"
+        ><t-loading wx:if="{{groupJoinLoading}}" theme="circular" text="正在核对进群信息…" /><view
+          wx:elif="{{groupJoinError}}"
+          class="group-join-state"
+          ><view class="group-join-hint">{{groupJoinError}}</view
+          ><t-button
+            block
+            variant="text"
+            bindtap="openGroupJoin"
+            custom-style="width: 100%; height: 80rpx; margin: 12rpx 0 0;"
+            >重新查询</t-button
+          ></view
+        >
+        <block wx:elif="{{groupJoinVisible && groupJoinImageUrl}}"
+          ><view wx:if="{{!groupJoinImageFailed}}" class="group-join-image">
+            <t-image
+              wx:for="{{[groupJoinImageVersion]}}"
+              wx:for-item="imageVersion"
+              wx:key="*this"
+              id="group-join-poster"
+              src="{{groupJoinImageUrl}}"
+              width="100%"
+              height="{{groupJoinImageHeight ? groupJoinImageHeight + 'px' : '280rpx'}}"
+              custom-style="display: block; width: 100%;"
+              mode="aspectFit"
+              aria-label="活动群二维码，点击放大"
+              show-menu-by-longpress="{{true}}"
+              data-group-version="{{imageVersion}}"
+              data-url="{{groupJoinImageUrl}}"
+              bindtap="previewGroupImage"
+              binderror="groupImageError"
+              bindload="groupImageLoaded"
+            />
+          </view><view wx:else class="group-join-state"
+            ><view class="group-join-hint">图片加载失败</view
+            ><t-button
+              id="group-join-retry-image"
+              block
+              variant="text"
+              bindtap="openGroupJoin"
+              custom-style="width: 100%; height: 80rpx; margin: 12rpx 0 0;"
+              >重新加载</t-button
+            ></view
+          ><view class="group-join-hint" wx:if="{{!groupJoinImageFailed}}"
+            >{{groupJoinHint || "长按识别二维码加入活动群"}}</view
+          ><view class="group-join-caption" wx:if="{{!groupJoinImageFailed}}"
+            >点击图片可放大查看</view
+          ></block
+        >
+      </view>
+    </scroll-view>
+    <view class="group-join-footer"
+      ><t-button
+        id="group-close-bottom"
+        theme="primary"
+        block
+        bindtap="closeGroupJoin"
+        custom-style="width: 100%; height: 88rpx; margin: 0; border-radius: 14rpx;"
+        >完成</t-button
+      ><view class="group-join-links"
+        ><view class="group-join-link"
+          ><t-button
+            block
+            variant="text"
+            size="small"
+            bindtap="openRegistrationDetail"
+            custom-style="width: 100%; height: 80rpx; margin: 0; padding: 0;"
+            >预约详情</t-button
+          ></view
+        ><view class="group-join-link" wx:if="{{groupJoinOrderId}}"
+          ><t-button
+            block
+            variant="text"
+            size="small"
+            bindtap="openGroupOrder"
+            custom-style="width: 100%; height: 80rpx; margin: 0; padding: 0;"
+            >订单详情</t-button
+          ></view
+        ></view
+      ></view
+    >
+  </view>
+</t-popup>

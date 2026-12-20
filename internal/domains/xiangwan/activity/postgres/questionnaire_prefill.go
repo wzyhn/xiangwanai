@@ -23,6 +23,9 @@ func (repository *Repository) ReadQuestionnairePrefill(
 	if err := activity.ValidateSessionQuestionnaire(current); err != nil {
 		return nil, err
 	}
+	if repository.scopedQuestionnaires {
+		return repository.readSavedQuestionnaireAnswers(ctx, tenantID, principalID, current)
+	}
 	rows, err := repository.db.queryContext(ctx, `
 WITH current_definition AS (
     SELECT jsonb_agg(jsonb_build_array(

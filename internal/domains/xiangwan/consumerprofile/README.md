@@ -41,3 +41,11 @@ missing-binding, unavailable, and malformed-result candidates; a later verified
 pass publishes atomically and a later risky result closes the job without
 publication. PostgreSQL is the only business-state, lease, and idempotency
 authority; no Redis cache or session is introduced.
+
+Owner reads expose `pending_update.moderation_state`: `queued`, `checking`,
+`retrying`, `review`, or `manual_required`. Only an actual WeChat review verdict
+uses `review`; provider/identity failures are retries, not provider approval.
+Exhausted candidates remain unpublished and may be explicitly resubmitted with
+a new operation key. A replacement supersedes pending and manual-required jobs;
+superseded candidates never reappear after a newer rejection. No schema change
+or modification of immutable decisions is required.

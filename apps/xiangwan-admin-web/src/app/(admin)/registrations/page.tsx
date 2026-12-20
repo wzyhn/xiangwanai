@@ -1,40 +1,60 @@
 "use client";
 
-import { ArrowRight, ClipboardList, Download, Filter, FileJson, RefreshCw, Search } from "lucide-react";
+import { ActivitySelect } from "@/components/activity-select";
+import { AnswerExport } from "@/components/answer-export";
+import { AdminTDesignTable } from "@/components/admin-tdesign-table";
+import { AdminFilters } from "@/components/admin-filters";
+
+import { DownloadIcon, RefreshIcon, SearchIcon } from "tdesign-icons-react";
+import { Button, Input, Tag } from "tdesign-react";
 import Link from "next/link";
+import { useListPosition } from "@/components/use-list-position";
+import { RegistrationAnswerDrawer } from "@/components/registration-answer-drawer";
+import type { AnswerTarget } from "@/lib/registration-answers";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, apiDownload, displayError } from "@/lib/api";
-import { canOperateActivities, canReadAllRegistrations } from "@/lib/admin-permissions";
+import {
+  canOperateActivities,
+  canReadAllRegistrations,
+  canReadRegistrations,
+} from "@/lib/admin-permissions";
 import { listAllCheckinTargets } from "@/lib/checkin-targets";
 import { formatShanghaiDateTime } from "@/lib/time";
-import type { AuthStatus, CheckinTarget, Page, Registration, RegistrationAnswerSummary } from "@/lib/types";
+import type { AuthStatus, CheckinTarget, Page, Registration } from "@/lib/types";
 
 const participationLabels: Record<string, string> = {
-  pending_payment: "待支付",
   confirmed: "已确认",
+  pending_payment: "待支付",
   cancelled: "已取消",
 };
+const participationThemes: Record<string, "success" | "warning" | "danger"> = {
+  confirmed: "success",
+  pending_payment: "warning",
+  cancelled: "danger",
+};
+const participationOptions = [
+  { value: "", label: "全部" },
+  ...Object.entries(participationLabels).map(([value, label]) => ({ value, label })),
+];
 
 const paymentLabels: Record<string, string> = {
   pending: "待支付",
   unknown: "确认中",
   paid_confirmed: "已支付",
-  settled_zero: "无需支付",
+  not_required: "免费报名",
+  settled_zero: "优惠券结算",
   closed_unpaid: "已关闭",
 };
 
-const answerTypeLabels: Record<string, string> = {
-  single_choice: "单选",
-  multiple_choice: "多选",
-  single_line: "单行文本",
-  multiline: "多行文本",
-  area: "区域",
-};
-
 export default function RegistrationsPage() {
-  const [rows, setRows] = useState<Registration[]>([]);
+  const [result, setResult] = useState<Page<Registration> | null>(null);
   const [targets, setTargets] = useState<CheckinTarget[]>([]);
+  const [seriesId, setSeriesId] = useState("");
+  const [instanceId, setInstanceId] = useState("");
   const [sessionId, setSessionId] = useState("");
+  const [rosterExporting, setRosterExporting] = useState(false);
+  const [rosterError, setRosterError] = useState("");
+  const rosterRequest = useRef<AbortController | null>(null);
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -42,30 +62,47 @@ export default function RegistrationsPage() {
   const [ready, setReady] = useState(false);
   const [allSessionsAllowed, setAllSessionsAllowed] = useState(false);
   const [answerAccess, setAnswerAccess] = useState(false);
+  const [answerTarget, setAnswerTarget] = useState<AnswerTarget | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [answerRows, setAnswerRows] = useState<RegistrationAnswerSummary[]>([]);
-  const [answerPageNumber, setAnswerPageNumber] = useState(1);
-  const [answerTotal, setAnswerTotal] = useState(0);
-  const [answerLoading, setAnswerLoading] = useState(false);
-  const [answerError, setAnswerError] = useState("");
-  const [answerVisible, setAnswerVisible] = useState(false);
   const pageSize = 50;
-  const answerPageSize = 50;
   const loadGeneration = useRef(0);
-  const answerGeneration = useRef(0);
-  const previousAnswerPageNumber = useRef(1);
   const initializationGeneration = useRef(0);
 
+  const positionReady = useListPosition(
+    "registrations",
+    { seriesId, instanceId, sessionId, status, pageNumber },
+    (value) => {
+      if (!value || typeof value !== "object") return;
+      const v = value as Record<string, unknown>;
+      if (
+        typeof v.sessionId !== "string" ||
+        (v.sessionId && !/^[a-f0-9-]{36}$/.test(v.sessionId)) ||
+        typeof v.status !== "string" ||
+        !["", "confirmed", "pending_payment", "cancelled"].includes(v.status) ||
+        !Number.isSafeInteger(v.pageNumber) ||
+        Number(v.pageNumber) < 1 ||
+        Number(v.pageNumber) > 100000
+      )
+        return;
+      for (const key of ["seriesId", "instanceId"])
+        if (
+          v[key] !== undefined &&
+          (typeof v[key] !== "string" || (v[key] && !/^[a-f0-9-]{36}$/.test(String(v[key]))))
+        )
+          return;
+      setSeriesId(String(v.seriesId || ""));
+      setInstanceId(String(v.instanceId || ""));
+      setSessionId(v.sessionId);
+      setStatus(v.status);
+      setPageNumber(Number(v.pageNumber));
+    },
+  );
   const initialize = useCallback(async () => {
     const generation = ++initializationGeneration.current;
-    answerGeneration.current += 1;
-    setAnswerAccess(false);
-    setAnswerVisible(false);
-    setAnswerRows([]);
-    setAnswerTotal(0);
-    setAnswerError("");
-    setAnswerLoading(false);
+    loadGeneration.current += 1;
+    setReady(false);
+    setResult(null);
+    setAnswerTarget(null);
     setLoading(true);
     setError("");
     try {
@@ -74,197 +111,428 @@ export default function RegistrationsPage() {
         listAllCheckinTargets(),
       ]);
       if (generation !== initializationGeneration.current) return;
-      setTargets(availableTargets);
+      if (!auth.enabled || !auth.authenticated || !canReadRegistrations(auth)) {
+        throw new Error("当前账号没有报名管理权限。");
+      }
       const canReadEverySession = canReadAllRegistrations(auth);
+      const grantedSessions = new Set(auth.grants
+        .filter((grant) => grant.capability === "onsite_checkin" && grant.scope_type === "session")
+        .map((grant) => grant.scope_id));
+      setTargets(canReadEverySession
+        ? availableTargets
+        : availableTargets.filter((target) => grantedSessions.has(target.session_id)));
       setAllSessionsAllowed(canReadEverySession);
       setAnswerAccess(canOperateActivities(auth));
-      if (!canReadEverySession) {
-        setSessionId((current) =>
-          availableTargets.some((target) => target.session_id === current)
-            ? current
-            : availableTargets[0]?.session_id || "",
-        );
-      }
-      setPageNumber(1);
       setReady(true);
     } catch (reason) {
       if (generation !== initializationGeneration.current) return;
-      setReady(false);
       setAnswerAccess(false);
-      setRows([]);
-      setTotal(0);
       setError(displayError(reason));
-    } finally {
-      if (generation === initializationGeneration.current) setLoading(false);
+      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
     void initialize();
-    return () => { initializationGeneration.current += 1; };
+    return () => {
+      initializationGeneration.current += 1;
+    };
   }, [initialize]);
 
+  const seriesOptions = [
+    ...new Map(
+      targets.map((t) => [t.series_id, { value: t.series_id, label: t.series_title }]),
+    ).values(),
+  ];
+  const instanceOptions = [
+    ...new Map(
+      targets
+        .filter((t) => !seriesId || t.series_id === seriesId)
+        .map((t) => [t.instance_id, { value: t.instance_id, label: t.instance_title }]),
+    ).values(),
+  ];
+  const sessionOptions = targets
+    .filter((t) => (!seriesId || t.series_id === seriesId) && (!instanceId || t.instance_id === instanceId))
+    .map((t) => ({
+      value: t.session_id,
+      label: `${t.instance_title} · ${t.session_title} · ${formatShanghaiDateTime(t.session_start_at)}`,
+    }));
+  const emptySessionLabel = !ready
+    ? (error ? "场次加载失败" : "正在读取授权场次")
+    : allSessionsAllowed
+      ? "全部授权场次"
+      : targets.length === 0 ? "暂无授权场次" : "";
+  useEffect(() => {
+    rosterRequest.current?.abort();
+    setRosterExporting(false);
+    setRosterError("");
+    return () => rosterRequest.current?.abort();
+  }, [seriesId, instanceId, sessionId, status]);
+  async function exportRoster() {
+    if (rosterRequest.current && !rosterRequest.current.signal.aborted) return;
+    const request = new AbortController();
+    rosterRequest.current = request;
+    setRosterExporting(true);
+    setRosterError("");
+    const query = new URLSearchParams();
+    if (seriesId) query.set("series_id", seriesId);
+    if (instanceId) query.set("instance_id", instanceId);
+    if (sessionId) query.set("session_id", sessionId);
+    if (status) query.set("participation_status", status);
+    try {
+      const blob = await apiDownload(`/registrations/export?${query}`, request.signal);
+      if (request.signal.aborted) return;
+      const url = URL.createObjectURL(blob),
+        link = document.createElement("a");
+      link.href = url;
+      link.download = "享玩-筛选报名名单-脱敏.csv";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (reason) {
+      if (!request.signal.aborted) setRosterError(displayError(reason));
+    } finally {
+      if (rosterRequest.current === request) {
+        rosterRequest.current = null;
+        setRosterExporting(false);
+      }
+    }
+  }
+
   const load = useCallback(async () => {
-    if (!ready) return;
+    if (!ready || !positionReady) return;
     const generation = ++loadGeneration.current;
+    setResult(null);
+    setAnswerTarget(null);
     setLoading(true);
     setError("");
-    if (!allSessionsAllowed && !sessionId) {
-      setRows([]);
-      setTotal(0);
-      setLoading(false);
-      return;
+    if (!allSessionsAllowed) {
+      // A saved position can come from a different account in the same tab.
+      const authorizedSeriesId = targets.some((target) => target.series_id === seriesId) ? seriesId : "";
+      const seriesTargets = authorizedSeriesId
+        ? targets.filter((target) => target.series_id === authorizedSeriesId)
+        : targets;
+      const authorizedInstanceId = seriesTargets.some((target) => target.instance_id === instanceId)
+        ? instanceId
+        : "";
+      const allowedSessions = authorizedInstanceId
+        ? seriesTargets.filter((target) => target.instance_id === authorizedInstanceId)
+        : seriesTargets;
+      const authorizedSessionId =
+        allowedSessions.find((target) => target.session_id === sessionId)?.session_id ??
+        allowedSessions[0]?.session_id ??
+        "";
+      if (
+        authorizedSeriesId !== seriesId ||
+        authorizedInstanceId !== instanceId ||
+        authorizedSessionId !== sessionId ||
+        (!authorizedSessionId && pageNumber > 1)
+      ) {
+        setSeriesId(authorizedSeriesId);
+        setInstanceId(authorizedInstanceId);
+        setSessionId(authorizedSessionId);
+        setPageNumber(1);
+        return;
+      }
+      if (!sessionId) {
+        setResult({ items: [], total: 0, page: 1, page_size: pageSize });
+        setLoading(false);
+        return;
+      }
     }
     const query = new URLSearchParams({ page: String(pageNumber), page_size: String(pageSize) });
+    if (seriesId) query.set("series_id", seriesId);
+    if (instanceId) query.set("instance_id", instanceId);
     if (sessionId) query.set("session_id", sessionId);
     if (status) query.set("participation_status", status);
     try {
       const page = await api<Page<Registration>>(`/registrations?${query}`);
       if (generation !== loadGeneration.current) return;
-      setRows(page.items);
-      setTotal(page.total);
+      const lastPage = Math.max(1, Math.ceil(page.total / pageSize));
+      if (pageNumber > lastPage) {
+        setPageNumber(lastPage);
+        return;
+      }
+      setResult(page);
     } catch (reason) {
       if (generation !== loadGeneration.current) return;
       setError(displayError(reason));
-    } finally {
-      if (generation === loadGeneration.current) setLoading(false);
     }
-  }, [allSessionsAllowed, pageNumber, ready, sessionId, status]);
+    setLoading(false);
+  }, [
+    allSessionsAllowed,
+    pageNumber,
+    ready,
+    seriesId,
+    instanceId,
+    sessionId,
+    status,
+    positionReady,
+    targets,
+  ]);
 
   useEffect(() => {
     void load();
-    return () => { loadGeneration.current += 1; };
+    return () => {
+      loadGeneration.current += 1;
+    };
   }, [load]);
 
-  const answerPath = useCallback((format: "json" | "csv") => {
-    const query = new URLSearchParams({
-      session_id: sessionId,
-      page: String(answerPageNumber),
-      page_size: String(answerPageSize),
-      format,
-    });
-    return `/registrations/answer-summaries?${query.toString()}`;
-  }, [answerPageNumber, sessionId]);
-
-  const loadAnswerSummaries = useCallback(async () => {
-    if (!sessionId) {
-      setAnswerVisible(true);
-      setAnswerRows([]);
-      setAnswerTotal(0);
-      setAnswerError("请先选择一个场次，再查看答卷摘要。");
-      return;
+  function changePage(nextPage: number) {
+    if (ready && positionReady) {
+      loadGeneration.current += 1;
+      setLoading(true);
+      setError("");
     }
-    const generation = ++answerGeneration.current;
-    setAnswerVisible(true);
-    setAnswerLoading(true);
-    setAnswerError("");
-    try {
-      const page = await api<Page<RegistrationAnswerSummary>>(answerPath("json"));
-      if (generation !== answerGeneration.current) return;
-      setAnswerRows(page.items);
-      setAnswerTotal(page.total);
-    } catch (reason) {
-      if (generation !== answerGeneration.current) return;
-      setAnswerRows([]);
-      setAnswerTotal(0);
-      setAnswerError(displayError(reason));
-    } finally {
-      if (generation === answerGeneration.current) setAnswerLoading(false);
-    }
-  }, [answerPath, sessionId]);
+    setPageNumber(nextPage);
+  }
 
-  const downloadAnswerExport = useCallback(async (format: "json" | "csv") => {
-    if (!sessionId) {
-      setAnswerVisible(true);
-      setAnswerError("请先选择一个场次，再导出答卷摘要。");
-      return;
-    }
-    setAnswerError("");
-    try {
-      let blob: Blob;
-      if (format === "json") {
-        const page = await api<Page<RegistrationAnswerSummary>>(answerPath("json"));
-        blob = new Blob([JSON.stringify(page, null, 2)], { type: "application/json;charset=utf-8" });
-      } else {
-        blob = await apiDownload(answerPath("csv"));
-      }
-      const objectURL = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = objectURL;
-      link.download = `xiangwan-answer-summary-${sessionId}-page-${answerPageNumber}.${format}`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(objectURL), 0);
-    } catch (reason) {
-      setAnswerError(displayError(reason));
-    }
-  }, [answerPageNumber, answerPath, sessionId]);
-
-  useEffect(() => {
-    if (!answerVisible || previousAnswerPageNumber.current === answerPageNumber) return;
-    previousAnswerPageNumber.current = answerPageNumber;
-    void loadAnswerSummaries();
-  }, [answerPageNumber, answerVisible, loadAnswerSummaries]);
-
-  const shown = rows.filter((row) => {
-    const value = search.trim().toLowerCase();
-    return !value || row.contact_name.toLowerCase().includes(value) ||
-      row.contact_phone.toLowerCase().includes(value) || row.instance_title.toLowerCase().includes(value);
+  const total = result?.total;
+  const searchValue = search.trim().toLowerCase();
+  const shown = (result?.items ?? []).filter((row) => {
+    return (
+      !searchValue ||
+      row.contact_name.toLowerCase().includes(searchValue) ||
+      row.contact_phone.toLowerCase().includes(searchValue) ||
+      row.instance_title.toLowerCase().includes(searchValue)
+    );
   });
+  const hasScopeFilter = Boolean(seriesId || instanceId || sessionId || status);
+  const filterDescription = `${search ? " · 本页搜索" : ""}${hasScopeFilter ? " · 已筛选" : ""}`;
+  const summary = total === undefined ? "报名记录读取失败" : `共 ${total} 条 · 本页 ${shown.length} 条`;
 
   return (
     <div className="page-content">
       <section className="panel no-top-margin">
-        <div className="panel-head"><div><h2>报名记录</h2><p>查看联系人、参与状态和签到进度。</p></div><span className="privacy-badge">敏感信息已保护</span></div>
-        <div className="filter-row registration-filters">
-          <label><Filter /> 场次<select value={sessionId} disabled={!ready || (!allSessionsAllowed && targets.length === 0)} onChange={(event) => { setSessionId(event.target.value); setPageNumber(1); setAnswerPageNumber(1); previousAnswerPageNumber.current = 1; setAnswerVisible(false); setAnswerError(""); }}>{allSessionsAllowed ? <option value="">全部授权场次</option> : !ready ? <option value="">{error ? "场次加载失败" : "正在读取授权场次"}</option> : targets.length === 0 ? <option value="">暂无授权场次</option> : null}{targets.map((target) => <option key={target.session_id} value={target.session_id}>{target.instance_title} · {target.session_title}</option>)}</select></label>
-          <label>参与状态<select value={status} onChange={(event) => { setStatus(event.target.value); setPageNumber(1); }}><option value="">全部</option><option value="confirmed">已确认</option><option value="pending_payment">待支付</option><option value="cancelled">已取消</option></select></label>
-          <label className="search-field"><Search /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="筛选当前结果" /></label>
-          <button className="secondary-button" onClick={() => { if (ready) void load(); else void initialize(); }}><RefreshCw /> 刷新</button>
-          {answerAccess && <button className="secondary-button" disabled={!sessionId || answerLoading} onClick={() => void loadAnswerSummaries()}><ClipboardList /> 查看答卷摘要</button>}
-        </div>
-        {error && <div className="inline-message error table-message">{error}</div>}
-        <div className="table-wrap">
-          <table>
-            <thead><tr><th>报名用户</th><th>手机号</th><th>活动 / 场次</th><th>报名时间</th><th>参与</th><th>支付</th><th>签到</th><th /></tr></thead>
-            <tbody>{loading ? <tr><td colSpan={8} className="empty-cell">正在加载报名记录…</td></tr> : shown.length === 0 ? <tr><td colSpan={8} className="empty-cell">当前筛选下没有报名。</td></tr> : shown.map((row) => <tr key={row.id}>
-              <td><b>{row.contact_name}</b></td><td>{row.contact_phone}</td><td><b>{row.instance_title}</b><small>{row.session_title}</small></td><td>{formatShanghaiDateTime(row.created_at)}</td><td><span className={`status-pill ${row.participation_status}`}>{participationLabels[row.participation_status] || "状态待确认"}</span></td><td>{paymentLabels[row.payment_status || ""] || "—"}</td><td><span className={`status-pill ${row.checkin_status}`}>{row.checkin_status === "checked_in" ? "已签到" : row.checkin_status === "revoked" ? "已撤销" : "待签到"}</span></td><td><Link className="table-link" href={`/registrations/${row.id}`}>详情 <ArrowRight /></Link></td>
-            </tr>)}</tbody>
-          </table>
-        </div>
-        <div className="pagination-row">
-          <span>共 {total} 条 · 第 {pageNumber} / {Math.max(1, Math.ceil(total / pageSize))} 页</span>
+        <div className="panel-head">
           <div>
-            <button className="secondary-button" disabled={loading || pageNumber <= 1} onClick={() => setPageNumber((value) => Math.max(1, value - 1))}>上一页</button>
-            <button className="secondary-button" disabled={loading || pageNumber * pageSize >= total} onClick={() => setPageNumber((value) => value + 1)}>下一页</button>
+            <h2>报名记录</h2>
+            <p>查看联系人、参与状态和签到进度。</p>
+          </div>
+          <span className="privacy-badge">敏感信息已保护</span>
+        </div>
+        {answerAccess && (
+          <div className="filter-row">
+            <Button
+              tag="button"
+              type="button"
+              variant="outline"
+              icon={<DownloadIcon aria-hidden="true" />}
+              disabled={!ready || loading || rosterExporting}
+              onClick={() => void exportRoster()}
+            >
+              {rosterExporting ? "正在导出完整筛选结果…" : "导出筛选报名名单（脱敏）"}
+            </Button>
+            <small>
+              导出当前系列、期次、场次和参与状态的全部匹配记录，最多 10,000
+              条；超过请缩小筛选。姓名、电话脱敏，不含答卷原文；本页搜索词不参与导出。
+            </small>
+            {rosterError && (
+              <p className="inline-message error" role="alert">
+                {rosterError}
+              </p>
+            )}
+          </div>
+        )}
+        <AdminFilters summary={loading ? "正在读取报名记录" : summary + filterDescription}>
+          <label>
+            活动系列
+            <ActivitySelect
+              label="活动系列"
+              value={seriesId}
+              disabled={!ready}
+              filterable
+              options={[
+                { value: "", label: "全部授权系列" },
+                ...seriesOptions,
+              ]}
+              onChange={(value) => {
+                setSeriesId(value);
+                setInstanceId("");
+                setSessionId(
+                  allSessionsAllowed
+                    ? ""
+                    : targets.find((t) => !value || t.series_id === value)
+                        ?.session_id || "",
+                );
+                changePage(1);
+              }}
+            />
+          </label>
+          <label>
+            活动期次
+            <ActivitySelect
+              label="活动期次"
+              value={instanceId}
+              disabled={!ready}
+              filterable
+              options={[
+                { value: "", label: "全部授权期次" },
+                ...instanceOptions,
+              ]}
+              onChange={(value) => {
+                setInstanceId(value);
+                setSessionId(
+                  allSessionsAllowed
+                    ? ""
+                    : targets.find(
+                        (t) =>
+                          (!seriesId || t.series_id === seriesId) &&
+                          (!value || t.instance_id === value),
+                      )?.session_id || "",
+                );
+                changePage(1);
+              }}
+            />
+          </label>
+          <label>
+            场次
+            <ActivitySelect
+              label="场次"
+              value={ready ? sessionId : ""}
+              disabled={!ready || (!allSessionsAllowed && targets.length === 0)}
+              filterable
+              options={[
+                ...(emptySessionLabel ? [{ value: "", label: emptySessionLabel }] : []),
+                ...(ready ? sessionOptions : []),
+              ]}
+              onChange={(value) => {
+                setSessionId(value);
+                changePage(1);
+              }}
+            />
+          </label>
+          <label>
+            参与状态
+            <ActivitySelect
+              label="参与状态"
+              value={status}
+              options={participationOptions}
+              onChange={(value) => {
+                setStatus(value);
+                changePage(1);
+              }}
+            />
+          </label>
+          <label>
+            搜索本页脱敏结果
+            <Input
+              className="activity-editor-input"
+              prefixIcon={<SearchIcon aria-hidden="true" />}
+              value={search}
+              onChange={(value) => setSearch(String(value))}
+              placeholder="姓名、脱敏手机号或活动名"
+            />
+          </label>
+          <Button
+            tag="button"
+            type="button"
+            variant="outline"
+            icon={<RefreshIcon aria-hidden="true" />}
+            disabled={loading}
+            onClick={() => void initialize()}
+          >
+            刷新
+          </Button>
+        </AdminFilters>
+        {answerAccess && (
+          <AnswerExport
+            seriesId={seriesId}
+            instanceId={instanceId}
+            sessionId={sessionId}
+            status={status}
+            disabled={!ready || loading}
+          />
+        )}
+        {error && <div className="inline-message error table-message">{error}</div>}
+        <AdminTDesignTable<Registration>
+          rowKey="id"
+          data={loading ? [] : shown}
+          loadingText={loading ? "正在加载报名记录…" : undefined}
+          empty={error ? "报名记录读取失败，请重试。" : "当前筛选下没有报名。"}
+          columns={[
+            { colKey: "contact_name", title: "报名用户", cell: ({ row }) => <b>{row.contact_name}</b> },
+            { colKey: "contact_phone", title: "手机号" },
+            { colKey: "instance_title", title: "活动 / 场次", cell: ({ row }) => (
+                <>
+                  <b>{row.instance_title}</b>
+                  <small>{row.session_title}</small>
+                  <small>
+                    {row.session_start_at ? formatShanghaiDateTime(row.session_start_at) : "开始时间未设置"} —{" "}
+                    {row.session_end_at ? formatShanghaiDateTime(row.session_end_at) : "结束时间未设置"}
+                  </small>
+                </>
+              ) },
+            { colKey: "created_at", title: "报名时间", cell: ({ row }) => formatShanghaiDateTime(row.created_at) },
+            { colKey: "participation_status", title: "参与", cell: ({ row }) => (
+                <Tag size="small" variant="light" theme={participationThemes[row.participation_status] ?? "default"}>
+                  {participationLabels[row.participation_status] || "状态待确认"}
+                </Tag>
+              ) },
+            { colKey: "payment_status", title: "支付", cell: ({ row }) => paymentLabels[row.payment_status || ""] || "—" },
+            { colKey: "checkin_status", title: "签到", cell: ({ row }) => (
+                <Tag size="small" variant="light"
+                  theme={row.checkin_status === "checked_in" ? "success" : row.checkin_status === "revoked" ? "danger" : "warning"}>
+                  {row.checkin_status === "checked_in" ? "已签到" : row.checkin_status === "revoked" ? "已撤销" : "待签到"}
+                </Tag>
+              ) },
+            { colKey: "actions", title: "操作", cell: ({ row }) => (
+                <div className="registration-row-actions">
+                  <Link className="table-link" href={`/registrations/${encodeURIComponent(row.id)}`} prefetch={false}>
+                    查看详情
+                  </Link>
+                  {answerAccess && (
+                    <Button tag="button" type="button" variant="outline" size="small" onClick={() => setAnswerTarget({
+                      registrationId: row.id,
+                      instanceId: row.instance_id,
+                      sessionId: row.session_id,
+                      name: row.contact_name,
+                      phone: row.contact_phone,
+                      title: `${row.instance_title} · ${row.session_title}`,
+                    })}>
+                      查看问卷
+                    </Button>
+                  )}
+                </div>
+              ) },
+          ]}
+        />
+        <div className="pagination-row">
+          <span aria-live="polite">
+            {loading || total === undefined
+              ? `第 ${pageNumber} 页`
+              : `共 ${total} 条 · 第 ${pageNumber} / ${Math.max(1, Math.ceil(total / pageSize))} 页`}
+          </span>
+          <div>
+            <Button
+              tag="button"
+              type="button"
+              variant="outline"
+              disabled={loading || pageNumber <= 1}
+              onClick={() => changePage(pageNumber - 1)}
+            >
+              上一页
+            </Button>
+            <Button
+              tag="button"
+              type="button"
+              variant="outline"
+              disabled={loading || total === undefined || pageNumber * pageSize >= total}
+              onClick={() => changePage(pageNumber + 1)}
+            >
+              下一页
+            </Button>
           </div>
         </div>
       </section>
-      {answerAccess && answerVisible && <section className="panel">
-        <div className="panel-head"><div><h2>问卷答卷摘要</h2><p>此处仅显示字段完成情况和答案项数，下载文件不含原始答案或联系人；单笔答卷需进入报名详情并指定查看用途。</p></div><span className="privacy-badge">脱敏只读</span></div>
-        <div className="filter-row registration-filters">
-          <button className="secondary-button" disabled={answerLoading} onClick={() => void downloadAnswerExport("json")}><FileJson /> 导出 JSON</button>
-          <button className="secondary-button" disabled={answerLoading} onClick={() => void downloadAnswerExport("csv")}><Download /> 导出 CSV</button>
-          <button className="secondary-button" disabled={answerLoading} onClick={() => void loadAnswerSummaries()}><RefreshCw /> 刷新摘要</button>
-        </div>
-        {answerError && <div className="inline-message error table-message">{answerError}</div>}
-        <div className="table-wrap">
-          <table>
-            <thead><tr><th>报名记录</th><th>字段</th><th>类型</th><th>必填</th><th>填写状态</th><th>答案项数</th><th>提交时间</th></tr></thead>
-            <tbody>{answerLoading ? <tr><td colSpan={7} className="empty-cell">正在读取脱敏答卷摘要…</td></tr> : answerRows.length === 0 ? <tr><td colSpan={7} className="empty-cell">当前场次没有可显示的答卷摘要。</td></tr> : answerRows.map((row) => <tr key={`${row.registration_id}-${row.field_id}`}>
-              <td title={row.registration_id}>{row.registration_id.slice(0, 8)}…</td><td><b>{row.field_label}</b><small>{row.field_code}</small></td><td>{answerTypeLabels[row.field_type] || row.field_type}</td><td>{row.required ? "是" : "否"}</td><td><span className={`status-pill ${row.answered ? "confirmed" : "pending_payment"}`}>{row.answered ? "已填写" : "未填写"}</span></td><td>{row.value_count}</td><td>{formatShanghaiDateTime(row.created_at)}</td>
-            </tr>)}</tbody>
-          </table>
-        </div>
-        <div className="pagination-row">
-          <span>共 {answerTotal} 条 · 第 {answerPageNumber} / {Math.max(1, Math.ceil(answerTotal / answerPageSize))} 页</span>
-          <div>
-            <button className="secondary-button" disabled={answerLoading || answerPageNumber <= 1} onClick={() => setAnswerPageNumber((value) => Math.max(1, value - 1))}>上一页</button>
-            <button className="secondary-button" disabled={answerLoading || answerPageNumber * answerPageSize >= answerTotal} onClick={() => setAnswerPageNumber((value) => value + 1)}>下一页</button>
-          </div>
-        </div>
-      </section>}
+      {answerTarget && answerAccess && (
+        <RegistrationAnswerDrawer
+          key={`${answerTarget.registrationId}:${answerTarget.instanceId}:${answerTarget.sessionId}`}
+          target={answerTarget}
+          onClose={() => setAnswerTarget(null)}
+        />
+      )}
     </div>
   );
 }

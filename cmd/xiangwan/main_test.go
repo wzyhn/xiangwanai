@@ -393,3 +393,41 @@ func TestExecuteRunsProfileModerationWorkerWithLeastPrivilegeConfig(
 		})
 	}
 }
+
+func TestExecuteScheduledPublicationSeparatesRunAndHealth(t *testing.T) {
+	values := map[string]string{
+		xiangwanruntime.ScheduledPublicationDatabaseDSNEnv: "postgres://scheduled:synthetic@db/xiangwan",
+		xiangwanruntime.TenantIDEnv:                        uuid.NewString(), xiangwanruntime.GenerationIDEnv: uuid.NewString(),
+	}
+	for _, command := range []string{"scheduled-publication-worker", "scheduled-publication-worker-health"} {
+		called := ""
+		makeRunner := func(name string) scheduledPublicationWorkerCommand {
+			return func(_ context.Context, config xiangwanruntime.ScheduledPublicationWorkerConfig) error {
+				called = name
+				if config.DatabaseDSN != values[xiangwanruntime.ScheduledPublicationDatabaseDSNEnv] {
+					t.Fatal("wrong worker credential")
+				}
+				return nil
+			}
+		}
+		lookup := func(key string) (string, bool) {
+			value, ok := values[key]
+			if !ok {
+				t.Fatalf("unrelated configuration requested: %s", key)
+			}
+			return value, ok
+		}
+		runners := commandRunners{scheduledPublicationWorker: makeRunner("run"), scheduledPublicationWorkerHealth: makeRunner("health")}
+		err := execute(context.Background(), []string{command}, lookup, runners)
+		want := "run"
+		if command == "scheduled-publication-worker-health" {
+			want = "health"
+		}
+		if err != nil || called != want {
+			t.Fatalf("%s routed to %s: %v", command, called, err)
+		}
+		if !errors.Is(execute(context.Background(), []string{command, "extra"}, lookup, runners), ErrCommandUsage) {
+			t.Fatal("unexpected arguments accepted")
+		}
+	}
+}

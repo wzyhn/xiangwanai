@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wzyhn/xiangwanai/internal/capabilities/storage/publicobject"
 	identitypostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/identity/postgres"
@@ -229,6 +230,8 @@ func TestUpdateNicknameFailsClosedWhenModerationRejectsOrIsUnavailable(t *testin
 	}{
 		{name: "rejected", err: ErrNicknameRejected, wantStatus: http.StatusBadRequest},
 		{name: "unavailable", err: ErrNicknameModerationUnavailable, wantStatus: http.StatusServiceUnavailable},
+		{name: "review", err: ErrNicknameReviewRequired, wantStatus: http.StatusBadRequest},
+		{name: "identity", err: ErrNicknameIdentityUnavailable, wantStatus: http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writer := &fakeConsumerIdentityStore{}
@@ -240,6 +243,12 @@ func TestUpdateNicknameFailsClosedWhenModerationRejectsOrIsUnavailable(t *testin
 			handler.UpdateNickname(context)
 			if recorder.Code != tc.wantStatus || writer.nicknameCalls != 0 {
 				t.Fatalf("status=%d calls=%d body=%s", recorder.Code, writer.nicknameCalls, recorder.Body.String())
+			}
+			if tc.err == ErrNicknameReviewRequired && !strings.Contains(recorder.Body.String(), NicknameReviewCustomerMessage) {
+				t.Fatal("review explanation was hidden by generic error projection")
+			}
+			if tc.err == ErrNicknameIdentityUnavailable && !strings.Contains(recorder.Body.String(), NicknameIdentityCustomerMessage) {
+				t.Fatal("identity recovery message was hidden")
 			}
 		})
 	}
@@ -330,6 +339,28 @@ func TestUploadAvatarStoresImageAndRepointsPrincipal(t *testing.T) {
 	}
 	if !strings.Contains(recorder.Body.String(), `"avatar_url":"/api/v1/xiangwan/avatars/`+name+`"`) {
 		t.Fatalf("UploadAvatar() body=%s", recorder.Body.String())
+	}
+}
+
+func TestUploadAvatarMapsRetiredObjectConflict(t *testing.T) {
+	t.Parallel()
+
+	writer := &fakeConsumerIdentityStore{err: identitypostgres.ErrAvatarObjectRetired}
+	handler, root := newConsumerIdentityTestHandler(t, writer)
+	body, contentType := consumerAvatarMultipart(t, testAvatarPNG())
+	context, recorder := consumerAvatarUploadContext(t, body, contentType)
+	handler.UploadAvatar(context)
+
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("UploadAvatar() status=%d body=%s, want 409", recorder.Code, recorder.Body.String())
+	}
+	if writer.avatarCalls != 1 {
+		t.Fatalf("UpdateAvatarURL calls=%d, want 1", writer.avatarCalls)
+	}
+	if entries, err := os.ReadDir(root); err != nil {
+		t.Fatalf("ReadDir() error = %v", err)
+	} else if len(entries) != 0 {
+		t.Fatalf("retired-object conflict left %d orphan files", len(entries))
 	}
 }
 
@@ -676,5 +707,335 @@ func TestGetLegacyAvatarRequiresImageFactsAndUsesNoStore(t *testing.T) {
 	handler.GetLegacyAvatar(context)
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("invalid legacy avatar facts status=%d, want 404", recorder.Code)
+	}
+}
+
+type fakeConsumerAvatarReferenceChecker struct {
+	referenced map[string]bool
+	err        error
+	probes     []string
+	markers    *fakeConsumerAvatarGCMarkerStore
+}
+
+func (fake *fakeConsumerAvatarReferenceChecker) Referenced(
+	_ context.Context,
+	filename string,
+) (bool, error) {
+	fake.probes = append(fake.probes, filename)
+	if fake.err != nil {
+		return false, fake.err
+	}
+	return fake.referenced[filename], nil
+}
+
+func (fake *fakeConsumerAvatarReferenceChecker) WithAvatarLock(
+	_ context.Context,
+	_ string,
+	fn func(ConsumerAvatarGCLock) error,
+) error {
+	if fn == nil {
+		return errors.New("nil avatar GC lock callback")
+	}
+	if fake.markers == nil {
+		return errors.New("avatar GC marker store is unavailable")
+	}
+	return fn(&fakeConsumerAvatarGCLock{
+		fakeConsumerAvatarReferenceChecker: fake,
+		fakeConsumerAvatarGCMarkerStore:    fake.markers,
+	})
+}
+
+type fakeConsumerAvatarGCMarkerStore struct {
+	orphanedAt map[string]time.Time
+	deleted    map[string]bool
+	marked     []string
+	cleared    []string
+	err        error
+}
+
+// fakeConsumerAvatarGCLock models the production transaction-bound surface:
+// reference and marker operations share one callback lease.
+type fakeConsumerAvatarGCLock struct {
+	*fakeConsumerAvatarReferenceChecker
+	*fakeConsumerAvatarGCMarkerStore
+}
+
+// This checker deliberately has no lock method. It is used to prove the
+// collector fails closed when a deployment wires only an unlocked reference
+// probe.
+type fakeConsumerAvatarReferenceCheckerNoLock struct {
+	referenced map[string]bool
+}
+
+func (fake *fakeConsumerAvatarReferenceCheckerNoLock) Referenced(
+	_ context.Context,
+	filename string,
+) (bool, error) {
+	return fake.referenced[filename], nil
+}
+
+func (fake *fakeConsumerAvatarGCMarkerStore) OrphanedAt(
+	_ context.Context,
+	filename string,
+) (time.Time, bool, error) {
+	if fake.err != nil {
+		return time.Time{}, false, fake.err
+	}
+	at, ok := fake.orphanedAt[filename]
+	return at, ok, nil
+}
+
+func (fake *fakeConsumerAvatarGCMarkerStore) IsDeleted(
+	_ context.Context,
+	filename string,
+) (bool, error) {
+	if fake.err != nil {
+		return false, fake.err
+	}
+	return fake.deleted[filename], nil
+}
+
+func (fake *fakeConsumerAvatarGCMarkerStore) MarkOrphaned(
+	_ context.Context,
+	filename string,
+) error {
+	if fake.err != nil {
+		return fake.err
+	}
+	if fake.orphanedAt == nil {
+		fake.orphanedAt = map[string]time.Time{}
+	}
+	if _, ok := fake.orphanedAt[filename]; !ok {
+		fake.orphanedAt[filename] = time.Now()
+	}
+	fake.marked = append(fake.marked, filename)
+	return nil
+}
+
+func (fake *fakeConsumerAvatarGCMarkerStore) Clear(
+	_ context.Context,
+	filename string,
+) error {
+	if fake.err != nil {
+		return fake.err
+	}
+	delete(fake.orphanedAt, filename)
+	fake.cleared = append(fake.cleared, filename)
+	return nil
+}
+
+func (fake *fakeConsumerAvatarGCMarkerStore) MarkDeleted(
+	_ context.Context,
+	filename string,
+) error {
+	if fake.err != nil {
+		return fake.err
+	}
+	if fake.deleted == nil {
+		fake.deleted = map[string]bool{}
+	}
+	fake.deleted[filename] = true
+	return nil
+}
+
+func avatarGCContext(t *testing.T) *gin.Context {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	gin.SetMode(gin.TestMode)
+	context, _ := gin.CreateTestContext(recorder)
+	context.Request = httptest.NewRequest(http.MethodPost, "/me/avatar", nil)
+	return context
+}
+
+func plantStaleConsumerAvatar(
+	t *testing.T,
+	store *LocalConsumerAvatarStore,
+	payload string,
+) string {
+	t.Helper()
+	name, err := store.Save([]byte(payload), ".png")
+	if err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	oldTime := time.Now().Add(-orphanConsumerAvatarMaxAge - time.Hour)
+	if err := os.Chtimes(filepath.Join(store.root, name), oldTime, oldTime); err != nil {
+		t.Fatalf("Chtimes() error = %v", err)
+	}
+	return name
+}
+
+func TestGcOrphanAvatarsTwoPhaseMarkThenCollect(t *testing.T) {
+	t.Parallel()
+
+	handler, root := newConsumerIdentityTestHandler(t, &fakeConsumerIdentityStore{})
+	local := handler.avatars.(*LocalConsumerAvatarStore)
+	staleUnreferenced := plantStaleConsumerAvatar(t, local, "stale-a")
+	staleReferenced := plantStaleConsumerAvatar(t, local, "stale-b")
+	freshUnreferenced, err := local.Save([]byte("fresh"), ".webp")
+	if err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+
+	checker := &fakeConsumerAvatarReferenceChecker{
+		referenced: map[string]bool{staleReferenced: true},
+	}
+	markers := &fakeConsumerAvatarGCMarkerStore{}
+	checker.markers = markers
+	handler.avatarRefs = checker
+	handler.gcMarkers = markers
+
+	handler.gcOrphanAvatars(avatarGCContext(t))
+	if _, err := os.Stat(filepath.Join(root, staleUnreferenced)); err != nil {
+		t.Fatalf("freshly observed orphan must survive retention: %v", err)
+	}
+	if _, ok := markers.orphanedAt[staleUnreferenced]; !ok {
+		t.Fatal("unreferenced stale avatar was not marked")
+	}
+	if _, err := os.Stat(filepath.Join(root, staleReferenced)); err != nil {
+		t.Fatalf("referenced avatar must be kept: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, freshUnreferenced)); err != nil {
+		t.Fatalf("fresh avatar must be kept: %v", err)
+	}
+
+	markers.orphanedAt[staleUnreferenced] =
+		time.Now().Add(-orphanConsumerAvatarRetention - time.Hour)
+	handler.gcOrphanAvatars(avatarGCContext(t))
+	if _, err := os.Stat(filepath.Join(root, staleUnreferenced)); !os.IsNotExist(err) {
+		t.Fatalf("orphan past retention still present: %v", err)
+	}
+	if !markers.deleted[staleUnreferenced] {
+		t.Fatal("collected avatar did not keep deletion tombstone")
+	}
+	if len(checker.probes) != 4 {
+		t.Fatalf("reference probes = %v, want two stale avatars per pass", checker.probes)
+	}
+}
+
+func TestGcOrphanAvatarsProbeFailureKeepsObject(t *testing.T) {
+	t.Parallel()
+
+	handler, root := newConsumerIdentityTestHandler(t, &fakeConsumerIdentityStore{})
+	local := handler.avatars.(*LocalConsumerAvatarStore)
+	stale := plantStaleConsumerAvatar(t, local, "stale")
+	checker := &fakeConsumerAvatarReferenceChecker{
+		err: errors.New("database is gone"),
+	}
+	markers := &fakeConsumerAvatarGCMarkerStore{}
+	checker.markers = markers
+	handler.avatarRefs = checker
+	handler.gcMarkers = markers
+	context := avatarGCContext(t)
+	handler.gcOrphanAvatars(context)
+	if _, err := os.Stat(filepath.Join(root, stale)); err != nil {
+		t.Fatalf("avatar removed despite probe failure: %v", err)
+	}
+	if len(context.Errors) == 0 {
+		t.Fatal("probe failure was not recorded")
+	}
+}
+
+func TestGcOrphanAvatarsClearsMarkerWhenReferencedAgain(t *testing.T) {
+	t.Parallel()
+
+	handler, root := newConsumerIdentityTestHandler(t, &fakeConsumerIdentityStore{})
+	local := handler.avatars.(*LocalConsumerAvatarStore)
+	stale := plantStaleConsumerAvatar(t, local, "stale")
+	markers := &fakeConsumerAvatarGCMarkerStore{
+		orphanedAt: map[string]time.Time{
+			stale: time.Now().Add(-orphanConsumerAvatarRetention - time.Hour),
+		},
+	}
+	checker := &fakeConsumerAvatarReferenceChecker{
+		referenced: map[string]bool{stale: true},
+	}
+	checker.markers = markers
+	handler.avatarRefs = checker
+	handler.gcMarkers = markers
+
+	handler.gcOrphanAvatars(avatarGCContext(t))
+	if _, err := os.Stat(filepath.Join(root, stale)); err != nil {
+		t.Fatalf("re-referenced avatar must be kept: %v", err)
+	}
+	if _, ok := markers.orphanedAt[stale]; ok {
+		t.Fatal("re-referenced avatar kept its orphan marker")
+	}
+	if len(markers.cleared) != 1 || markers.cleared[0] != stale {
+		t.Fatalf("cleared markers = %v, want %s", markers.cleared, stale)
+	}
+}
+
+func TestGcOrphanAvatarsFailsClosedWithoutReferenceLocker(t *testing.T) {
+	t.Parallel()
+
+	handler, root := newConsumerIdentityTestHandler(t, &fakeConsumerIdentityStore{})
+	local := handler.avatars.(*LocalConsumerAvatarStore)
+	stale := plantStaleConsumerAvatar(t, local, "stale")
+	markers := &fakeConsumerAvatarGCMarkerStore{}
+	handler.avatarRefs = &fakeConsumerAvatarReferenceCheckerNoLock{}
+	handler.gcMarkers = markers
+	context := avatarGCContext(t)
+	handler.gcOrphanAvatars(context)
+
+	if _, err := os.Stat(filepath.Join(root, stale)); err != nil {
+		t.Fatalf("avatar removed without a transaction-bound locker: %v", err)
+	}
+	if len(context.Errors) == 0 {
+		t.Fatal("missing locker was not recorded")
+	}
+	if len(markers.marked) != 0 || len(markers.cleared) != 0 {
+		t.Fatalf("marker operations ran without a locker: marked=%v cleared=%v", markers.marked, markers.cleared)
+	}
+}
+
+func TestLocalConsumerAvatarStoreListSkipsSymlink(t *testing.T) {
+	t.Parallel()
+
+	handler, _ := newConsumerIdentityTestHandler(t, &fakeConsumerIdentityStore{})
+	store := handler.avatars.(*LocalConsumerAvatarStore)
+	regular, err := store.Save([]byte("regular"), ".png")
+	if err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	linkName := "abcdefabcdefabcdefabcdefabcdefab.jpg"
+	linkPath := filepath.Join(store.root, linkName)
+	if err := os.Symlink(filepath.Join(store.root, regular), linkPath); err != nil {
+		t.Skipf("symlink creation unavailable on this host: %v", err)
+	}
+	files, err := store.List()
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	for _, file := range files {
+		if file.Name == linkName {
+			t.Fatalf("List() included symlink %s", linkName)
+		}
+	}
+}
+
+func TestLocalConsumerAvatarStoreOpenRejectsSymlink(t *testing.T) {
+	t.Parallel()
+
+	handler, _ := newConsumerIdentityTestHandler(t, &fakeConsumerIdentityStore{})
+	store := handler.avatars.(*LocalConsumerAvatarStore)
+	regular, err := store.Save([]byte("regular"), ".png")
+	if err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	linkName := "abcdefabcdefabcdefabcdefabcdefab.jpg"
+	linkPath := filepath.Join(store.root, linkName)
+	if err := os.Symlink(filepath.Join(store.root, regular), linkPath); err != nil {
+		t.Skipf("symlink creation unavailable on this host: %v", err)
+	}
+	object, err := store.Open(linkName)
+	if err == nil {
+		_ = object.Close()
+		t.Fatal("Open() followed a same-name symlink")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Open() error = %v, want not-exist classification", err)
+	}
+	if _, err := os.Stat(filepath.Join(store.root, regular)); err != nil {
+		t.Fatalf("symlink probe damaged target: %v", err)
 	}
 }

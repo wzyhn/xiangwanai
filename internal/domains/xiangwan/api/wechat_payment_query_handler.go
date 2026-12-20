@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/wzyhn/xiangwanai/internal/domains/xiangwan/payment"
 	paymentpostgres "github.com/wzyhn/xiangwanai/internal/domains/xiangwan/payment/postgres"
 	"github.com/wzyhn/xiangwanai/internal/pkg/errx"
+	"github.com/wzyhn/xiangwanai/internal/pkg/logx"
 	"github.com/wzyhn/xiangwanai/internal/pkg/response"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"go.uber.org/zap"
 )
 
 type weChatPaymentQueryApplication interface {
@@ -83,7 +86,38 @@ func (handler *WeChatPaymentQueryHandler) QueryWeChatPayment(c *gin.Context) {
 		writeWeChatPaymentQueryError(c, err)
 		return
 	}
+	if reason := cashierReportReason(c.Request.Header); reason != "" && result.Order.ID == orderID {
+		fields := []zap.Field{zap.String("order_id", orderID.String()), zap.String("reason", reason)}
+		if value, ok := cashierReportCode(c.Request.Header.Values("X-Xiangwan-Cashier-Errno")); ok {
+			fields = append(fields, zap.Int64("errno", value))
+		}
+		if value, ok := cashierReportCode(c.Request.Header.Values("X-Xiangwan-Cashier-Code")); ok {
+			fields = append(fields, zap.Int64("err_code", value))
+		}
+		logx.FromContext(c.Request.Context()).Info("xiangwan client cashier report", fields...)
+	}
 	response.OK(c, projectWeChatPaymentQueryResponse(result))
+}
+
+// Client hints are untrusted telemetry. Ignore malformed values without
+// changing whether the authenticated query may reconcile the order.
+func cashierReportReason(header http.Header) string {
+	values := header.Values("X-Xiangwan-Cashier-Result")
+	if len(values) == 1 {
+		switch values[0] {
+		case "sdk_failure", "sdk_exception", "permission", "parameters", "unavailable", "callback_timeout", "callback_missing", "cancelled", "sdk_returned_success":
+			return values[0]
+		}
+	}
+	return ""
+}
+
+func cashierReportCode(values []string) (int64, bool) {
+	if len(values) != 1 || len(values[0]) > 8 {
+		return 0, false
+	}
+	value, err := strconv.ParseInt(values[0], 10, 32)
+	return value, err == nil && value >= -9999999 && value <= 9999999
 }
 
 func validEmptyPaymentQueryContentType(value string) bool {

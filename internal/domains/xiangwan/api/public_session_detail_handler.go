@@ -85,12 +85,14 @@ func writePublicSessionDetailError(c *gin.Context, err error) {
 }
 
 type PublicSessionDetailResponse struct {
+	RegistrationNotice               *PublicRegistrationNotice      `json:"registration_notice,omitempty"`
 	BrandStatus                      activity.BrandLifecycleStatus  `json:"brand_status"`
 	SeriesID                         string                         `json:"series_id"`
 	InstanceID                       string                         `json:"instance_id"`
 	SessionID                        string                         `json:"session_id"`
 	PublicationVersion               int64                          `json:"publication_version"`
 	SuccessfulPublishedInstanceCount int                            `json:"successful_published_instance_count"`
+	CompletedInstanceCount           int                            `json:"completed_instance_count"`
 	HistoricalRegistrationCount      int64                          `json:"historical_registration_count"`
 	InstanceTitle                    string                         `json:"instance_title"`
 	SessionTitle                     string                         `json:"session_title"`
@@ -112,10 +114,12 @@ type PublicSessionDetailResponse struct {
 }
 
 type PublicSessionLeaderResponse struct {
-	DisplayName string `json:"display_name"`
-	RoleLabel   string `json:"role_label"`
-	Headline    string `json:"headline"`
-	AvatarURL   string `json:"avatar_url"`
+	Description string   `json:"description"`
+	Tags        []string `json:"tags"`
+	DisplayName string   `json:"display_name"`
+	RoleLabel   string   `json:"role_label"`
+	Headline    string   `json:"headline"`
+	AvatarURL   string   `json:"avatar_url"`
 }
 
 type PublicPreviousReviewResponse struct {
@@ -167,16 +171,18 @@ func projectPublicSessionDetailResponse(
 			DisplayName: leader.DisplayName,
 			RoleLabel:   leader.RoleLabel,
 			Headline:    leader.Headline,
-			AvatarURL:   leader.AvatarURL,
+			AvatarURL:   leader.AvatarURL, Description: leader.Description, Tags: append([]string{}, leader.Tags...),
 		})
 	}
 	return PublicSessionDetailResponse{
+		RegistrationNotice:               projectRegistrationNotice(detail.RegistrationSettings),
 		BrandStatus:                      page.BrandStatus,
 		SeriesID:                         detail.SeriesID.String(),
 		InstanceID:                       detail.InstanceID.String(),
 		SessionID:                        detail.SessionID.String(),
 		PublicationVersion:               detail.PublicationVersion,
 		SuccessfulPublishedInstanceCount: detail.SuccessfulPublishedInstanceCount,
+		CompletedInstanceCount:           detail.CompletedInstanceCount,
 		HistoricalRegistrationCount:      detail.HistoricalRegistrationCount,
 		InstanceTitle:                    detail.InstanceTitle,
 		SessionTitle:                     detail.SessionTitle,

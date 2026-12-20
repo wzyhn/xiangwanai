@@ -4,12 +4,12 @@
 // 必须与 release.json 保持逐字段同步；release.json 仍是 Node 发布检查的真相源。
 module.exports = Object.freeze({
   productCode: "wq-xiangwan",
-  appId: "wx05ff9791f73fe3bd",
-  appIdStatus: "customer-provided",
-  productionApiBaseUrl: "https://api.weconq.cn",
+  appId: "wx53bc6cde603394ce",
+  appIdStatus: "approved",
+  productionApiBaseUrl: "https://api.xiangwanai.cn",
   productionApiBaseUrlStatus: "approved",
   privacyPolicyStatus: "approved",
-  wechatPrivacyGuideStatus: "pending",
+  wechatPrivacyGuideStatus: "approved",
   backendDeploymentStatus: "approved",
-  realDeviceAcceptanceStatus: "pending",
+  realDeviceAcceptanceStatus: "approved",
 });

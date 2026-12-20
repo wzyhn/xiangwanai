@@ -270,7 +270,7 @@ SET job_status = 'superseded',
     updated_at = clock_timestamp()
 WHERE tenant_id = $1
   AND principal_id = $2
-  AND job_status = 'pending'
+  AND job_status IN ('pending', 'manual_required')
 `, patch.TenantID, patch.PrincipalID); err != nil {
 		return consumerprofile.MutationReceipt{}, classifyWriteError(err)
 	}
@@ -468,10 +468,21 @@ func readLatestPending(
 SELECT candidate.occupation, candidate.introduction, candidate.tags,
        candidate.occupation_public, candidate.introduction_public,
        candidate.tags_public, candidate.base_profile_version + 1,
-       candidate.submitted_at
+       candidate.submitted_at,
+       CASE
+         WHEN job.job_status = 'manual_required' THEN 'manual_required'
+         WHEN job.lease_expires_at > CURRENT_TIMESTAMP THEN 'checking'
+         WHEN job.attempt_count >= $3 THEN 'manual_required'
+         WHEN latest_decision.decision_source = 'wechat_text_v2' THEN 'review'
+         WHEN job.attempt_count > 0 THEN 'retrying'
+         ELSE 'queued'
+       END
 FROM xiangwan_consumer_profile_candidates AS candidate
+JOIN xiangwan_consumer_profile_moderation_jobs AS job
+  ON job.tenant_id = candidate.tenant_id AND job.candidate_id = candidate.id
+ AND job.job_status IN ('pending', 'manual_required')
 JOIN LATERAL (
-    SELECT decision.verdict
+    SELECT decision.verdict, decision.decision_source
     FROM xiangwan_consumer_profile_moderation_decisions AS decision
     WHERE decision.tenant_id = candidate.tenant_id
       AND decision.candidate_id = candidate.id
@@ -491,7 +502,7 @@ WHERE candidate.tenant_id = $1
   AND candidate.base_profile_version = COALESCE(current_profile.version, 0)
 ORDER BY candidate.submitted_at DESC, candidate.id DESC
 LIMIT 1
-`, tenantID, principalID).Scan(
+`, tenantID, principalID, maximumModerationAttempts).Scan(
 		&value.Fields.Occupation,
 		&value.Fields.Introduction,
 		&tags,
@@ -500,6 +511,7 @@ LIMIT 1
 		&value.Fields.Visibility.Tags,
 		&value.CandidateVersion,
 		&value.SubmittedAt,
+		&value.ModerationState,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

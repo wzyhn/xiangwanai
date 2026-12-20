@@ -237,6 +237,7 @@ func TestDataRightsHandlerMapsSafeFailuresAndEmptyState(t *testing.T) {
 		wantStatus int
 	}{
 		{name: "policy unavailable", err: ErrDataRightsPolicyUnavailable, wantStatus: http.StatusServiceUnavailable},
+		{name: "retired generation", err: datarightspostgres.ErrDataRightsGenerationInactive, wantStatus: http.StatusServiceUnavailable},
 		{name: "operation conflict", err: datarightspostgres.ErrDataRightsOperationConflict, wantStatus: http.StatusConflict},
 		{name: "database failure", err: errors.New("private database address"), wantStatus: http.StatusInternalServerError},
 	} {

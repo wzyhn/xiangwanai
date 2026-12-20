@@ -107,7 +107,7 @@ func TestListRefundQueueRejectsInvalidStatusAndPagination(t *testing.T) {
 		called = true
 		return xiangwanadmin.RefundQueuePage{}, nil
 	}}
-	for _, suffix := range []string{"?status=refunded", "?limit=101", "?limit=-1"} {
+	for _, suffix := range []string{"?status=invalid", "?limit=101", "?limit=-1"} {
 		result := serveAdminCatalog(catalog, &principal, httptest.NewRequest(
 			http.MethodGet, "/api/v1/xiangwan/admin/refund-cases"+suffix, nil,
 		))
@@ -151,5 +151,16 @@ func TestListRefundQueueProjectsOnlyRoutingAndStatusMetadata(t *testing.T) {
 		strings.Contains(body, "principal_id") || strings.Contains(body, "operator_note") ||
 		strings.Contains(body, "evidence_reference") || strings.Contains(body, "idempotency_key") {
 		t.Fatalf("refund queue response leaked private fields or omitted status metadata: %s", body)
+	}
+}
+
+func TestListRefundQueueReportsChangedSnapshotAsRefreshableConflict(t *testing.T) {
+	principal := xiangwanAdminPrincipalForTest()
+	catalog := refundQueueCatalog{read: func(context.Context, xiangwanadmin.Principal, xiangwanadmin.RefundQueueFilter) (xiangwanadmin.RefundQueuePage, error) {
+		return xiangwanadmin.RefundQueuePage{}, xiangwanadmin.ErrRefundQueueChanged
+	}}
+	result := serveAdminCatalog(catalog, &principal, httptest.NewRequest(http.MethodGet, "/api/v1/xiangwan/admin/refund-cases?status=refunded&cursor=old", nil))
+	if result.Code != http.StatusConflict || result.Header().Get("Cache-Control") != "private, no-store" || !strings.Contains(result.Body.String(), `"code":10005`) {
+		t.Fatalf("changed snapshot response: %d %s", result.Code, result.Body.String())
 	}
 }

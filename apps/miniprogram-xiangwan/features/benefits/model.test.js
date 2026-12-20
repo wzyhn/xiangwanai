@@ -20,7 +20,7 @@ function role(state, overrides = {}) {
   };
 }
 
-test("benefits projection separates current roles from historical-only cards", () => {
+test("benefits projection separates role history and keeps the exact published host rules", () => {
   const current = role("current");
   const historical = role("historical", {
     instance_id: "66666666-6666-4666-8666-666666666666",
@@ -30,7 +30,11 @@ test("benefits projection separates current roles from historical-only cards", (
     has_host_identity: true,
     current_roles: [current],
     role_history: [current, historical],
-    host_rules: { state: "configured", requirements: "要求", benefits: "支持" },
+    host_rules: {
+      state: "configured",
+      requirements: "要求\n每期完成签到",
+      benefits: "支持\n专题活动免费券 ×1",
+    },
     can_apply_for_host: false,
     host_application_history: [],
     host_contribution_count: 1,
@@ -50,6 +54,9 @@ test("benefits projection separates current roles from historical-only cards", (
   assert.equal(result.currentRoles.length, 1);
   assert.equal(result.historicalRoles.length, 1);
   assert.equal(result.currentRoles[0].roleLabel, "主理人");
+  assert.equal(result.hostRules.requirements, "要求\n每期完成签到");
+  assert.equal(result.hostRules.benefits, "支持\n专题活动免费券 ×1");
+  assert.equal(result.hostContributionCount, 1);
   assert.equal(result.hostContributionCountText, "当前有效贡献 1 次");
   assert.equal(result.contributions[0].earnedAt, "09-12 16:00");
 });
@@ -69,6 +76,10 @@ test("benefits projection presents pending host rules without inventing applicat
 
   assert.equal(result.hostRules.configured, false);
   assert.equal(result.hostRules.stateLabel, "规则待发布");
+  assert.equal(result.hostRules.requirements, "");
+  assert.equal(result.hostRules.benefits, "");
+  assert.equal(result.hostContributionTarget, undefined);
+  assert.equal(result.hostContributionRemaining, undefined);
   assert.equal(result.currentApplication, null);
   assert.equal(result.identityHistoryAvailable, false);
 });

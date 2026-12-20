@@ -32,6 +32,15 @@ func TestProjectMyOrderSeparatesPaymentAndRefundFacts(t *testing.T) {
 			wantContinuePayment: true,
 		},
 		{
+			name: "registration cutoff reached before the payment hold expires",
+			mutate: func(facts *MyRegistrationFacts) {
+				makePendingPaymentFacts(facts, now)
+				facts.Session.RegistrationEndAt = &now
+			},
+			wantState:   MyOrderStatePendingPayment,
+			wantOutcome: MyOrderOutcomePendingPayment,
+		},
+		{
 			name: "provider outcome unknown",
 			mutate: func(facts *MyRegistrationFacts) {
 				makePendingPaymentFacts(facts, now)

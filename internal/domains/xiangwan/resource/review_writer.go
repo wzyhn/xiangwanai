@@ -61,10 +61,11 @@ type ReviewResourceLink struct {
 }
 
 type ReviewResourceListCommand struct {
-	ActorID        uuid.UUID
-	IdentityLinkID uuid.UUID
-	InstanceID     uuid.UUID
-	RequestID      string
+	ActorID                uuid.UUID
+	IdentityLinkID         uuid.UUID
+	InstanceID             uuid.UUID
+	RequestID              string
+	WithPublicationPreview bool
 }
 
 // ReviewResourceEditView is administrator-only; hidden links never enter the
@@ -89,10 +90,13 @@ type ReviewResourceEditor interface {
 }
 
 type ReviewResourceFile struct {
-	FileID   uuid.UUID
-	Kind     string
-	SHA256   string
-	Reviewed bool
+	// RetainedFromRelationID is resolved by the workflow from its exact saved
+	// revision. It is never decoded from an HTTP request or part of user intent.
+	RetainedFromRelationID *uuid.UUID `json:"-"`
+	FileID                 uuid.UUID
+	Kind                   string
+	SHA256                 string
+	Reviewed               bool
 }
 
 const (

@@ -90,7 +90,7 @@ func ProjectPreviousInstanceReviewWithPolicy(
 			continue
 		}
 		if image.FileID == uuid.Nil {
-			allowedURL, allowed := externalDomains.AllowURL(image.ExternalURL)
+			allowedURL, allowed := CanonicalReviewImageURL(image.ExternalURL, externalDomains)
 			if !allowed {
 				continue
 			}

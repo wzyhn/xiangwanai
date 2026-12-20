@@ -24,6 +24,7 @@ func TestDataRightsServiceBindsOwnerPolicyAndOperation(t *testing.T) {
 		OperationKey: operationKey,
 	}
 	submission := datarights.Submission{
+		ServerPolicy:         true,
 		TenantID:             tenantID,
 		PrincipalID:          principalID,
 		OperationKey:         operationKey,

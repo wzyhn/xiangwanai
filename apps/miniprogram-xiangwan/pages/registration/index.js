@@ -1,15 +1,18 @@
 "use strict";
 
-const { projectSessionDetail } = require("../../features/catalog/model");
-const { projectMyProfile, projectProfileBadge } = require("../../features/profile/model");
+const {
+  loadPreparation,
+  saveContact,
+  assertBinding,
+  ownedPreparationInput,
+} = require("../../features/registration/preparation");
 const {
   buildRegistrationDraft,
+  normalizePhoneE164,
   contactCollectionPolicyBlockMessage,
   findManualContactPolicy,
   findPublishedPolicyVersion,
-  normalizePhoneE164,
   questionnaireFieldsForView,
-  questionnairePrefillAnswers,
 } = require("../../features/registration/model");
 const { canonicalUUID, xiangwanApi } = require("../../services/xiangwan-api");
 const { getUserMessage } = require("../../utils/errors");
@@ -49,13 +52,6 @@ function sameAuthBinding(app, expected) {
   return !expected.generation || current.generation === expected.generation;
 }
 
-function readXiangwanProfile(app) {
-  if (app && typeof app.getXiangwanProfile === "function") {
-    return app.getXiangwanProfile();
-  }
-  return app && app.globalData && app.globalData.profile;
-}
-
 function readRegistrationContactDefaults(app) {
   if (!app || typeof app.getRegistrationContactDefaults !== "function") return null;
   try {
@@ -67,15 +63,6 @@ function readRegistrationContactDefaults(app) {
     return { contactName, contactPhone };
   } catch (_error) {
     return null;
-  }
-}
-
-function sameRegistrationPayload(left, right) {
-  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
-  try {
-    return JSON.stringify(left) === JSON.stringify(right);
-  } catch (_error) {
-    return false;
   }
 }
 
@@ -95,6 +82,37 @@ function policyVersionsRequireAcknowledgementReset(preserveInput, previousPolici
   );
 }
 
+function sameRegistrationPayload(left, right) {
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch (_error) {
+    return false;
+  }
+}
+
+function pendingQuestionnaireSubmission(value) {
+  if (value === null || value === undefined) return null;
+  try {
+    const key = canonicalUUID(value.key, "问卷保存操作");
+    const version = canonicalUUID(value.body.questionnaire_version_id, "问卷版本");
+    if (
+      key !== value.key ||
+      key[14] !== "4" ||
+      version !== value.body.questionnaire_version_id ||
+      !Array.isArray(value.body.answers)
+    )
+      throw new Error();
+    return value;
+  } catch (_) {
+    throw new Error("上次问卷提交记录暂无法读取，请返回活动详情核对后重试");
+  }
+}
+
+function definitiveAnswerRejection(status) {
+  return status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
+}
+
 function reusableDraftForSession(app, sessionId) {
   if (!app || typeof app.getRegistrationDraft !== "function") return null;
   const draft = app.getRegistrationDraft();
@@ -111,6 +129,12 @@ function reusableDraftForSession(app, sessionId) {
 function createRegistrationPageDefinition(api = xiangwanApi) {
   return {
     data: {
+      showContact: true,
+      showQuestionnaire: false,
+      questionnaireRemoved: false,
+      preparationLocked: false,
+      questionnaireRecoveryOnly: false,
+      needsReload: false,
       loading: true,
       questionnaireLoading: false,
       prefillNotice: "",
@@ -142,9 +166,13 @@ function createRegistrationPageDefinition(api = xiangwanApi) {
     },
 
     onLoad(options = {}) {
+      this._forceQuestionnaireEdit = options.edit_questionnaire === "1";
+      this._contactOnly = options.edit_contact === "1";
+      this._returnToConfirmation = options.return_confirmation === "1";
       this._active = true;
       this._loadGeneration = Number(this._loadGeneration || 0) + 1;
       this._answers = Object.create(null);
+      this._questionnairePending = null;
       this._contactNameEdited = false;
       this._contactPhoneEdited = false;
       this._contactNameAutoPrefilled = false;
@@ -159,12 +187,12 @@ function createRegistrationPageDefinition(api = xiangwanApi) {
     },
 
     onShow() {
+      this._preparationTransferred = false;
       const app = resolveApp();
       if (this._authBinding && !sameAuthBinding(app, this._authBinding)) {
         this.scrubForAuthChange();
         return;
       }
-      this.presentProfile(app);
       if (
         this._sessionId &&
         app &&
@@ -176,7 +204,11 @@ function createRegistrationPageDefinition(api = xiangwanApi) {
       }
     },
 
+    onHide() {
+      this.rememberPreparationInput();
+    },
     onUnload() {
+      this.rememberPreparationInput();
       this._active = false;
       this._loadGeneration = Number(this._loadGeneration || 0) + 1;
     },
@@ -186,6 +218,7 @@ function createRegistrationPageDefinition(api = xiangwanApi) {
       this._authBinding = null;
       this._context = null;
       this._answers = Object.create(null);
+      this._questionnairePending = null;
       this._contactNameEdited = false;
       this._contactPhoneEdited = false;
       this._contactNameAutoPrefilled = false;
@@ -204,174 +237,161 @@ function createRegistrationPageDefinition(api = xiangwanApi) {
         errorMessage: "登录状态已变化，请重新加载报名信息",
         formError: "",
         formNotice: "",
+        continuing: false,
+        preparationLocked: false,
+        questionnaireRecoveryOnly: false,
       });
     },
 
     async loadForm(preserveInput = false) {
-      const loadGeneration = Number(this._loadGeneration || 0) + 1;
-      this._loadGeneration = loadGeneration;
-      const isCurrent = () => this._active && loadGeneration === this._loadGeneration;
-      const preservedAnswers = preserveInput ? { ...(this._answers || {}) } : Object.create(null);
-      const previousPolicies = this._context && this._context.policies;
-      this._context = null;
+      if (this._context && this._questionnairePending) this.rememberPreparationInput();
+      const version = Number(this._loadGeneration || 0) + 1;
+      this._loadGeneration = version;
+      const current = () => this._active && version === this._loadGeneration;
+      const prior = this._context;
+      const priorAnswers = this._answers;
       this.setData({
         loading: true,
-        questionnaireLoading: false,
         errorMessage: "",
         blockedMessage: "",
         formError: "",
-        contactNameError: "",
-        contactPhoneError: "",
-        contactAcknowledgementError: "",
-        formNotice: preserveInput ? "活动信息已变化，正在刷新，请重新核对后提交" : "",
+        needsReload: false,
       });
       try {
-        const [detailRaw, policies] = await Promise.all([
-          api.getSessionDetail(this._sessionId),
-          api.getPublicPolicies(),
-        ]);
-        if (!isCurrent()) return;
-        const detail = projectSessionDetail(detailRaw, {
-          now: Date.now(),
-          wechatPaymentAvailable:
-            policies.capabilities && policies.capabilities.wechat_payment_available === true,
-        });
-        const contactPolicyVersion = findPublishedPolicyVersion(policies, "manual_contact");
-        const privacyPolicyVersion = findPublishedPolicyVersion(policies, "privacy");
-        const contactPolicy = findManualContactPolicy(policies);
-        if (!detail.registrationReady) {
-          const message =
-            detail.registrationNotice ||
-            (detail.paidRegistrationPending
-              ? "付费报名尚未接入，当前不会创建待支付订单"
-              : "当前场次暂不可报名");
-          this._context = null;
-          this.setData({ detail, blockedMessage: message });
-          return;
-        }
-        const policyBlockMessage = registrationPolicyBlockMessage(policies);
-        if (policyBlockMessage) {
-          this._context = null;
-          this.setData({
-            detail,
-            blockedMessage: policyBlockMessage,
-          });
-          return;
-        }
-
         const app = resolveApp();
-        if (!app || typeof app.ensureAuthenticated !== "function") {
-          throw new Error("runtime unavailable");
-        }
-        await app.ensureAuthenticated();
-        if (!isCurrent()) return;
-        const profileBinding = readAuthBinding(app);
-        this._authBinding = profileBinding;
-        this.presentProfile(app);
-        // Profile is optional presentation. A failed profile read must not
-        // discard the contact form or block registration. Bind the late read
-        // to the page load and principal generation so an account switch can
-        // never overwrite the next account's nickname/contact form.
-        let profileRead = null;
-        try {
-          if (typeof app.refreshXiangwanProfile === "function") {
-            profileRead = app.refreshXiangwanProfile();
-          } else if (typeof api.getMyProfile === "function") {
-            profileRead = api.getMyProfile();
-          }
-        } catch (_error) {
-          profileRead = null;
-        }
-        if (profileRead && typeof profileRead.then === "function") {
-          void profileRead
-            .then((raw) => {
-              if (!raw || !isCurrent() || !sameAuthBinding(app, profileBinding)) return;
-              this.presentProfile(
-                app,
-                projectMyProfile(raw, app.globalData && app.globalData.apiBaseUrl),
-              );
-            })
-            .catch(() => {});
-        }
-        // Contact entry is available as soon as login completes. The
-        // questionnaire may still be in flight, so confirmation stays gated.
-        this.setData({
-          loading: false,
-          questionnaireLoading: true,
-          detail,
-          privacyPolicyVersion,
-          contactPolicyVersion,
-          contactPolicyText: contactPolicy.content,
-        });
-        let questionnaire = null;
-        try {
-          questionnaire = await api.getSessionQuestionnaire(this._sessionId);
-        } catch (error) {
-          if (Number(error && error.statusCode) !== 404) throw error;
-        }
-        if (!isCurrent()) return;
-        if (!sameAuthBinding(app, profileBinding)) {
-          this.scrubForAuthChange();
-          return;
-        }
-        let prefillNotice = "";
-        let answers = preservedAnswers;
-        if (!preserveInput && questionnaire && typeof api.getQuestionnairePrefill === "function") {
-          try {
-            const prefill = await api.getQuestionnairePrefill(this._sessionId);
-            if (!isCurrent()) return;
-            if (!sameAuthBinding(app, profileBinding)) {
-              this.scrubForAuthChange();
-              return;
-            }
-            answers = questionnairePrefillAnswers(questionnaire, prefill);
-            if (Object.keys(answers).length)
-              prefillNotice = "已带入你在本系列填写的问卷，可直接确认，也可修改。";
-          } catch (_error) {
-            // Prefill is a convenience; a failed owner read never prevents a
-            // fresh questionnaire submission or changes the consent gate.
-            prefillNotice = "历史答案暂不可读取，可直接填写本次问卷。";
-          }
-        }
-        if (!isCurrent()) return;
-        if (!sameAuthBinding(app, profileBinding)) {
-          this.scrubForAuthChange();
-          return;
-        }
-        this._context = { detail: detailRaw, policies, questionnaire };
-        this._answers = answers;
-        const resetContactAcknowledgement = policyVersionsRequireAcknowledgementReset(
-          preserveInput,
-          previousPolicies,
-          policies,
+        if (!app) throw new Error("登录服务暂不可用");
+        const context = await loadPreparation(api, app, this._sessionId);
+        if (!current()) return;
+        this._authBinding = context.binding;
+        this._context = context;
+        const remembered = ownedPreparationInput(app, this._sessionId, context.binding);
+        const restored =
+          remembered &&
+          remembered.questionnaireVersionId ===
+            ((context.questionnaire && context.questionnaire.questionnaire_version_id) || "")
+            ? remembered
+            : null;
+        const pending = pendingQuestionnaireSubmission(remembered && remembered.pending);
+        const questionnaireRecoveryOnly = Boolean(
+          pending &&
+            (this._contactOnly ||
+              !context.contactComplete ||
+              (context.answered && !this._forceQuestionnaireEdit) ||
+              pending.body.questionnaire_version_id !==
+                ((context.questionnaire && context.questionnaire.questionnaire_version_id) || "")),
         );
+        const preserve =
+          preserveInput &&
+          prior &&
+          sameAuthBinding(app, prior.binding) &&
+          prior.questionnaire &&
+          context.questionnaire &&
+          prior.questionnaire.questionnaire_version_id ===
+            context.questionnaire.questionnaire_version_id;
+        this._answers = preserve ? priorAnswers : restored ? restored.answers : context.answers;
+        const contactPolicy = findManualContactPolicy(context.policies);
+        const privacyVersion = findPublishedPolicyVersion(context.policies, "privacy");
+        const showContact = this._contactOnly || !context.contactComplete;
+        const preserveContactInput =
+          showContact && preserveInput && prior && sameAuthBinding(app, prior.binding);
+        const restoredContact = showContact ? remembered : null;
+        const previousConsent = preserveContactInput
+          ? {
+              privacyVersion: this.data.privacyPolicyVersion,
+              contactVersion: this.data.contactPolicyVersion,
+              contactAcknowledged: this.data.contactAcknowledged,
+            }
+          : restoredContact;
+        this._questionnairePending = pending;
         this.setData({
-          detail,
-          questionnaireLoading: false,
-          fields: questionnaireFieldsForView(questionnaire, answers),
-          prefillNotice,
-          privacyPurpose: String((questionnaire && questionnaire.privacy_purpose) || "").trim(),
-          privacyPolicyVersion,
-          contactPolicyVersion,
+          detail: context.view,
+          showContact,
+          showQuestionnaire:
+            !this._contactOnly &&
+            !!context.questionnaire &&
+            (!context.answered || this._forceQuestionnaireEdit === true),
+          questionnaireRemoved: this._forceQuestionnaireEdit === true && !context.questionnaire,
+          contactName: preserveContactInput
+            ? this.data.contactName
+            : restoredContact
+              ? restoredContact.contactName
+              : context.contact.nickname,
+          contactPhone: preserveContactInput
+            ? this.data.contactPhone
+            : restoredContact
+              ? restoredContact.contactPhone
+              : context.contact.phone_e164,
+          contactAcknowledged:
+            context.contactComplete ||
+            (previousConsent &&
+              previousConsent.privacyVersion === privacyVersion &&
+              previousConsent.contactVersion === contactPolicy.version &&
+              previousConsent.contactAcknowledged) ||
+            false,
+          fields: questionnaireFieldsForView(context.questionnaire, this._answers),
+          privacyPurpose: (context.questionnaire && context.questionnaire.privacy_purpose) || "",
+          privacyPolicyVersion: privacyVersion,
+          contactPolicyVersion: contactPolicy.version,
           contactPolicyText: contactPolicy.content,
-          contactAcknowledged: resetContactAcknowledgement ? false : this.data.contactAcknowledged,
-          formNotice: resetContactAcknowledgement
-            ? "联系人政策已更新，请重新确认用途后提交"
+          formNotice: questionnaireRecoveryOnly
+            ? "上次提交结果还未确认，请先核对，再确认当前报名资料。"
             : preserveInput
-              ? "活动信息已刷新，请重新核对后提交"
+              ? "已重新读取当前配置，请核对后保存继续"
               : "",
+          preparationLocked: !!pending,
+          questionnaireRecoveryOnly,
         });
-      } catch (error) {
-        if (isCurrent()) {
-          this._context = null;
-          this.setData({
-            questionnaireLoading: false,
-            errorMessage: getUserMessage(error, "报名表加载失败，请稍后重试"),
+        if (this._contactOnly && !context.answered && !questionnaireRecoveryOnly)
+          this.setData({ blockedMessage: "问卷版本已变化，请返回确认页刷新报名资料" });
+        if (typeof wx !== "undefined" && wx.setNavigationBarTitle)
+          wx.setNavigationBarTitle({
+            title: this._contactOnly
+              ? "报名人信息"
+              : this._forceQuestionnaireEdit
+                ? "报名问卷"
+                : "完善报名信息",
           });
+      } catch (error) {
+        if (current()) {
+          this._context = null;
+          this.setData({ errorMessage: getUserMessage(error, "报名信息读取失败，请重试") });
         }
       } finally {
-        if (isCurrent()) this.setData({ loading: false });
+        if (current()) this.setData({ loading: false });
       }
+    },
+    rememberPreparationInput(resolvedPending = null) {
+      const app = resolveApp();
+      if (
+        !app ||
+        !this._context ||
+        this._preparationTransferred ||
+        !sameAuthBinding(app, this._authBinding)
+      )
+        return;
+      const previous = ownedPreparationInput(app, this._sessionId, this._authBinding);
+      // An older page in the navigation stack can unload after a new edit.
+      // Keep the frozen request until a page holding that request resolves it.
+      if (
+        previous?.pending != null &&
+        previous.pending !== this._questionnairePending &&
+        previous.pending !== resolvedPending
+      )
+        return;
+      const q = this._context.questionnaire;
+      app._registrationPreparationInputs ||= new Map();
+      app._registrationPreparationInputs.set(this._sessionId, {
+        sessionId: this._sessionId,
+        ...this._authBinding,
+        questionnaireVersionId: (q && q.questionnaire_version_id) || "",
+        contactName: this.data.contactName,
+        contactPhone: this.data.contactPhone,
+        contactAcknowledged: this.data.contactAcknowledged,
+        privacyVersion: this.data.privacyPolicyVersion,
+        contactVersion: this.data.contactPolicyVersion,
+        answers: { ...this._answers },
+        pending: this._questionnairePending || null,
+      });
     },
 
     updateContactName(event) {
@@ -434,43 +454,9 @@ function createRegistrationPageDefinition(api = xiangwanApi) {
       });
     },
 
-    presentProfile(app, profile) {
-      const badge = projectProfileBadge(profile || readXiangwanProfile(app));
-      const defaults = readRegistrationContactDefaults(app);
-      const changes = {
-        profileNickname: badge.nickname,
-        profileAvatarUrl: badge.avatarUrl,
-        profileAvatarInitial: badge.initial,
-      };
-      const canAutoFillName =
-        !this._contactNameEdited && (!this.data.contactName || this._contactNameAutoPrefilled);
-      if (canAutoFillName) {
-        // A completed registration may intentionally use a contact nickname
-        // that differs from the Auth profile nickname. Reuse that same-process
-        // value first; it is already bound to the current principal and auth
-        // generation by app.js. Fall back to the profile only for a first
-        // registration without a prior contact snapshot.
-        const nextName = (defaults && defaults.contactName) || badge.nickname || "";
-        changes.contactName = nextName;
-        this._contactNameAutoPrefilled = Boolean(nextName);
-      }
-      const canAutoFillPhone =
-        !this._contactPhoneEdited && (!this.data.contactPhone || this._contactPhoneAutoPrefilled);
-      if (canAutoFillPhone) {
-        const nextPhone = (defaults && defaults.contactPhone) || "";
-        changes.contactPhone = nextPhone;
-        this._contactPhoneAutoPrefilled = Boolean(nextPhone);
-      }
-      this.setData(changes);
-    },
-
-    onProfileAvatarError() {
-      this.setData({ profileAvatarUrl: "" });
-    },
-
     openPoliciesPage() {
       if (typeof wx !== "undefined" && typeof wx.navigateTo === "function") {
-        wx.navigateTo({ url: "/pages/policies/index" });
+        wx.navigateTo({ url: "/pages/policies/index?section=contact" });
       }
     },
 
@@ -483,12 +469,42 @@ function createRegistrationPageDefinition(api = xiangwanApi) {
     },
 
     updateChoiceAnswer(event) {
+      if (this.data.preparationLocked || this.data.continuing) return;
       const fieldId = String(event.currentTarget.dataset.fieldId || "").trim();
       if (!fieldId) return;
       const value = event.detail.value;
-      const selectedValues = Array.isArray(value) ? value : [value];
-      this._answers[fieldId] = value;
-      this.updateFieldState(fieldId, { selectedValues });
+      const selectedValues = Array.isArray(value) ? value : value ? [value] : [];
+      const field = this.data.fields.find((f) => f.field_id === fieldId);
+      if (!field) return;
+      this._answers[fieldId] = selectedValues.map((code) =>
+        code === field.otherCode ? `${code}:${field.otherText || ""}` : code,
+      );
+      this.refreshAnswerField(fieldId);
+    },
+
+    updateOtherAnswer(event) {
+      if (this.data.preparationLocked || this.data.continuing) return;
+      const fieldId = String(event.currentTarget.dataset.fieldId || "");
+      const field = this.data.fields.find((f) => f.field_id === fieldId);
+      if (!field || !field.otherSelected) return;
+      this._answers[fieldId] = (this._answers[fieldId] || []).map((v) =>
+        v.split(":")[0] === field.otherCode
+          ? `${field.otherCode}:${String(event.detail.value || "")}`
+          : v,
+      );
+      this.refreshAnswerField(fieldId);
+    },
+
+    refreshAnswerField(fieldId) {
+      const view = questionnaireFieldsForView(
+        (this._context && this._context.questionnaire) || { fields: this.data.fields },
+        this._answers,
+      );
+      this.setData({
+        fields: this.data.fields.map((field) =>
+          field.field_id === fieldId ? view.find((f) => f.field_id === fieldId) || field : field,
+        ),
+      });
     },
 
     updateFieldState(fieldId, nextState) {
@@ -519,11 +535,24 @@ function createRegistrationPageDefinition(api = xiangwanApi) {
       this.setData({ fields, formError: "" });
     },
 
-    continueToConfirmation() {
-      if (!this._context || this.data.continuing) return;
+    async continueToConfirmation() {
+      if (!this._context || this.data.continuing || this.data.needsReload) return;
       const app = resolveApp();
       if (this._authBinding && !sameAuthBinding(app, this._authBinding)) {
         this.scrubForAuthChange();
+        return;
+      }
+      const stored = ownedPreparationInput(app, this._sessionId, this._authBinding);
+      if (stored?.pending != null && stored.pending !== this._questionnairePending) {
+        await this.loadForm(true);
+        return;
+      }
+      if (this.data.questionnaireRecoveryOnly) {
+        await this.reconcileQuestionnaireSubmission();
+        return;
+      }
+      if (Array.from(String(this.data.contactName || "").trim()).length > 64) {
+        this.setData({ contactNameError: "昵称最多填写64个字" });
         return;
       }
       const previousDraft = reusableDraftForSession(app, this._sessionId);
@@ -555,37 +584,190 @@ function createRegistrationPageDefinition(api = xiangwanApi) {
         }));
         const firstErrorKey = Object.keys(result.errors)[0];
         const firstError = (firstErrorKey && result.errors[firstErrorKey]) || "请检查报名信息";
-        this.setData({
-          fields,
-          contactNameError: result.errors.contactName || "",
-          contactPhoneError: result.errors.contactPhone || "",
-          contactAcknowledgementError: result.errors.contactAcknowledged || "",
-          formError: firstError,
-        });
+        const contactSelectors = {
+          contactName: "#registration-contact-name",
+          contactPhone: "#registration-contact-phone",
+          contactAcknowledged: "#registration-contact-consent",
+        };
+        const questionIndex = fields.findIndex((field) => field.field_id === firstErrorKey);
+        const selector =
+          contactSelectors[firstErrorKey] ||
+          (questionIndex >= 0 ? `#question-field-${questionIndex}` : "");
+        this.setData(
+          {
+            fields,
+            contactNameError: result.errors.contactName || "",
+            contactPhoneError: result.errors.contactPhone || "",
+            contactAcknowledgementError: result.errors.contactAcknowledged || "",
+            formError: firstError,
+          },
+          () => {
+            if (
+              this._active &&
+              selector &&
+              typeof wx !== "undefined" &&
+              typeof wx.pageScrollTo === "function"
+            )
+              wx.pageScrollTo({ selector, offsetTop: -20, duration: 200 });
+          },
+        );
         return;
       }
       if (!app || typeof app.setRegistrationDraft !== "function") {
         this.setData({ formError: "报名确认页暂不可用，请稍后重试" });
         return;
       }
-      app.setRegistrationDraft(result.value);
-      if (typeof app.setRegistrationContactDefaults === "function") {
-        app.setRegistrationContactDefaults({
-          contactName: result.value.payload.contact.name,
-          contactPhone: result.value.payload.contact.phone_e164,
+      this.rememberPreparationInput();
+      this.setData({ continuing: true, formError: "", preparationLocked: true });
+      const context = this._context;
+      let submittedQuestionnaire = null;
+      const assertCurrent = () => {
+        if (!this._active || this._context !== context) throw new Error("请重新进入报名页");
+        assertBinding(app, this._authBinding);
+      };
+      try {
+        context.contact = await saveContact(
+          api,
+          app,
+          context,
+          result.value.payload.contact.name,
+          result.value.payload.contact.phone_e164,
+          assertCurrent,
+        );
+        assertCurrent();
+        if (context.questionnaire && this.data.showQuestionnaire) {
+          if (!this._questionnairePending)
+            this._questionnairePending = {
+              key: api.newIdempotencyKey(),
+              body: {
+                questionnaire_version_id: context.questionnaire.questionnaire_version_id,
+                answers: result.value.payload.answers,
+              },
+            };
+          submittedQuestionnaire = this._questionnairePending;
+          this.rememberPreparationInput();
+          await api.saveQuestionnaireAnswers(
+            this._sessionId,
+            submittedQuestionnaire.body,
+            submittedQuestionnaire.key,
+          );
+          assertCurrent();
+        }
+        const fresh = await loadPreparation(api, app, this._sessionId);
+        assertCurrent();
+        if (
+          ((fresh.questionnaire && fresh.questionnaire.questionnaire_version_id) || "") !==
+            ((context.questionnaire && context.questionnaire.questionnaire_version_id) || "") ||
+          !fresh.contactComplete ||
+          !fresh.answered
+        )
+          throw Object.assign(new Error("问卷或资料已变化，请重新读取后继续"), { statusCode: 409 });
+        if (submittedQuestionnaire) {
+          this._questionnairePending = null;
+          this.rememberPreparationInput(submittedQuestionnaire);
+        }
+        if (this._returnToConfirmation && previousDraft && previousDraft.payload.coupon_id) {
+          result.value.payload.coupon_id = previousDraft.payload.coupon_id;
+          if (!sameRegistrationPayload(previousDraft.payload, result.value.payload))
+            result.value.idempotencyKey = api.newIdempotencyKey();
+        }
+        app.setRegistrationDraft(result.value);
+        if (ownedPreparationInput(app, this._sessionId, this._authBinding)?.pending == null) {
+          app._registrationPreparationInputs?.delete(this._sessionId);
+          this._preparationTransferred = true;
+        }
+        if (app.setRegistrationContactDefaults)
+          app.setRegistrationContactDefaults({
+            contactName: context.contact.nickname,
+            contactPhone: context.contact.phone_e164,
+          });
+        if (this._returnToConfirmation && wx.navigateBack) {
+          wx.navigateBack({
+            delta: 1,
+            fail: () =>
+              wx.redirectTo({
+                url: `/pages/registration-confirm/index?session_id=${encodeURIComponent(this._sessionId)}`,
+              }),
+          });
+          return;
+        }
+        wx.navigateTo({
+          url: `/pages/registration-confirm/index?session_id=${encodeURIComponent(this._sessionId)}`,
         });
+      } catch (error) {
+        if (this._active && !sameAuthBinding(app, this._authBinding)) {
+          this.scrubForAuthChange();
+          return;
+        }
+        if (this._active && sameAuthBinding(app, this._authBinding)) {
+          const status = Number(error && error.statusCode);
+          const definitive = definitiveAnswerRejection(status);
+          if (
+            definitive &&
+            submittedQuestionnaire &&
+            this._questionnairePending === submittedQuestionnaire
+          ) {
+            this._questionnairePending = null;
+            this.rememberPreparationInput(submittedQuestionnaire);
+          }
+          this.setData({
+            formError: getUserMessage(error, "保存未完成，请重试后继续"),
+            needsReload: status === 409,
+            preparationLocked: !!this._questionnairePending,
+          });
+        }
+      } finally {
+        if (this._active)
+          this.setData({ continuing: false, preparationLocked: !!this._questionnairePending });
       }
-      this.setData({ continuing: true });
-      wx.navigateTo({
-        url: `/pages/registration-confirm/index?session_id=${encodeURIComponent(this._sessionId)}`,
-        complete: () => {
-          if (this._active) this.setData({ continuing: false });
-        },
-      });
+    },
+
+    async reconcileQuestionnaireSubmission() {
+      const app = resolveApp(),
+        owner = this._authBinding,
+        context = this._context;
+      const pending = this._questionnairePending;
+      if (!this._active || !context || !pending || this.data.continuing) return;
+      this.setData({ continuing: true, preparationLocked: true, formError: "" });
+      try {
+        assertBinding(app, owner);
+        await api.saveQuestionnaireAnswers(this._sessionId, pending.body, pending.key);
+        assertBinding(app, owner);
+        if (!this._active || this._context !== context) return;
+        this._questionnairePending = null;
+        this.rememberPreparationInput(pending);
+        await this.loadForm();
+        if (this._active && sameAuthBinding(app, owner))
+          this.setData({ formNotice: "上次提交已核对，请确认当前报名信息后继续。" });
+      } catch (error) {
+        if (!this._active) return;
+        if (!sameAuthBinding(app, owner)) {
+          this.scrubForAuthChange();
+          return;
+        }
+        if (this._context !== context) return;
+        const status = Number(error && error.statusCode);
+        const definitive = definitiveAnswerRejection(status);
+        if (definitive) {
+          this._questionnairePending = null;
+          this.rememberPreparationInput(pending);
+          await this.loadForm();
+          if (this._active && sameAuthBinding(app, owner))
+            this.setData({ formNotice: "上次请求已返回明确结果，请核对当前报名信息后继续。" });
+        } else {
+          this.rememberPreparationInput();
+          this.setData({
+            formError: `${getUserMessage(error, "暂时无法核对")}。上次提交还未确认，请稍后再核对。`,
+          });
+        }
+      } finally {
+        if (this._active && sameAuthBinding(app, owner))
+          this.setData({ continuing: false, preparationLocked: !!this._questionnairePending });
+      }
     },
 
     retry() {
-      void this.loadForm(Boolean(this.data.formNotice));
+      void this.loadForm(true);
     },
   };
 }

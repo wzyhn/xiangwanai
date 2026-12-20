@@ -10,15 +10,16 @@ const shanghaiFormatter = new Intl.DateTimeFormat("zh-CN", {
 });
 
 export function shanghaiLocalToISOString(value: string): string | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(value);
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/.exec(value);
   if (!match) return null;
-  const [, rawYear, rawMonth, rawDay, rawHour, rawMinute, rawSecond = "0"] = match;
+  const [, rawYear, rawMonth, rawDay, rawHour, rawMinute, rawSecond = "0", rawFraction = ""] = match;
   const year = Number(rawYear);
   const month = Number(rawMonth);
   const day = Number(rawDay);
   const hour = Number(rawHour);
   const minute = Number(rawMinute);
   const second = Number(rawSecond);
+  const milliseconds = Number(rawFraction.padEnd(3, "0"));
   const wallClock = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
   if (
     year < 100 ||
@@ -31,7 +32,7 @@ export function shanghaiLocalToISOString(value: string): string | null {
   ) {
     return null;
   }
-  return new Date(Date.UTC(year, month - 1, day, hour - 8, minute, second)).toISOString();
+  return new Date(Date.UTC(year, month - 1, day, hour - 8, minute, second, milliseconds)).toISOString();
 }
 
 export function formatShanghaiDateTime(value: string): string {

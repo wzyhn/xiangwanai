@@ -64,7 +64,10 @@ SELECT correction.id, correction.coupon_id, instrument.face_value_cents,
                     ELSE handling.event_type END, 'pending'),
        COALESCE(handling.event_sequence, 0),
        COALESCE(handling.evidence_kind, ''),
-       COALESCE(handling.adjustment_cents, 0)
+       COALESCE(handling.adjustment_cents, 0),
+       COALESCE(handling.actor_id <> $5, false),
+       COALESCE(ledger.entry_type, ''),
+       COALESCE(ledger.redeemed, false)
 FROM xiangwan_coupon_entries AS correction
 JOIN xiangwan_coupons AS instrument
   ON instrument.tenant_id = correction.tenant_id
@@ -83,33 +86,49 @@ LEFT JOIN LATERAL (
     ORDER BY entry_sequence DESC LIMIT 1
 ) AS transaction_entry ON TRUE
 LEFT JOIN LATERAL (
-    SELECT event_type, event_sequence, evidence_kind, adjustment_cents
+    SELECT event_type, event_sequence, evidence_kind, adjustment_cents, actor_id
     FROM xiangwan_coupon_correction_events AS action
     WHERE action.tenant_id = correction.tenant_id
       AND action.correction_entry_id = correction.id
       AND action.recorded_at < $2
     ORDER BY event_sequence DESC LIMIT 1
 ) AS handling ON TRUE
+LEFT JOIN LATERAL (
+    SELECT latest.entry_type,
+           EXISTS (
+               SELECT 1 FROM xiangwan_coupon_entries AS used
+               WHERE used.tenant_id = latest.tenant_id AND used.coupon_id = latest.coupon_id
+                 AND used.entry_type = 'redeemed' AND used.recorded_at < $2
+           ) AS redeemed
+    FROM xiangwan_coupon_entries AS latest
+    WHERE latest.tenant_id = correction.tenant_id AND latest.coupon_id = correction.coupon_id
+      AND latest.entry_type <> 'correction_required' AND latest.recorded_at < $2
+    ORDER BY latest.entry_sequence DESC LIMIT 1
+) AS ledger ON handling.event_type = 'started'
 WHERE correction.tenant_id = $1
   AND correction.entry_type = 'correction_required'
   AND correction.recorded_at < $2
 ORDER BY correction.recorded_at DESC, correction.id DESC
 OFFSET $3 LIMIT $4
-`, catalog.tenantID, asOf, (page-1)*pageSize, pageSize)
+`, catalog.tenantID, asOf, (page-1)*pageSize, pageSize, principal.PrincipalID)
 	if err != nil {
 		return xiangwanadmin.CouponCorrectionPage{}, fmt.Errorf("list Coupon corrections: %w", err)
 	}
 	for rows.Next() {
 		var item xiangwanadmin.CouponCorrectionItem
 		var orderID, registrationID uuid.NullUUID
+		var independentReviewer, redeemed bool
+		var latestState string
 		if err := rows.Scan(&item.EntryID, &item.CouponID, &item.FaceValueCents,
 			&item.SourceCheckinEventID,
 			&item.RelatedEntryType, &orderID, &registrationID, &item.RecordedAt,
 			&item.HandlingStatus, &item.HandlingVersion, &item.EvidenceKind,
-			&item.AdjustmentCents); err != nil {
+			&item.AdjustmentCents, &independentReviewer, &latestState, &redeemed); err != nil {
 			_ = rows.Close()
 			return xiangwanadmin.CouponCorrectionPage{}, fmt.Errorf("scan Coupon correction: %w", err)
 		}
+		item.CanRegisterResult = item.HandlingStatus == "processing" && independentReviewer &&
+			couponCorrectionResolutionKind(latestState, redeemed) != ""
 		if orderID.Valid {
 			item.OrderID = &orderID.UUID
 		}

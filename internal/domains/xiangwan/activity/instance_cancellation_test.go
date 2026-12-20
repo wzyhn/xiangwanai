@@ -94,6 +94,26 @@ func TestInstanceCancellationDigestIsOrderIndependentAndFactSensitive(t *testing
 	}
 }
 
+func TestInstanceCancellationFinalizesAfterEverySessionWasCancelled(t *testing.T) {
+	t.Parallel()
+	snapshot := instanceCancellationSnapshot(t)
+	for index := range snapshot.Sessions {
+		snapshot.Sessions[index].SessionStatus = SessionStatusCancelled
+		snapshot.Sessions[index].Cancellation = nil
+	}
+	assessment, digest, err := AssessInstanceCancellation(snapshot)
+	if err != nil {
+		t.Fatalf("AssessInstanceCancellation() error = %v", err)
+	}
+	if assessment.TargetSessionCount != 0 ||
+		assessment.AlreadyCancelledSessionCount != len(snapshot.Sessions) ||
+		assessment.CancelledRegistrationCount != 0 ||
+		assessment.RefundCaseCount != 0 ||
+		!validSessionCancellationPreviewDigest(digest) {
+		t.Fatalf("assessment = %+v", assessment)
+	}
+}
+
 func TestInstanceCancellationRejectsTerminalOrEmptyTargets(t *testing.T) {
 	t.Parallel()
 
@@ -107,16 +127,6 @@ func TestInstanceCancellationRejectsTerminalOrEmptyTargets(t *testing.T) {
 			mutate: func(snapshot *InstanceCancellationSnapshot) {
 				snapshot.Sessions[0].SessionStatus = SessionStatusEnded
 				snapshot.Sessions[0].Cancellation = nil
-			},
-			wantErr: ErrInstanceNotCancellable,
-		},
-		{
-			name: "all already cancelled",
-			mutate: func(snapshot *InstanceCancellationSnapshot) {
-				for index := range snapshot.Sessions {
-					snapshot.Sessions[index].SessionStatus = SessionStatusCancelled
-					snapshot.Sessions[index].Cancellation = nil
-				}
 			},
 			wantErr: ErrInstanceNotCancellable,
 		},

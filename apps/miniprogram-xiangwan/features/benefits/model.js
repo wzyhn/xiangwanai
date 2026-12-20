@@ -97,7 +97,9 @@ function projectMyBenefits(value = {}) {
     : [];
   const rules = value.host_rules || {};
   const rulesState = normalizeText(rules.state);
+  const rulesConfigured = rulesState === "configured";
   const contributionCount = Number(value.host_contribution_count);
+  const hostContributionCount = Number.isSafeInteger(contributionCount) ? contributionCount : 0;
   return {
     trustedPeopleProfileId: normalizeText(value.trusted_people_profile_id),
     hasTrustedBinding: Boolean(normalizeText(value.trusted_people_profile_id)),
@@ -110,30 +112,20 @@ function projectMyBenefits(value = {}) {
       .map(projectRole),
     hostRules: {
       state: rulesState,
-      configured: rulesState === "configured",
+      configured: rulesConfigured,
       cycle: normalizeText(rules.application_cycle),
       policyVersion: normalizeText(rules.policy_version),
-      stateLabel: rulesState === "configured" ? "规则已配置" : "规则待发布",
-      requirements: normalizeText(rules.requirements),
-      benefits: normalizeText(rules.benefits),
+      stateLabel: rulesConfigured ? "规则已配置" : "规则待发布",
+      requirements:
+        rulesConfigured && typeof rules.requirements === "string" ? rules.requirements : "",
+      benefits: rulesConfigured && typeof rules.benefits === "string" ? rules.benefits : "",
     },
     currentApplication: value.current_host_application
       ? projectApplication(value.current_host_application)
       : null,
     applicationHistory: applicationHistory.map(projectApplication),
-    hostContributionCount: Number.isSafeInteger(contributionCount) ? contributionCount : 0,
-    hostContributionTarget: 5,
-    hostContributionProgressWidth: `${Math.min(
-      100,
-      Math.round(((Number.isSafeInteger(contributionCount) ? contributionCount : 0) / 5) * 100),
-    )}%`,
-    hostContributionRemaining:
-      Number.isSafeInteger(contributionCount) && contributionCount < 5
-        ? `再完成 ${5 - contributionCount} 场，即可获得专题活动免费券 ×1`
-        : "已达到主持权益条件",
-    hostContributionCountText: `当前有效贡献 ${
-      Number.isSafeInteger(contributionCount) ? contributionCount : 0
-    } 次`,
+    hostContributionCount,
+    hostContributionCountText: `当前有效贡献 ${hostContributionCount} 次`,
     contributions: contributionHistory.map(projectContribution),
   };
 }

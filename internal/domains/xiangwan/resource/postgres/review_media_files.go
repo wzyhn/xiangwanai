@@ -13,9 +13,10 @@ import (
 )
 
 type reviewMediaFileFacts struct {
-	MIME   string
-	Size   int64
-	SHA256 string
+	OwnerID uuid.UUID
+	MIME    string
+	Size    int64
+	SHA256  string
 }
 
 // Byte verification stays outside the short publication transaction. The
@@ -79,7 +80,7 @@ func pinReviewFiles(
 		if err != nil {
 			return err
 		}
-		file, err := storageWriter.Pin(ctx, command.ActorID, selected.FileID)
+		file, err := storageWriter.Pin(ctx, facts.OwnerID, selected.FileID)
 		if err != nil {
 			return errors.Join(resource.ErrReviewResourceConflict, err)
 		}
@@ -89,7 +90,7 @@ func pinReviewFiles(
 		var objectKey string
 		if err := tx.QueryRowContext(ctx, `
 SELECT file_key FROM files WHERE id = $1 AND principal_id = $2
-`, selected.FileID, command.ActorID).Scan(&objectKey); err != nil {
+`, selected.FileID, facts.OwnerID).Scan(&objectKey); err != nil {
 			return fmt.Errorf("verify pinned review File key: %w", err)
 		}
 		if objectKey != storagestand.ReviewObjectKey(selected.FileID) {
@@ -112,6 +113,10 @@ func readReviewMediaFileFacts(
 		return reviewMediaFileFacts{}, resource.ErrReviewResourceUnavailable
 	}
 	var facts reviewMediaFileFacts
+	if selected.RetainedFromRelationID != nil {
+		return readRetainedMediaFileFacts(ctx, query, tenantID, command, selected)
+	}
+	facts.OwnerID = command.ActorID
 	err := query.QueryRowContext(ctx, `
 SELECT mime, expected_size, expected_sha256
 FROM xiangwan_review_media_uploads AS upload
@@ -119,6 +124,12 @@ WHERE upload.tenant_id = $1 AND upload.file_id = $2 AND upload.actor_id = $3
   AND upload.identity_link_id = $4 AND upload.instance_id = $5
   AND upload.session_id IS NOT DISTINCT FROM $6::uuid
   AND upload.media_kind = $7 AND upload.confirmed_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM xiangwan_media_safety_reviews safety
+    WHERE safety.tenant_id=upload.tenant_id AND safety.file_id=upload.file_id
+      AND safety.sha256=upload.expected_sha256 AND safety.decision='approved'
+      AND safety.policy_version='xiangwan-media-human-review-v1'
+      AND safety.actor_id=upload.actor_id AND safety.identity_link_id=upload.identity_link_id
+      AND safety.reviewed_at>=upload.confirmed_at)
   AND EXISTS (
       SELECT 1 FROM xiangwan_admin_audit_events AS audit
       WHERE audit.tenant_id = upload.tenant_id
